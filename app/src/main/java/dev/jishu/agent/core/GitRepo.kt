@@ -110,6 +110,34 @@ class GitRepo(private val nativeLibDir: String) {
     fun merge(rt: ToolRuntime, mainRepo: String, branch: String, message: String): ShellOutcome =
         run(rt, mainRepo, "merge --no-ff " + ProotEnv.sq(branch) + " -m " + ProotEnv.sq(message), 180)
 
+    /* ---------------- 看板增强用的一批只读/裁决操作 ---------------- */
+
+    /** 分支相对 main 的改动统计(diff --stat main...branch)。 */
+    fun diffStat(rt: ToolRuntime, mainRepo: String, branch: String): ShellOutcome =
+        run(rt, mainRepo, "diff --stat main..." + ProotEnv.sq(branch), 60)
+
+    /** 分支相对 main 的提交列表(log --oneline main..branch)。 */
+    fun logSince(rt: ToolRuntime, mainRepo: String, branch: String): ShellOutcome =
+        run(rt, mainRepo, "log --oneline main.." + ProotEnv.sq(branch), 60)
+
+    /** 当前冲突文件列表(diff --name-only --diff-filter=U)，无冲突时 stdout 为空。 */
+    fun conflictFiles(rt: ToolRuntime, mainRepo: String): ShellOutcome =
+        run(rt, mainRepo, "diff --name-only --diff-filter=U", 30)
+
+    /** 冲突文件某个 stage 的内容：1=base 2=ours 3=theirs。 */
+    fun showStage(rt: ToolRuntime, mainRepo: String, stage: Int, file: String): ShellOutcome =
+        run(rt, mainRepo, "show :$stage:" + ProotEnv.sq(file), 30)
+
+    /** 冲突裁决：checkout --ours/--theirs + git add，返回是否成功。 */
+    fun resolveSide(rt: ToolRuntime, mainRepo: String, file: String, side: String): Boolean {
+        val out = run(
+            rt, mainRepo,
+            "checkout --$side " + ProotEnv.sq(file) + " && git add " + ProotEnv.sq(file),
+            30,
+        )
+        return out.code == 0 || out.stdout.contains("===GIT_RC=0===")
+    }
+
     /** 最近若干条提交（oid + 标题），供回退选择。 */
     fun log(rt: ToolRuntime, repoPath: String, limit: Int = 30): ShellOutcome =
         run(rt, repoPath, "log --oneline -n " + limit)

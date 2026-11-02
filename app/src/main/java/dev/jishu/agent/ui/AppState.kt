@@ -1172,9 +1172,94 @@ class AppState(val ctx: Context) {
                 notice = "已合并「${task.title}」到主对话"
             } else {
                 notice = "合并「${task.title}」失败/有冲突：${(m.stderr.ifBlank { m.stdout }).take(200)}"
+                // 把冲突文件列表捞出来，看板才能给"用我的/用它的"辅助解决
+                loadTeamConflicts(task.id, task.projectDir, task.branch)
             }
             refreshTeamTasks()
             refreshGitStatus()
+        }
+    }
+
+    /* ---------------- 团队看板增强：子任务改动 + 冲突辅助 ---------------- */
+
+    /** 当前主仓库的合并冲突态：哪个分支合过来的、哪些文件冲突。无冲突为 null。 */
+    data class TeamConflict(
+        val taskId: String,
+        val projectDir: String,
+        val branch: String,
+        val files: List<String>,
+    )
+
+    var teamConflict by mutableStateOf<TeamConflict?>(null)
+        private set
+
+    /**
+     * 子任务详情：分支相对 main 的改动统计 + 提交列表。
+     * 回调里回拼好的纯文本，UI 直接塞进 Dialog(加载在 IO，回主线程刷新)。
+     */
+    fun loadTaskDiff(projectDir: String, branch: String, cb: (String) -> Unit) {
+        if (branch.isBlank()) { cb("该任务没有分支信息"); return }
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                val rt = runtime()
+                val stat = runCatching { gitRepo.diffStat(rt, projectDir, branch) }.getOrNull()
+                val log = runCatching { gitRepo.logSince(rt, projectDir, branch) }.getOrNull()
+                buildString {
+                    append("== 改动文件(相对 main) ==\n")
+                    append(stat?.stdout?.substringBefore("===GIT_RC=")?.trim().orEmpty().ifBlank { "(无改动或分支不存在)" })
+                    append("\n\n== 提交记录 ==\n")
+                    append(log?.stdout?.substringBefore("===GIT_RC=")?.trim().orEmpty().ifBlank { "(无提交)" })
+                }
+            }
+            cb(text)
+        }
+    }
+
+    /** 读当前冲突文件列表(git diff --name-only --diff-filter=U)，有冲突则落 teamConflict。 */
+    fun loadTeamConflicts(taskId: String, projectDir: String, branch: String) {
+        scope.launch {
+            val files = withContext(Dispatchers.IO) {
+                val rt = runtime()
+                val out = runCatching { gitRepo.conflictFiles(rt, projectDir) }.getOrNull()
+                out?.stdout?.substringBefore("===GIT_RC=")?.lines()?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }.orEmpty()
+            }
+            teamConflict = if (files.isEmpty()) null else TeamConflict(taskId, projectDir, branch, files)
+        }
+    }
+
+    /** 某个冲突文件的三方内容：base(:1) / ours(:2) / theirs(:3)，回调用 (base, ours, theirs)。 */
+    fun loadConflictStages(projectDir: String, file: String, cb: (String, String, String) -> Unit) {
+        scope.launch {
+            val t = withContext(Dispatchers.IO) {
+                val rt = runtime()
+                fun stage(n: Int): String = runCatching {
+                    gitRepo.showStage(rt, projectDir, n, file)
+                        .stdout.substringBefore("===GIT_RC=")
+                }.getOrDefault("(读取失败)")
+                Triple(stage(1), stage(2), stage(3))
+            }
+            cb(t.first, t.second, t.third)
+        }
+    }
+
+    /**
+     * 冲突裁决：side = "ours"(用主仓库的) / "theirs"(用分支的)。
+     * checkout --ours/--theirs + git add，完成后刷新冲突列表。
+     */
+    fun resolveConflict(file: String, side: String, done: () -> Unit) {
+        val c = teamConflict ?: return
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                gitRepo.resolveSide(runtime(), c.projectDir, file, side)
+            }
+            if (r) {
+                notice = "已按「${if (side == "ours") "我的" else "它的"}」解决 $file"
+                loadTeamConflicts(c.taskId, c.projectDir, c.branch)
+            } else {
+                notice = "解决失败，请手动处理"
+            }
+            done()
         }
     }
 
