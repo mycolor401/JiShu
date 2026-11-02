@@ -146,6 +146,23 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.key
+import android.graphics.Bitmap
 
 /** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
 @Composable
@@ -179,6 +196,9 @@ fun ChatScreen(state: AppState) {
     // 「算在底部」的容差：一行半。只给 scrollToBottom 的判底用，不影响精确对齐。
     val bottomSlack = with(LocalDensity.current) { 56.dp.toPx() }
     var showSessions by remember { mutableStateOf(false) }
+    // 全屏看图器：非 null 时弹出，first=图片路径列表 second=初始下标。
+    // 消息气泡和待发 chip 共用这一个出口，保证两处体验一致。
+    var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     val clipboard = LocalClipboardManager.current
     // 长按复制：自绘浮条（复制 / 选择文字 / 分享）。
     // 不再用 SelectionContainer 包整行 —— 输入框持焦点时它的选区管理器会把长按事件吃掉，
@@ -355,6 +375,7 @@ fun ChatScreen(state: AppState) {
             clipboard = clipboard,
             onSetCopyTarget = { copyTarget = it },
             onPickQuick = { state.chatInput = it },
+            onPreviewImages = { paths, idx -> viewer = paths to idx },
         )
 
         if (!keyboardOpen) QuickBar(
@@ -384,6 +405,7 @@ fun ChatScreen(state: AppState) {
                     atts = emptyList()
                 }
             },
+            onPreviewImage = { path -> viewer = listOf(path) to 0 },
         )
     }
 
@@ -558,6 +580,15 @@ fun ChatScreen(state: AppState) {
             onDismiss = { attachMenu = false },
             onPickImages = { attachMenu = false; imagePicker.launch("image/*") },
             onPickFiles = { attachMenu = false; filePicker.launch(arrayOf("*/*")) },
+        )
+    }
+
+    // 全屏看图器：挂在 ChatScreen 顶层，消息缩略图/待发 chip 点击都走这里
+    viewer?.let { (paths, idx) ->
+        ImageViewerDialog(
+            images = paths,
+            startIndex = idx,
+            onDismiss = { viewer = null },
         )
     }
 
@@ -748,6 +779,7 @@ private fun MessageList(
     clipboard: ClipboardManager,
     onSetCopyTarget: (CopyTarget?) -> Unit,
     onPickQuick: (String) -> Unit,
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
 ) {
     LazyColumn(
         modifier.fillMaxWidth(),
@@ -823,6 +855,7 @@ private fun MessageList(
                 onEdit = editAction,
                 onRetry = retryAction,
                 onDelete = { state.deleteMessage(i) },
+                onPreviewImages = onPreviewImages,
             )
         }
         // 工具执行中占位：runningTool 非空时列表底部挂一张呼吸卡片，
@@ -945,6 +978,7 @@ private fun Composer(
     onRemove: (Int) -> Unit,
     onAdd: () -> Unit,
     onSend: () -> Unit,
+    onPreviewImage: (String) -> Unit = {},
 ) {
     val enabled = value.isNotBlank() || atts.isNotEmpty()
     Column(Modifier.fillMaxWidth().background(Card)) {
@@ -960,7 +994,11 @@ private fun Composer(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(atts.size) { i ->
-                    AttachChip(atts[i]) { onRemove(i) }
+                    AttachChip(
+                        atts[i],
+                        onRemove = { onRemove(i) },
+                        onPreview = { onPreviewImage(atts[i].path) },
+                    )
                 }
             }
         }
@@ -1078,8 +1116,13 @@ private fun BalanceTag(state: AppState) {
 
 /** 待发附件的小方片：图片给缩略图，文件给类型标签。右上角的 × 单独可点。 */
 @Composable
-private fun AttachChip(a: Attachment, onRemove: () -> Unit) {
-    Box(Modifier.size(64.dp)) {
+private fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Unit = {}) {
+    Box(
+        Modifier
+            .size(64.dp)
+            // 图片 chip 点了先看大图，发送前确认没选错；文件 chip 点了没意义，留给默认空实现
+            .then(if (a.isImage) Modifier.clickable { onPreview() } else Modifier),
+    ) {
         val shape = RoundedCornerShape(13.dp)
         val bmp = if (a.isImage) remember(a.path) { Images.thumbnail(a.path, 160) } else null
         if (bmp != null) {
@@ -1337,6 +1380,7 @@ private fun MessageRow(
     onEdit: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
 ) {
     val focus = LocalFocusManager.current
     // 气泡下方一枚克制的图标条（复制 / 重新编辑 / 重答），不做长按浮层
@@ -1352,15 +1396,45 @@ private fun MessageRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(bottom = if (m.text.isBlank()) 0.dp else 6.dp),
                 ) {
-                    m.images.take(3).forEach { path ->
+                    m.images.take(3).forEachIndexed { idx, path ->
                         val bmp = remember(path) { Images.thumbnail(path, 320) }
+                        val shape = RoundedCornerShape(14.dp)
                         if (bmp != null) {
                             Image(
                                 bmp.asImageBitmap(),
                                 contentDescription = "附图",
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(104.dp).clip(RoundedCornerShape(14.dp)),
+                                modifier = Modifier
+                                    .size(104.dp)
+                                    .clip(shape)
+                                    .clickable { onPreviewImages?.invoke(m.images, idx) },
                             )
+                        } else {
+                            // 解码失败兜底：不能一片空白让用户以为没发出去，
+                            // 给个占位(图标+扩展名)，点了照样进查看器看失败原因
+                            Box(
+                                Modifier
+                                    .size(104.dp)
+                                    .clip(shape)
+                                    .background(CardAlt)
+                                    .clickable { onPreviewImages?.invoke(m.images, idx) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        Icons.Filled.BrokenImage,
+                                        null,
+                                        tint = TextDim,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    Text(
+                                        "加载失败",
+                                        color = TextDim,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                     if (m.images.size > 3) {
@@ -2794,5 +2868,203 @@ private fun PendingChip(
                 modifier = Modifier.size(20.dp).clip(CircleShape).clickable { onRemove() }.padding(3.dp),
             )
         }
+    }
+}
+
+/**
+ * 全屏看图器：点消息缩略图或待发 chip 弹出。黑底、原图(长边压 2048)居中，
+ * 左右滑或点箭头切图，单击关闭，双击 1x↔2.5x 缩放，放大后可拖动看细节。
+ * 解码失败不黑屏——明确告诉用户「这张图打不开」并附文件名，便于反馈。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ImageViewerDialog(
+    images: List<String>,
+    startIndex: Int = 0,
+    onDismiss: () -> Unit,
+) {
+    if (images.isEmpty()) return
+    val scope = rememberCoroutineScope()
+    val pager = rememberPagerState(initialPage = startIndex.coerceIn(images.indices)) { images.size }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.97f)),
+        ) {
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                val path = images[page]
+                // key(path)：切页即重建，缩放/位移状态跟着图走，不会串到下一张
+                key(path) {
+                    val bmp = remember(path) { Images.thumbnail(path, 1280) }
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (bmp != null) {
+                            ZoomableImage(bmp = bmp, onTap = onDismiss)
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(32.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.BrokenImage,
+                                    null,
+                                    tint = Color.White.copy(alpha = 0.35f),
+                                    modifier = Modifier.size(56.dp),
+                                )
+                                Text(
+                                    "图片无法解码",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(top = 10.dp),
+                                )
+                                Text(
+                                    path.substringAfterLast('/'),
+                                    color = Color.White.copy(alpha = 0.35f),
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(top = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            // 顶部：返回 + 序号 + 文件名(避开状态栏)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.ArrowBack, contentDescription = "关闭", tint = Color.White)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "${pager.currentPage + 1} / ${images.size}",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        images[pager.currentPage].substringAfterLast('/'),
+                        color = Color.White.copy(alpha = 0.5f),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            // 底部操作提示(避开导航栏)
+            Text(
+                "单击关闭 · 双击缩放 · 左右滑动切换",
+                color = Color.White.copy(alpha = 0.4f),
+                fontSize = 11.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+            )
+            // 多张时才出左右箭头；首/末张对应方向自动隐藏
+            if (images.size > 1 && pager.currentPage > 0) {
+                ViewerNavButton(
+                    icon = Icons.Filled.ChevronLeft,
+                    desc = "上一张",
+                    modifier = Modifier.align(Alignment.CenterStart),
+                    onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } },
+                )
+            }
+            if (images.size > 1 && pager.currentPage < images.size - 1) {
+                ViewerNavButton(
+                    icon = Icons.Filled.ChevronRight,
+                    desc = "下一张",
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    onClick = { scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
+                )
+            }
+        }
+    }
+}
+
+/** 查看器里的半透明小圆箭头，不抢画面焦点。 */
+@Composable
+private fun ViewerNavButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier
+            .padding(horizontal = 10.dp)
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.12f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = desc, tint = Color.White, modifier = Modifier.size(24.dp))
+    }
+}
+
+/**
+ * 可缩放的单图：单击回调(关闭)、双击 1x↔2.5x，放大后拖动看细节。
+ * 1x 时不消费拖动，把横向拖动让给外层 Pager 切图。
+ */
+@Composable
+private fun ZoomableImage(bmp: Bitmap, onTap: () -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            // 放大后才挂 transformable：1x 时它会把横向 drag 消费掉，Pager 就切不了页。
+            // 条件挂载让 1x 状态的拖动直达 Pager，放大后再由这里转成平移。
+            .then(
+                if (scale > 1f) {
+                    Modifier.transformable(
+                        state = rememberTransformableState { zoom, pan, _ ->
+                            val next = (scale * zoom).coerceIn(1f, 4f)
+                            scale = next
+                            offset = if (next > 1f) offset + pan else Offset.Zero
+                        },
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onDoubleTap = {
+                        if (scale > 1f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                            offset = Offset.Zero
+                        }
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            bmp.asImageBitmap(),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y,
+                ),
+        )
     }
 }

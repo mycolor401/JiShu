@@ -73,8 +73,9 @@ object Images {
      * key 带 targetPx：同一张图会按 160 / 320 两种尺寸被请求，分开存，避免拿错尺寸。
      * 上限 8MB：320px 的缩略图一张约 400KB，能放十几张，超出后自动淘汰最久未用的。
      */
-    private val thumbCache = object : LruCache<String, Bitmap>(8 * 1024) {
-        // size 单位自定，这里统一按 KB 计，与构造参数的 8 * 1024 对应。
+    private val thumbCache = object : LruCache<String, Bitmap>(24 * 1024) {
+        // size 单位自定，这里统一按 KB 计，与构造参数的 24 * 1024 对应。
+    // 24MB：查看器全图(1280 长边约 6.5MB)和消息缩略图混存，切页不用反复解码。
         // maxOf(1, ...) 防止小于 1KB 的小图算出 size 0 被立刻淘汰。
         override fun sizeOf(key: String, value: Bitmap): Int = maxOf(1, value.byteCount / 1024)
     }
