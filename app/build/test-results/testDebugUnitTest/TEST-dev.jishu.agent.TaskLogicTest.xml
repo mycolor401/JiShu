@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.jishu.agent.TaskLogicTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:39" hostname="localhost" time="0.034">
+<testsuite name="dev.jishu.agent.TaskLogicTest" tests="10" skipped="0" failures="0" errors="0" timestamp="2026-11-02T16:05:17" hostname="localhost" time="0.025">
   <properties/>
-  <testcase name="渲染文本里勾选标记与序号对得上" classname="dev.jishu.agent.TaskLogicTest" time="0.008"/>
+  <testcase name="渲染文本里勾选标记与序号对得上" classname="dev.jishu.agent.TaskLogicTest" time="0.005"/>
   <testcase name="解析模型给的带编号步骤" classname="dev.jishu.agent.TaskLogicTest" time="0.0"/>
   <testcase name="超长步骤被截断且最多十二步" classname="dev.jishu.agent.TaskLogicTest" time="0.005"/>
-  <testcase name="空行和纯空白不算步骤" classname="dev.jishu.agent.TaskLogicTest" time="0.0"/>
+  <testcase name="空行和纯空白不算步骤" classname="dev.jishu.agent.TaskLogicTest" time="0.001"/>
   <testcase name="全部有结论即视为结束" classname="dev.jishu.agent.TaskLogicTest" time="0.0"/>
-  <testcase name="越界序号返回 null 而不是静默改错行" classname="dev.jishu.agent.TaskLogicTest" time="0.001"/>
-  <testcase name="标题里的换行不会变成假步骤" classname="dev.jishu.agent.TaskLogicTest" time="0.019"/>
+  <testcase name="越界序号返回 null 而不是静默改错行" classname="dev.jishu.agent.TaskLogicTest" time="0.0"/>
+  <testcase name="标题里的换行不会变成假步骤" classname="dev.jishu.agent.TaskLogicTest" time="0.013"/>
   <testcase name="没有状态前缀的旧数据按待做处理" classname="dev.jishu.agent.TaskLogicTest" time="0.001"/>
   <testcase name="进行中的步骤优先作为当前步骤" classname="dev.jishu.agent.TaskLogicTest" time="0.0"/>
   <testcase name="编解码往返保留状态与标题" classname="dev.jishu.agent.TaskLogicTest" time="0.0"/>

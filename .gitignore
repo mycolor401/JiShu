@@ -1,2 +1,7 @@
 keystore.properties
 keystore/
+.gradle/
+.kotlin/
+build/
+app/build/
+*.apk

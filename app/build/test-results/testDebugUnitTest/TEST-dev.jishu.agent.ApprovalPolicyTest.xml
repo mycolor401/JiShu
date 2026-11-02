@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.jishu.agent.ApprovalPolicyTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.04">
+<testsuite name="dev.jishu.agent.ApprovalPolicyTest" tests="8" skipped="0" failures="0" errors="0" timestamp="2026-11-02T16:05:16" hostname="localhost" time="0.031">
   <properties/>
-  <testcase name="keyFormat_isStable" classname="dev.jishu.agent.ApprovalPolicyTest" time="0.035"/>
+  <testcase name="keyFormat_isStable" classname="dev.jishu.agent.ApprovalPolicyTest" time="0.027"/>
   <testcase name="sessionAllow_scopedToSameToolAndRisk" classname="dev.jishu.agent.ApprovalPolicyTest" time="0.002"/>
   <testcase name="alwaysAllow_passesOnlyExactToolAndRisk" classname="dev.jishu.agent.ApprovalPolicyTest" time="0.0"/>
   <testcase name="sessionDeny_isNotAllow" classname="dev.jishu.agent.ApprovalPolicyTest" time="0.0"/>

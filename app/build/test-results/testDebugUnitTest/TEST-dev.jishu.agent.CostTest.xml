@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuite name="dev.jishu.agent.CostTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.025">
+<testsuite name="dev.jishu.agent.CostTest" tests="11" skipped="0" failures="0" errors="0" timestamp="2026-11-02T16:05:17" hostname="localhost" time="0.025">
   <properties/>
-  <testcase name="token 估算按每两字符一个，空串为零" classname="dev.jishu.agent.CostTest" time="0.0"/>
+  <testcase name="token 估算按每两字符一个，空串为零" classname="dev.jishu.agent.CostTest" time="0.001"/>
   <testcase name="limit 为非正数时视为不截断，避免除零或空串" classname="dev.jishu.agent.CostTest" time="0.0"/>
-  <testcase name="历史估算把工具调用参数也算进去" classname="dev.jishu.agent.CostTest" time="0.005"/>
+  <testcase name="历史估算把工具调用参数也算进去" classname="dev.jishu.agent.CostTest" time="0.004"/>
   <testcase name="头尾比例约为 6 比 4" classname="dev.jishu.agent.CostTest" time="0.009"/>
   <testcase name="正好等于上限时也不截断" classname="dev.jishu.agent.CostTest" time="0.001"/>
   <testcase name="短的输出原样返回，不做任何加工" classname="dev.jishu.agent.CostTest" time="0.0"/>
-  <testcase name="没有输入 token 时命中率报 -1 而不是 0" classname="dev.jishu.agent.CostTest" time="0.004"/>
-  <testcase name="超长输出保留头尾并注明省略量" classname="dev.jishu.agent.CostTest" time="0.003"/>
+  <testcase name="没有输入 token 时命中率报 -1 而不是 0" classname="dev.jishu.agent.CostTest" time="0.003"/>
+  <testcase name="超长输出保留头尾并注明省略量" classname="dev.jishu.agent.CostTest" time="0.004"/>
   <testcase name="命中率按整数百分比计算" classname="dev.jishu.agent.CostTest" time="0.0"/>
-  <testcase name="sanitizeHistory 截断超长工具结果但不动原始对象" classname="dev.jishu.agent.CostTest" time="0.001"/>
-  <testcase name="工具失败率在零调用时为零，不做除法" classname="dev.jishu.agent.CostTest" time="0.001"/>
+  <testcase name="sanitizeHistory 截断超长工具结果但不动原始对象" classname="dev.jishu.agent.CostTest" time="0.002"/>
+  <testcase name="工具失败率在零调用时为零，不做除法" classname="dev.jishu.agent.CostTest" time="0.0"/>
   <system-out><![CDATA[]]></system-out>
   <system-err><![CDATA[]]></system-err>
 </testsuite>

@@ -35,10 +35,10 @@ dev.jishu.agent.app-ui-unit-release-33 /root/.gradle/caches/transforms-3/ee42242
 dev.jishu.agent.app-lifecycle-viewmodel-2.6.2-34 /root/.gradle/caches/transforms-3/efb9323d3a88c33c12a7a9aee00ad14f/transformed/lifecycle-viewmodel-2.6.2/res
 dev.jishu.agent.app-material-icons-extended-release-35 /root/.gradle/caches/transforms-3/f98663494f7c89f6cff0dbc14a85794c/transformed/material-icons-extended-release/res
 dev.jishu.agent.app-customview-poolingcontainer-1.0.0-36 /root/.gradle/caches/transforms-3/ff6cdc638a269fc646a1706fa6977066/transformed/customview-poolingcontainer-1.0.0/res
-dev.jishu.agent.app-pngs-37 /root/JiShu/app/build/generated/res/pngs/release
-dev.jishu.agent.app-resValues-38 /root/JiShu/app/build/generated/res/resValues/release
-dev.jishu.agent.app-packageReleaseResources-39 /root/JiShu/app/build/intermediates/incremental/release/packageReleaseResources/merged.dir
-dev.jishu.agent.app-packageReleaseResources-40 /root/JiShu/app/build/intermediates/incremental/release/packageReleaseResources/stripped.dir
-dev.jishu.agent.app-merged_res-41 /root/JiShu/app/build/intermediates/merged_res/release
-dev.jishu.agent.app-main-42 /root/JiShu/app/src/main/res
-dev.jishu.agent.app-release-43 /root/JiShu/app/src/release/res
+dev.jishu.agent.app-pngs-37 /root/projects/JiShu/app/build/generated/res/pngs/release
+dev.jishu.agent.app-resValues-38 /root/projects/JiShu/app/build/generated/res/resValues/release
+dev.jishu.agent.app-packageReleaseResources-39 /root/projects/JiShu/app/build/intermediates/incremental/release/packageReleaseResources/merged.dir
+dev.jishu.agent.app-packageReleaseResources-40 /root/projects/JiShu/app/build/intermediates/incremental/release/packageReleaseResources/stripped.dir
+dev.jishu.agent.app-merged_res-41 /root/projects/JiShu/app/build/intermediates/merged_res/release
+dev.jishu.agent.app-main-42 /root/projects/JiShu/app/src/main/res
+dev.jishu.agent.app-release-43 /root/projects/JiShu/app/src/release/res
