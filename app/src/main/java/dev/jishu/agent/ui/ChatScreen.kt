@@ -13,6 +13,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -819,6 +825,14 @@ private fun MessageList(
                 onDelete = { state.deleteMessage(i) },
             )
         }
+        // 工具执行中占位：runningTool 非空时列表底部挂一张呼吸卡片，
+        // 显示"正在跑哪个工具+参数"，工具结束这条消失、结果卡片顶上——
+        // 用户能直接看到 Agent 干活轮到哪一步，不用盯顶栏那行小字。
+        if (state.runningTool.isNotEmpty()) {
+            item(key = "running-tool-card") {
+                RunningToolCard(state.runningTool, state.runningToolArgs)
+            }
+        }
         // 流式气泡：判据只用 state.busy，绝不在这里读 state.streamingText。
         // 只要 LazyColumn 的 content lambda 里出现一次 streamingText 读取，每来一批增量（60ms）
         // 整段 DSL 就失效重跑：重新遍历全部消息、重建每个 item 的 lambda。
@@ -1610,6 +1624,70 @@ private fun ReasoningBlock(reasoning: String, streaming: Boolean, ms: Long = 0) 
  * 工具返回普遍很长（日志、源码、dump），默认只留一行摘要：
  * 工具名 + 成败 + 输出量级 + 首个非空行，点开才看全文并限高滚动。
  */
+/**
+ * 工具执行中占位卡片：呼吸圆点 + 工具名 + 参数摘要。
+ * 与已完成卡片的区别：状态点是脉冲动画(不是静态色点)，没有"成功/失败"。
+ */
+@Composable
+private fun RunningToolCard(name: String, argsPreview: String) {
+    val transition = rememberInfiniteTransition(label = "running")
+    val alpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(700, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse",
+    )
+    Surface(
+        color = Card,
+        shape = RoundedCornerShape(14.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Accent.copy(alpha = alpha))
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    name,
+                    color = TextMain,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "执行中…",
+                    color = Accent,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(start = 7.dp),
+                )
+            }
+            if (argsPreview.isNotBlank()) {
+                Text(
+                    argsPreview.take(120),
+                    color = TextDim,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 15.dp, top = 3.dp),
+                )
+            }
+        }
+    }
+}
+
+/** 毫秒格式化：<1s 显示 ms，否则显示 s(一位小数)。工具卡片耗时用。 */
+private fun fmtMs(ms: Long): String =
+    if (ms < 1000) "${ms}ms" else String.format("%.1fs", ms / 1000.0)
+
 @Composable
 private fun ToolBlock(m: UiMessage, cfg: ThemeConfig = ThemeConfig()) {
     var expanded by remember { mutableStateOf(false) }
@@ -1652,6 +1730,14 @@ private fun ToolBlock(m: UiMessage, cfg: ThemeConfig = ThemeConfig()) {
                     fontSize = 10.sp,
                     modifier = Modifier.padding(start = 7.dp),
                 )
+                if (m.ms > 0) {
+                    Text(
+                        "· ${fmtMs(m.ms)}",
+                        color = TextDim,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
                 if (m.text.isNotBlank()) {
                     Text(
                         "· ${fmtCount(m.text.length)}",
@@ -1676,6 +1762,18 @@ private fun ToolBlock(m: UiMessage, cfg: ThemeConfig = ThemeConfig()) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 27.dp, end = 12.dp, bottom = 9.dp),
+                )
+            }
+            if (expanded && m.toolArgs.isNotBlank()) {
+                Text(
+                    "参数：${m.toolArgs}",
+                    color = TextDim,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 14.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 27.dp, end = 12.dp, bottom = 6.dp),
                 )
             }
             if (expanded && m.text.isNotBlank()) {

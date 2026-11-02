@@ -80,6 +80,8 @@ data class UiMessage(
     val files: List<Attachment> = emptyList(),
     /** 工具执行耗时（毫秒）；非工具消息为 0 */
     val ms: Long = 0,
+    /** 工具调用参数摘要（ToolStarted.argsPreview）；非工具消息为空 */
+    val toolArgs: String = "",
     /** 助手消息的思考耗时（毫秒）：思考块折叠时显示「想了 3.2 秒」 */
     val reasoningMs: Long = 0,
 )
@@ -1506,6 +1508,8 @@ class AppState(val ctx: Context) {
     /** 上一轮是否被长度上限截断（显示「继续」入口用，下一轮开始时清掉）。 */
     var lastTruncated by mutableStateOf(false)
     var runningTool by mutableStateOf("")
+    /** 正在执行的工具的参数摘要：执行中占位卡片要显示它 */
+    var runningToolArgs by mutableStateOf("")
     /** 长任务进度：当前轮次 / 轮次上限（0 表示未在跑）。用于顶部细进度条与文案 */
     var progressIteration by mutableStateOf(0)
         private set
@@ -2325,10 +2329,12 @@ class AppState(val ctx: Context) {
             }
             is AgentEvent.ToolStarted -> {
                 runningTool = ev.name
+                runningToolArgs = ev.argsPreview
                 toolStartedAt = System.currentTimeMillis()
             }
             is AgentEvent.ToolFinished -> {
                 runningTool = ""
+        runningToolArgs = ""
                 // 任务工具一改完就刷新卡片，用户能在执行过程中看到步骤被逐条勾掉
                 if (ev.result.name.startsWith("task_")) reloadTasks()
                 val spent = if (toolStartedAt > 0) System.currentTimeMillis() - toolStartedAt else 0L
@@ -2336,8 +2342,10 @@ class AppState(val ctx: Context) {
                     UiMessage(
                         Role.TOOL, ev.result.output,
                         toolName = ev.result.name, toolOk = ev.result.ok, ms = spent,
+                        toolArgs = runningToolArgs,
                     )
                 )
+                runningToolArgs = ""
             }
             is AgentEvent.ApprovalNeeded -> showApproval(ev.request)
             is AgentEvent.Notice -> {
@@ -2349,6 +2357,8 @@ class AppState(val ctx: Context) {
             }
             is AgentEvent.StepPaused -> {
                 runningTool = ""
+        runningToolArgs = ""
+                runningToolArgs = ""
                 stepPaused = true
                 notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
             }
@@ -2480,6 +2490,7 @@ class AppState(val ctx: Context) {
         job = null
         busy = false
         runningTool = ""
+        runningToolArgs = ""
         stepPaused = false
         turnLimitHit = false
         clearApproval()
@@ -2557,6 +2568,8 @@ class AppState(val ctx: Context) {
                 if (job === self) {
                     busy = false
                     runningTool = ""
+                    runningToolArgs = ""
+        runningToolArgs = ""
                     progressIteration = 0
                     progressMax = 0
                     stepPaused = false
@@ -2723,7 +2736,7 @@ class AppState(val ctx: Context) {
         if (m.role != Role.USER) return
         // 尾部逐条删除，直到这条之前为止
         while (messages.size > index) messages.removeAt(messages.size - 1)
-        resetStream(); runningTool = ""; clearApproval()
+        resetStream(); runningTool = ""; runningToolArgs = ""; clearApproval()
         // 按「第几条用户消息」定位 DB 锚点：界面允许改任意一条历史提问，
         // 只删最后一条会在重发后留下重复的旧问答
         val ordinal = dev.jishu.agent.core.userOrdinalBefore(messages.map { it.role }, index)
@@ -2742,7 +2755,7 @@ class AppState(val ctx: Context) {
         if (busy) { notice = "正在运行，先停止再删除"; return }
         val m = messages.getOrNull(index) ?: return
         messages.removeAt(index)
-        resetStream(); runningTool = ""; clearApproval()
+        resetStream(); runningTool = ""; runningToolArgs = ""; clearApproval()
         scope.launch {
             val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageAt(sessionId, index) } }
             notice = if (r.isFailure) "删除失败：${r.exceptionOrNull()?.message ?: "未知错误"}" else "已删除"
