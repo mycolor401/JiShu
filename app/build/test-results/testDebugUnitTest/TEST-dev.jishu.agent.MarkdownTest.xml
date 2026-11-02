@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.jishu.agent.MarkdownTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.042">
+  <properties/>
+  <testcase name="tableRowsCollected" classname="dev.jishu.agent.MarkdownTest" time="0.006"/>
+  <testcase name="unclosedFenceDoesNotThrow" classname="dev.jishu.agent.MarkdownTest" time="0.002"/>
+  <testcase name="nestedListDepth" classname="dev.jishu.agent.MarkdownTest" time="0.005"/>
+  <testcase name="ruleAndQuote" classname="dev.jishu.agent.MarkdownTest" time="0.002"/>
+  <testcase name="inlineCodeAndItalic" classname="dev.jishu.agent.MarkdownTest" time="0.011"/>
+  <testcase name="blankLineSplitsParagraphs" classname="dev.jishu.agent.MarkdownTest" time="0.001"/>
+  <testcase name="headingNeedsSpaceSoHashtagStaysText" classname="dev.jishu.agent.MarkdownTest" time="0.001"/>
+  <testcase name="nestedBoldInsideList" classname="dev.jishu.agent.MarkdownTest" time="0.001"/>
+  <testcase name="escapedStarIsLiteral" classname="dev.jishu.agent.MarkdownTest" time="0.0"/>
+  <testcase name="boldStripsMarkersAndKeepsRange" classname="dev.jishu.agent.MarkdownTest" time="0.0"/>
+  <testcase name="fencedCodeKeepsBodyAndLang" classname="dev.jishu.agent.MarkdownTest" time="0.001"/>
+  <testcase name="orderedListKeepsNumber" classname="dev.jishu.agent.MarkdownTest" time="0.007"/>
+  <testcase name="singleLineBreakStaysInSameParagraph" classname="dev.jishu.agent.MarkdownTest" time="0.0"/>
+  <testcase name="spanRangesAlwaysInBounds" classname="dev.jishu.agent.MarkdownTest" time="0.001"/>
+  <testcase name="strayMarkersSurvive" classname="dev.jishu.agent.MarkdownTest" time="0.0"/>
+  <testcase name="emptyInputYieldsNothing" classname="dev.jishu.agent.MarkdownTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

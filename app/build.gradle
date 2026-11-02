@@ -1,0 +1,150 @@
+apply plugin: 'com.android.application'
+apply plugin: 'kotlin-android'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+def ksProps = new Properties()
+def ksFile = rootProject.file('keystore.properties')
+
+// git 提交数：versionCode 自动递增的来源。proot 内项目就是 git 仓库；
+// 任何一步失败(不是 git 仓库/没装 git)都回退时间戳秒，绝不让构建挂掉。
+def gitCommitCount() {
+    try {
+        def out = new ByteArrayOutputStream()
+        exec {
+            commandLine 'git', 'rev-list', '--count', 'HEAD'
+            standardOutput = out
+            ignoreExitValue = true
+        }
+        def n = out.toString().trim().toInteger()
+        return n > 0 ? n : (System.currentTimeMillis() / 1000) as int
+    } catch (Throwable t) {
+        return (System.currentTimeMillis() / 1000) as int
+    }
+}
+if (ksFile.exists()) {
+    ksFile.withInputStream { ksProps.load(it) }
+}
+
+// rootfs.bin（736M 构建环境）默认不进 APK。
+// 它只需首次部署一次，之后每次迭代都重打进去会让 APK 卡在 747M：
+// 安装要几分钟、更新痛苦，还容易装到一半失败（pm install 对超大包不稳）。
+// 需要完整包（首次安装 / 发给别人）时加 -PwithRootfs，
+// 这里把外部环境目录并进 release 的 assets。
+def withRootfs = project.hasProperty("withRootfs")
+def externalEnvDir = "/sdcard/JiShu-env"
+
+android {
+    namespace 'dev.jishu.agent'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'dev.jishu.agent'
+        minSdk 26
+        targetSdk 34
+        // versionCode 自动取 git commit 数：每次提交构建自增，杜绝手工漏改/改错
+        // (曾出现改完代码忘升版本、覆盖安装后用户手里还是旧包的问题)。取不到 git 时
+        // 回退时间戳秒，保证任何环境都能出包。
+        versionCode gitCommitCount()
+        versionName "1.2.2"
+    }
+    buildFeatures { compose true }
+
+    sourceSets {
+        release {
+            // 完整包（-PwithRootfs）才把外部环境目录并入 assets。
+            // 日常构建不带这个参数，APK 只有十几 MB。
+            if (withRootfs) {
+                assets.srcDirs += externalEnvDir
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    lint { abortOnError false; checkReleaseBuilds false }
+
+    signingConfigs {
+        release {
+            if (ksFile.exists()) {
+                storeFile rootProject.file(ksProps['storeFile'])
+                storePassword ksProps['storePassword']
+                keyAlias ksProps['keyAlias']
+                keyPassword ksProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.release
+        }
+        debug {
+            // 与 release 同包名同签名：后续迭代可直接覆盖安装，不丢会话/设置
+            signingConfig signingConfigs.release
+        }
+    }
+
+    // 不再 noCompress 'bin'：内置 rootfs.bin 已不在 assets(noroot 迁移后在线下载)，
+    // 唯一 .bin 是 rootfs-tools.bin(未压缩 tar)，交给 APK Deflate 压缩可从 13M 压到约 7M。
+
+    packagingOptions {
+        resources.excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+        // proot 三件套需要以真实文件落盘才能被 exec，不能留在 APK 内
+        jniLibs { useLegacyPackaging = true }
+    }
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2023.10.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.activity:activity-compose:1.8.1'
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'org.apache.commons:commons-compress:1.21'
+    // commons-compress 的 POM 把 tukaani-xz 标成 optional，Gradle 不会传递进来；
+    // 但 XZCompressorInputStream 运行时必须要它，否则解压 .xz 报 NoClassDefFoundError。
+    implementation 'org.tukaani:xz:1.9'
+
+    // 单元测试只覆盖纯逻辑（审批策略 / 时间计算 / 日志拼装），不碰 Android 框架
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// ---------------------------------------------------------------------------
+// 构建产物自动落 Download：assemble 完成后把 APK 按
+// JiShu-v{versionName}({versionCode}).apk 命名拷到 /sdcard/Download/。
+// 根治「文件名和包内版本号对不上」的手工失误(曾把 1.2.2 的包命名成 v1.2.3)。
+// proot 内 /sdcard 可直写；目录不存在先建。拷贝失败只警告不中断构建。
+// ---------------------------------------------------------------------------
+def downloadDir = new File('/sdcard/Download')
+
+afterEvaluate {
+    tasks.matching { it.name in ['assembleDebug', 'assembleRelease'] }.configureEach { t ->
+        t.doLast {
+            def variant = it.name == 'assembleRelease' ? 'release' : 'debug'
+            def outDir = new File(project.buildDir, "outputs/apk/${variant}")
+            if (!outDir.exists()) return
+            def target = new File(downloadDir, "JiShu-v${android.defaultConfig.versionName}(${android.defaultConfig.versionCode}).apk")
+            try {
+                downloadDir.mkdirs()
+                def apks = outDir.listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
+                if (apks != null && apks.length > 0) {
+                    apks.sort { -it.lastModified() }
+                    target.bytes = apks[0].bytes
+                    println "[JiShu] APK 已拷贝: ${target.absolutePath} (${target.length()} bytes)"
+                }
+            } catch (Throwable e) {
+                logger.warn("[JiShu] APK 拷贝失败(不影响构建): ${e.message}")
+            }
+        }
+    }
+}

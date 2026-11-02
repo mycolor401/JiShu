@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 浅色主题：状态栏与页面同色，图标用深色 -->
+    <style name="Theme.JiShu" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/jishu_bg</item>
+        <item name="android:statusBarColor">@color/jishu_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/jishu_card</item>
+        <item name="android:colorAccent">@color/jishu_accent</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

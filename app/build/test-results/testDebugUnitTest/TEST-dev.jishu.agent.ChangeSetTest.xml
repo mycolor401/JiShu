@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.jishu.agent.ChangeSetTest" tests="18" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.073">
+  <properties/>
+  <testcase name="快照也算一条用户消息从而与数据库口径一致" classname="dev.jishu.agent.ChangeSetTest" time="0.006"/>
+  <testcase name="规则切点落在工具消息上时向后找 user" classname="dev.jishu.agent.ChangeSetTest" time="0.002"/>
+  <testcase name="真实提问不会被误判为快照" classname="dev.jishu.agent.ChangeSetTest" time="0.02"/>
+  <testcase name="非工具消息默认耗时为0" classname="dev.jishu.agent.ChangeSetTest" time="0.003"/>
+  <testcase name="没有工具消息时分组为空" classname="dev.jishu.agent.ChangeSetTest" time="0.002"/>
+  <testcase name="序号等于前面有多少条用户消息" classname="dev.jishu.agent.ChangeSetTest" time="0.0"/>
+  <testcase name="工具结果把耗时带进消息" classname="dev.jishu.agent.ChangeSetTest" time="0.004"/>
+  <testcase name="切点对齐到 user 保证工具配对完整" classname="dev.jishu.agent.ChangeSetTest" time="0.001"/>
+  <testcase name="消息太少时不做压缩" classname="dev.jishu.agent.ChangeSetTest" time="0.0"/>
+  <testcase name="单条工具也成一组" classname="dev.jishu.agent.ChangeSetTest" time="0.009"/>
+  <testcase name="尾部没有 user 时不硬切" classname="dev.jishu.agent.ChangeSetTest" time="0.0"/>
+  <testcase name="越界或首条不产生负序号" classname="dev.jishu.agent.ChangeSetTest" time="0.0"/>
+  <testcase name="工具在末尾也能收进一组" classname="dev.jishu.agent.ChangeSetTest" time="0.001"/>
+  <testcase name="连续工具结果合成一组" classname="dev.jishu.agent.ChangeSetTest" time="0.0"/>
+  <testcase name="耗时超过十秒只显示整数秒" classname="dev.jishu.agent.ChangeSetTest" time="0.007"/>
+  <testcase name="截图说明能被识别为快照" classname="dev.jishu.agent.ChangeSetTest" time="0.001"/>
+  <testcase name="耗时不足十秒保留一位小数" classname="dev.jishu.agent.ChangeSetTest" time="0.009"/>
+  <testcase name="被助手消息隔开的两轮工具不合并" classname="dev.jishu.agent.ChangeSetTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

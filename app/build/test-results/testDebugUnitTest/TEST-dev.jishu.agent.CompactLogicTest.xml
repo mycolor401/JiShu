@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.jishu.agent.CompactLogicTest" tests="6" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.002">
+  <properties/>
+  <testcase name="切点必须落在 USER 上" classname="dev.jishu.agent.CompactLogicTest" time="0.001"/>
+  <testcase name="切点之后全是 assistant 或 tool 时拒绝硬切" classname="dev.jishu.agent.CompactLogicTest" time="0.0"/>
+  <testcase name="消息太少时拒绝压缩" classname="dev.jishu.agent.CompactLogicTest" time="0.001"/>
+  <testcase name="切点之后不会把 tool 消息落在保留区开头" classname="dev.jishu.agent.CompactLogicTest" time="0.0"/>
+  <testcase name="长会话保留约三分之一" classname="dev.jishu.agent.CompactLogicTest" time="0.0"/>
+  <testcase name="压缩后至少保留 6 条" classname="dev.jishu.agent.CompactLogicTest" time="0.0"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

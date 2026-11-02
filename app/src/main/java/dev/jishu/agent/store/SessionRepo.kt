@@ -1,0 +1,1004 @@
+package dev.jishu.agent.store
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import dev.jishu.agent.core.ChatMessage
+import dev.jishu.agent.core.Role
+import dev.jishu.agent.core.TaskItem
+import dev.jishu.agent.core.TaskLogic
+import dev.jishu.agent.core.TaskStep
+import dev.jishu.agent.core.sanitizeHistory
+import dev.jishu.agent.core.ToolCall
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 手写持久化（离线环境无 Room）。
+ * 三张表：sessions / messages / checkpoints —— 对应 TaiXu 的「可恢复会话 + 文件 checkpoint」。
+ */
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 13) {
+
+    companion object {
+        /**
+         * FTS5 全文索引是否可用。
+         * 建索引失败（个别系统 SQLite 未编译 FTS5）时置 false，
+         * searchSessions 自动回退 LIKE，保证检索功能不挂。
+         */
+        @Volatile
+        var ftsAvailable = false
+            private set
+    }
+
+    /**
+     * 开 WAL：写不再阻塞读，读也不再阻塞写。
+     *
+     * 为什么值得开：流式回复期间，UI 在不停读消息列表（刷新气泡），
+     * 而引擎每轮边界要写库（追加消息、更新任务步骤）。
+     * 默认 rollback journal 模式下，一次写会挡住所有读，表现为列表周期性卡一下。
+     * WAL 让读写并发，代价只是多一个 -wal 附属文件，且崩溃时依然可恢复。
+     *
+     * 放 onOpen 而不是 onCreate：老库升级上来也要享受到，onCreate 只在新装时跑一次。
+     */
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        // 个别系统 SQLite 可能不支持 WAL（极少见），失败不影响功能，只是退回默认模式
+        runCatching { db.enableWriteAheadLogging() }
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE sessions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                model_profile TEXT NOT NULL DEFAULT '',
+                branch TEXT NOT NULL DEFAULT 'main',
+                workdir TEXT NOT NULL DEFAULT '',
+                character_id TEXT NOT NULL DEFAULT ''
+            )"""
+        )
+        // 会话列表按 updated_at 倒序排，没这个索引每次都要全表扫 + 排序
+        db.execSQL("CREATE INDEX idx_session_updated ON sessions(updated_at DESC)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS team_tasks(
+                id TEXT PRIMARY KEY,
+                session_id INTEGER NOT NULL,
+                project_dir TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                instruction TEXT NOT NULL DEFAULT '',
+                type TEXT NOT NULL DEFAULT 'CODE',
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                branch TEXT NOT NULL DEFAULT '',
+                workdir TEXT NOT NULL DEFAULT '',
+                model_id TEXT NOT NULL DEFAULT '',
+                character_id TEXT NOT NULL DEFAULT '',
+                retries INTEGER NOT NULL DEFAULT 0,
+                result TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_team_session ON team_tasks(session_id, updated_at DESC)")
+        db.execSQL(
+            """CREATE TABLE messages(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                reasoning TEXT NOT NULL DEFAULT '',
+                tool_calls TEXT NOT NULL DEFAULT '',
+                tool_call_id TEXT,
+                tool_name TEXT,
+                images TEXT NOT NULL DEFAULT '',
+                ok INTEGER NOT NULL DEFAULT 1,
+                ms INTEGER NOT NULL DEFAULT 0,
+                reasoning_ms INTEGER NOT NULL DEFAULT 0,
+                files TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL("CREATE INDEX idx_msg_session ON messages(session_id, id)")
+        db.execSQL(
+            """CREATE TABLE checkpoints(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                path TEXT NOT NULL,
+                backup TEXT NOT NULL,
+                existed INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL("CREATE INDEX idx_ckpt_session ON checkpoints(session_id, id)")
+        // v5：会话任务（todo）。steps 存「状态<TAB>标题」的多行文本，解析规则见 core/TaskLogic
+        db.execSQL(
+            """CREATE TABLE tasks(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                steps TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL("CREATE INDEX idx_task_session ON tasks(session_id, id)")
+        // v7：全文检索索引（外部内容表 + 触发器同步），新装库直接建好
+        createFtsIndex(db)
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v11 -> v12：多 Agent 团队任务表。只加表不改旧表，老会话照常打开
+        if (oldVersion < 12) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS team_tasks(
+                    id TEXT PRIMARY KEY,
+                    session_id INTEGER NOT NULL,
+                    project_dir TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    instruction TEXT NOT NULL DEFAULT '',
+                    type TEXT NOT NULL DEFAULT 'CODE',
+                    status TEXT NOT NULL DEFAULT 'PENDING',
+                    branch TEXT NOT NULL DEFAULT '',
+                    workdir TEXT NOT NULL DEFAULT '',
+                    model_id TEXT NOT NULL DEFAULT '',
+                character_id TEXT NOT NULL DEFAULT '',
+                    retries INTEGER NOT NULL DEFAULT 0,
+                    result TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )"""
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_team_session ON team_tasks(session_id, updated_at DESC)")
+        }
+        // v12 -> v13：团队任务支持绑定专家角色（子 Agent 带人设干活）。只加列，老任务为空=无人设
+        if (oldVersion < 13) {
+            db.execSQL("ALTER TABLE team_tasks ADD COLUMN character_id TEXT NOT NULL DEFAULT ''")
+        }
+        // 版本 1 起：不做破坏性迁移，后续版本必须写前向迁移（学 TaiXu 的 Room 迁移铁律）
+        // v1 -> v2：消息支持多模态图片，加一列存本地路径 JSON
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT ''")
+        }
+        // v2 -> v3：工具结果的成功/失败要落库，否则重开会话只能靠文本前缀猜，会把「用户拒绝」错标成成功
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN ok INTEGER NOT NULL DEFAULT 1")
+        }
+        // v3 -> v4：工具耗时落库。不存的话重开会话时间线卡片全是 0.0s，等于假数据
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN ms INTEGER NOT NULL DEFAULT 0")
+        }
+        // v4 -> v5：新增任务表。只加表不改旧表，老会话照常打开
+        if (oldVersion < 5) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS tasks(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    steps TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )"""
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_task_session ON tasks(session_id, id)")
+        }
+        // v5 -> v6：思考块要显示「想了多久」，以及每个会话可以单独绑定模型档案
+        if (oldVersion < 6) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN reasoning_ms INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN model_profile TEXT NOT NULL DEFAULT ''")
+        }
+        // v6 -> v7：会话检索从 LIKE 全表扫升级为 FTS4 全文索引。
+        // 旧实现 searchSessions 用 content LIKE '%kw%' 在 messages 上全表扫，
+        // 消息量上万后每次搜索都要读整表。FTS4 用倒排索引，查询复杂度与结果数相关而非表大小。
+        if (oldVersion < 7) {
+            createFtsIndex(db)
+            // 只有索引真的建成了才回填。系统 SQLite 未编译 FTS5 时（OPPO 部分机型如此），
+            // messages_fts 表根本不存在，这条 INSERT 会抛 SQLiteException；而 onUpgrade 的异常
+            // 会一路冒到 getReadableDatabase，让 AppState 构造失败、启动即崩。
+            // 再套一层 try-catch：触发器或回填仍可能因磁盘/权限失败，不能拖垮整个升级。
+            // 回填失败不影响使用——索引为空时 searchSessions 自动走 LIKE 兜底。
+            if (ftsAvailable) {
+                try {
+                    db.execSQL(
+                        """INSERT INTO messages_fts(docid, session_id, content)
+                           SELECT id, session_id, content FROM messages"""
+                    )
+                } catch (e: Exception) {
+                    // 索引留空即可，检索降级 LIKE，功能不挂
+                }
+            }
+        }
+        // v8：会话列表 ORDER BY updated_at 的索引。IF NOT EXISTS 保证重复迁移不炸
+        if (oldVersion < 8) {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_session_updated ON sessions(updated_at DESC)")
+        }
+        // v9：分支隔离开发——会话绑定 git 分支与工作副本目录。
+        // 主对话 branch=main/workdir=项目主目录；项目对话 branch=session-<id>/workdir=副本。
+        if (oldVersion < 9) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN branch TEXT NOT NULL DEFAULT 'main'")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN workdir TEXT NOT NULL DEFAULT ''")
+        }
+        // v10：角色独立对话（像 Eta）——会话绑定角色，点角色开/切该角色专属会话。
+        if (oldVersion < 10) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN character_id TEXT NOT NULL DEFAULT ''")
+        }
+        // v11：用户消息的非图片附件落库。不存的话重开会话文件附件全丢，气泡里只剩图片
+        if (oldVersion < 11) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT ''")
+        }
+    }
+
+    /**
+     * 建 FTS5 全文索引表 + 三个同步触发器。
+     * onCreate（新装库）与 onUpgrade（老库升级）共用，避免两处逻辑漂移。
+     *
+     * 为什么用 FTS5 + trigram 而不是 FTS4：
+     * - 会话以中文为主，FTS4 默认分词器把连续中文当一个词，搜「天气」匹配不到「今天天气很好」；
+     * - trigram 分词器按任意 3 字符滑窗建索引，天然支持中文子串检索（本机 SQLite 3.44.3 已确认支持）。
+     *
+     * 外部内容表（content="messages"）：FTS 只存倒排索引不存正文，正文仍以 messages 为准，
+     * 靠触发器同步，避免双写不一致。rowid 显式映射到 messages.id，删除/更新才能精确定位。
+     *
+     * 建表失败（个别系统 SQLite 未编译 FTS5）时置 ftsAvailable=false，检索回退 LIKE。
+     */
+    private fun createFtsIndex(db: SQLiteDatabase) {
+        try {
+            db.execSQL(
+                """CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+                    content,
+                    session_id UNINDEXED,
+                    content="messages",
+                    tokenize="trigram"
+                )"""
+            )
+            // 触发器保证 messages 增删改时 FTS 索引自动同步，无需业务层手动维护。
+            // 注意 FTS5 外部内容表用 rowid 对应 messages.id，且必须显式写 rowid 列。
+            db.execSQL(
+                """CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+                    INSERT INTO messages_fts(rowid, session_id, content)
+                    VALUES (new.id, new.session_id, new.content);
+                END"""
+            )
+            db.execSQL(
+                """CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+                    DELETE FROM messages_fts WHERE rowid = old.id;
+                END"""
+            )
+            db.execSQL(
+                """CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+                    UPDATE messages_fts SET session_id = new.session_id, content = new.content
+                    WHERE rowid = old.id;
+                END"""
+            )
+            ftsAvailable = true
+        } catch (e: Exception) {
+            // 系统 SQLite 未编译 FTS5：放弃索引，检索走 LIKE 兜底，功能不挂
+            ftsAvailable = false
+        }
+    }
+}
+
+data class SessionMeta(val id: Long, val title: String, val updatedAt: Long, val messageCount: Int, val branch: String = "main", val workdir: String = "", val characterId: String = "")
+
+/** 搜索结果：会话 + 一句命中上下文（标题命中时为空） */
+data class SessionHit(val meta: SessionMeta, val snippet: String)
+
+class SessionRepo(context: Context) {
+    /** 数据库连接暴露给 TeamRepo 共用：同名 helper 各开一份会有连接竞争，团队任务表与会话表同库。 */
+    internal val db = Db(context.applicationContext)
+
+    fun createSession(title: String = "新会话", branch: String = "main", workdir: String = "", characterId: String = ""): Long {
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("title", title)
+            put("created_at", now)
+            put("updated_at", now)
+            put("branch", branch)
+            put("workdir", workdir)
+            put("character_id", characterId)
+        }
+        return db.writableDatabase.insert("sessions", null, cv)
+    }
+
+    /** 角色独立对话：找该角色最近更新的会话，没有返回 null。 */
+    fun findSessionByCharacter(characterId: String): SessionMeta? {
+        if (characterId.isBlank()) return null
+        db.readableDatabase.rawQuery(
+            "SELECT id, title, updated_at, character_id FROM sessions WHERE character_id = ? ORDER BY updated_at DESC LIMIT 1",
+            arrayOf(characterId)
+        ).use { c ->
+            if (c.moveToNext()) {
+                return SessionMeta(c.getLong(0), c.getString(1), c.getLong(2), 0, characterId = c.getString(3))
+            }
+        }
+        return null
+    }
+
+    /** 角色独立对话：把会话绑到角色（新建/切换角色会话时回写）。 */
+    fun setSessionCharacter(sessionId: Long, characterId: String) {
+        val cv = ContentValues().apply { put("character_id", characterId) }
+        db.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId.toString()))
+    }
+
+    /** 角色独立对话：读会话绑定的角色 id（切会话时同步给引擎），没有返回空串。 */
+    fun sessionCharacter(sessionId: Long): String {
+        db.readableDatabase.rawQuery(
+            "SELECT character_id FROM sessions WHERE id = ?",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            if (c.moveToNext()) return c.getString(0).orEmpty()
+        }
+        return ""
+    }
+
+    /** 新建对话切好分支+工作副本后，把 branch/workdir 回写会话行。 */
+    fun updateSessionBranch(sessionId: Long, branch: String, workdir: String) {
+        val cv = ContentValues().apply { put("branch", branch); put("workdir", workdir) }
+        db.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId.toString()))
+    }
+
+    /** 取会话的 (branch, workdir)，供 BuildTool 定位当前对话的工作副本；不存在返回 null。 */
+    fun sessionBranchWorkdir(sessionId: Long): Pair<String, String>? =
+        db.readableDatabase.rawQuery("SELECT branch, workdir FROM sessions WHERE id = ?", arrayOf(sessionId.toString()))
+            .use { c -> if (c.moveToFirst()) Pair(c.getString(0) ?: "main", c.getString(1) ?: "") else null }
+
+    /**
+     * 最近更新的会话 id。
+     *
+     * 启动时只需要这一个值，没必要像 listSessions() 那样把全部会话连消息数一起查出来
+     * 再取第一个——那里面每个会话都带一个 COUNT 子查询，会话多了纯属浪费。
+     */
+    fun latestSessionId(): Long? =
+        db.readableDatabase.rawQuery(
+            "SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", null
+        ).use { if (it.moveToFirst()) it.getLong(0) else null }
+
+    /**
+     * 全部会话，按最近更新倒序，附带各自的消息条数。
+     *
+     * 消息数用 LEFT JOIN + GROUP BY 一次算完，不用相关子查询：
+     * 原来每个会话都带一个 (SELECT COUNT(*) ...)，会话一多就是 N 次子查询；
+     * 现在走 idx_msg_session 索引做一次分组聚合，成本与会话数基本无关。
+     */
+    fun listSessions(): List<SessionMeta> {
+        val out = mutableListOf<SessionMeta>()
+        db.readableDatabase.rawQuery(
+            """SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.branch, s.workdir, s.character_id
+               FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
+               GROUP BY s.id, s.title, s.updated_at, s.branch, s.workdir, s.character_id
+               ORDER BY s.updated_at DESC""",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += SessionMeta(
+                    c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3),
+                    branch = c.getString(4) ?: "main",
+                    workdir = c.getString(5) ?: "",
+                    characterId = c.getString(6) ?: "",
+                )
+            }
+        }
+        return out
+    }
+
+    /** 重命名会话：标题去空白，空标题保留原标题（不允许改成空）。 */
+    fun renameSession(sessionId: Long, title: String): Boolean {
+        val t = title.trim()
+        if (t.isEmpty()) return false
+        val cv = ContentValues().apply { put("title", t) }
+        return db.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId.toString())) > 0
+    }
+
+    /**
+     * 标题或正文命中关键词的会话，附带命中片段。
+     *
+     * 主路径走 FTS5 倒排索引（[Db.ftsAvailable] 为真且关键词 ≥3 字符时）：
+     * trigram 分词器按 3 字符滑窗建索引，查询复杂度与结果数相关而非消息表大小。
+     * 两类情况回退 LIKE 全表扫，保证功能不挂：
+     *   1) 关键词 <3 字符 —— trigram 无法为不足 3 字符的序列建索引，硬走 MATCH 会漏召回；
+     *   2) 系统 SQLite 未编译 FTS5 或 MATCH 查询抛异常。
+     */
+    fun searchSessions(q: String): List<SessionHit> {
+        val query = q.trim()
+        if (query.isEmpty()) return emptyList()
+        val out = mutableListOf<SessionHit>()
+
+        if (Db.ftsAvailable && query.length >= 3) {
+            // FTS5 双引号内是字符串短语；内嵌双引号需翻倍转义，否则 MATCH 语法会崩
+            val phrase = "\"" + query.replace("\"", "\"\"") + "\""
+            runCatching {
+                db.readableDatabase.rawQuery(
+                    """SELECT s.id, s.title, s.updated_at,
+                              (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt,
+                              (SELECT m2.content FROM messages m2
+                                 WHERE m2.session_id = s.id AND m2.content LIKE ?
+                                 ORDER BY m2.id LIMIT 1) AS hit,
+                              s.branch, s.workdir, s.character_id
+                       FROM sessions s
+                       WHERE s.title LIKE ?
+                          OR s.id IN (SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)
+                       ORDER BY s.updated_at DESC""",
+                    arrayOf("%$query%", "%$query%", phrase)
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val meta = SessionMeta(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3),
+                            branch = c.getString(5) ?: "main",
+                            workdir = c.getString(6) ?: "",
+                            characterId = c.getString(7) ?: "")
+                        out += SessionHit(meta, snippetAround(c.getString(4), query))
+                    }
+                }
+            }.onSuccess { return out }
+            // 走到这里说明 MATCH 查询抛了异常，清空半成品结果，落到下面的 LIKE 兜底
+            out.clear()
+        }
+
+        val kw = "%$query%"
+        db.readableDatabase.rawQuery(
+            """SELECT s.id, s.title, s.updated_at,
+                      (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt,
+                      (SELECT m2.content FROM messages m2
+                         WHERE m2.session_id = s.id AND m2.content LIKE ?
+                         ORDER BY m2.id LIMIT 1) AS hit,
+                      s.branch, s.workdir, s.character_id
+               FROM sessions s
+               WHERE s.title LIKE ?
+                  OR EXISTS (SELECT 1 FROM messages m3
+                               WHERE m3.session_id = s.id AND m3.content LIKE ?)
+               ORDER BY s.updated_at DESC""",
+            arrayOf(kw, kw, kw)
+        ).use { c ->
+            while (c.moveToNext()) {
+                val meta = SessionMeta(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3),
+                            branch = c.getString(5) ?: "main",
+                            workdir = c.getString(6) ?: "",
+                            characterId = c.getString(7) ?: "")
+                out += SessionHit(meta, snippetAround(c.getString(4), query))
+            }
+        }
+        return out
+    }
+
+    private fun snippetAround(text: String?, q: String): String {
+        if (text.isNullOrBlank()) return ""
+        val i = text.indexOf(q, ignoreCase = true)
+        if (i < 0) return text.take(50).replace("\n", " ")
+        val from = (i - 18).coerceAtLeast(0)
+        val to = (i + q.length + 40).coerceAtMost(text.length)
+        return (if (from > 0) "…" else "") +
+                text.substring(from, to).replace("\n", " ") +
+                (if (to < text.length) "…" else "")
+    }
+
+    /** 导出成 Markdown：思考过程折叠、工具结果用代码块，图片只记数量 */
+    fun exportMarkdown(sessionId: Long): String {
+        val meta = listSessions().firstOrNull { it.id == sessionId }
+            ?: SessionMeta(sessionId, "会话", System.currentTimeMillis(), 0)
+        val msgs = loadMessages(sessionId)
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        val sb = StringBuilder()
+        sb.append("# ").append(meta.title.ifBlank { "未命名会话" }).append("\n\n")
+        sb.append("- 会话 ID：").append(sessionId).append("\n")
+        sb.append("- 导出时间：").append(fmt.format(Date())).append("\n")
+        sb.append("- 消息数：").append(msgs.size).append("\n\n---\n\n")
+        for (m in msgs) {
+            when (m.role) {
+                Role.USER -> sb.append("## 🧑 我\n\n")
+                Role.ASSISTANT -> sb.append("## 🤖 机枢\n\n")
+                Role.TOOL -> sb.append("## 🛠 工具 · ").append(m.toolName ?: "result").append("\n\n")
+                Role.SYSTEM -> sb.append("## ⚙️ 系统\n\n")
+            }
+            if (m.reasoning.isNotBlank()) {
+                sb.append("<details><summary>思考过程</summary>\n\n")
+                sb.append(m.reasoning).append("\n\n</details>\n\n")
+            }
+            if (m.toolCalls.isNotEmpty()) {
+                sb.append("**调用工具**：")
+                sb.append(m.toolCalls.joinToString("、") { it.name })
+                sb.append("\n\n")
+            }
+            if (m.content.isNotBlank()) {
+                if (m.role == Role.TOOL) {
+                    sb.append("```\n").append(m.content).append("\n```\n\n")
+                } else {
+                    sb.append(m.content).append("\n\n")
+                }
+            }
+            if (m.images.isNotEmpty()) sb.append("（含 ").append(m.images.size).append(" 张图片，未导出）\n\n")
+        }
+        return sb.toString()
+    }
+
+    fun touchSession(sessionId: Long, titleIfDefault: String? = null) {
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply { put("updated_at", now) }
+        if (titleIfDefault != null) cv.put("title", titleIfDefault.take(40))
+        db.writableDatabase.update("sessions", cv, "id=?", arrayOf(sessionId.toString()))
+    }
+
+    fun deleteSession(sessionId: Long) {
+        db.writableDatabase.delete("messages", "session_id=?", arrayOf(sessionId.toString()))
+        db.writableDatabase.delete("checkpoints", "session_id=?", arrayOf(sessionId.toString()))
+        // 任务属于会话：会话删了还留着任务行，会在下次同 id 复用时串到新会话里
+        db.writableDatabase.delete("tasks", "session_id=?", arrayOf(sessionId.toString()))
+        db.writableDatabase.delete("sessions", "id=?", arrayOf(sessionId.toString()))
+    }
+
+    fun appendMessage(sessionId: Long, msg: ChatMessage) {
+        val tcJson = if (msg.toolCalls.isEmpty()) "" else JSONArray().apply {
+            msg.toolCalls.forEach { tc ->
+                put(JSONObject().apply {
+                    put("id", tc.id); put("name", tc.name); put("arguments", tc.arguments)
+                })
+            }
+        }.toString()
+        val cv = ContentValues().apply {
+            put("session_id", sessionId)
+            put("role", msg.role.name)
+            put("content", msg.content)
+            put("reasoning", msg.reasoning)
+            put("tool_calls", tcJson)
+            put("tool_call_id", msg.toolCallId)
+            put("tool_name", msg.toolName)
+            put("images", if (msg.images.isEmpty()) "" else JSONArray().apply {
+                msg.images.forEach { put(it) }
+            }.toString())
+            put("files", if (msg.files.isEmpty()) "" else JSONArray().apply {
+                msg.files.forEach { f ->
+                    put(JSONObject().apply {
+                        put("path", f.path); put("name", f.name)
+                        put("isImage", f.isImage); put("size", f.size)
+                    })
+                }
+            }.toString())
+            put("ok", if (msg.toolOk) 1 else 0)
+            put("ms", msg.ms)
+            put("reasoning_ms", msg.reasoningMs)
+            put("created_at", System.currentTimeMillis())
+        }
+        db.writableDatabase.insert("messages", null, cv)
+        touchSession(sessionId)
+    }
+
+    /**
+     * 旧版流式解析把 JSON 空值当字符串拼进了正文/思考，历史里会残留成串的四字母占位串。
+     * 占比明显偏高才按污染清掉，正常文本（偶尔出现该词）原样返回。
+     */
+    private fun scrubNullTokens(s: String): String {
+        if (s.isEmpty()) return s
+        val t = "null"
+        // 流式首片常把空值写成占位串，正文/思考开头会残留一两个，先削掉
+        var head = s
+        while (head.startsWith(t)) head = head.removePrefix(t)
+        if (head.isEmpty()) return head
+        var count = 0
+        var i = head.indexOf(t)
+        while (i >= 0) { count++; i = head.indexOf(t, i + t.length) }
+        if (count < 4) return head
+        return if (count * t.length * 5 >= head.length) head.replace(t, "") else head
+    }
+
+    fun loadMessages(sessionId: Long): MutableList<ChatMessage> {
+        val out = mutableListOf<ChatMessage>()
+        db.readableDatabase.rawQuery(
+            """SELECT role, content, reasoning, tool_calls, tool_call_id, tool_name, images, ok, ms, reasoning_ms, files
+               FROM messages WHERE session_id=? ORDER BY id ASC""",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val role = runCatching { Role.valueOf(c.getString(0)) }.getOrDefault(Role.USER)
+                val tcRaw = c.getString(3) ?: ""
+                val calls = if (tcRaw.isBlank()) emptyList() else runCatching {
+                    val arr = JSONArray(tcRaw)
+                    (0 until arr.length()).map { i ->
+                        val o = arr.getJSONObject(i)
+                        ToolCall(o.optString("id"), o.optString("name"), o.optString("arguments"))
+                    }
+                }.getOrDefault(emptyList())
+                val imgRaw = c.getString(6) ?: ""
+                val imgs = if (imgRaw.isBlank()) emptyList() else runCatching {
+                    val arr = JSONArray(imgRaw)
+                    (0 until arr.length()).map { arr.getString(it) }
+                }.getOrDefault(emptyList())
+                out += ChatMessage(
+                    role = role,
+                    content = scrubNullTokens(c.getString(1) ?: ""),
+                    reasoning = scrubNullTokens(c.getString(2) ?: ""),
+                    toolCalls = calls,
+                    toolCallId = c.getString(4),
+                    toolName = c.getString(5),
+                    images = imgs,
+                    files = runCatching {
+                        val fr = c.getString(10) ?: ""
+                        if (fr.isBlank()) emptyList()
+                        else JSONArray(fr).let { arr ->
+                            (0 until arr.length()).map { i ->
+                                val o = arr.getJSONObject(i)
+                                dev.jishu.agent.core.Attachment(
+                                    o.optString("path"), o.optString("name"),
+                                    o.optBoolean("isImage"), o.optLong("size"),
+                                )
+                            }
+                        }
+                    }.getOrDefault(emptyList()),
+                    toolOk = c.getInt(7) != 0,
+                    ms = c.getLong(8),
+                    reasoningMs = c.getLong(9),
+                )
+            }
+        }
+        // 读出来的历史里可能有「assistant 带 tool_calls 但 tool 结果丢失」的残缺记录（进程被杀/中断），
+        // 这类记录会让整段会话永久 400，加载时就清掉
+        return sanitizeHistory(out).toMutableList()
+    }
+
+    /**
+     * 删除「最后一条真实用户输入」及其之后的全部消息，用于「重新编辑重发」。
+     *
+     * 不能用内存里的下标直接映射：引擎在截图后会往会话里插一条 USER 角色的画面快照，
+     * 出错时界面也可能多出 DB 里没有的提示条目，两边条数并不严格对齐。
+     * 因此从 DB 末尾往回找第一条 role=user 且不是画面快照的记录作为锚点。
+     *
+     * @return 实际删除的行数
+     */
+    fun deleteFromLastUserInput(sessionId: Long): Int {
+        val w = db.writableDatabase
+        var anchor = -1L
+        w.rawQuery(
+            """SELECT id FROM messages
+               WHERE session_id=? AND UPPER(role)='USER' AND content NOT LIKE '%截取的屏幕画面%'
+               ORDER BY id DESC LIMIT 1""",
+            arrayOf(sessionId.toString())
+        ).use { c -> if (c.moveToNext()) anchor = c.getLong(0) }
+        if (anchor < 0) return 0
+        return w.delete("messages", "session_id=? AND id>=?", arrayOf(sessionId.toString(), anchor.toString()))
+    }
+
+    /**
+     * 删除第 [ordinal] 条（0 起）用户消息及其之后的全部消息，用于「重新编辑」任意一条历史提问。
+     *
+     * deleteFromLastUserInput 只认最后一条，对中间那条会出问题：界面已经把这之后的都删了，
+     * DB 却只砍掉末尾，重发后历史里会冒出重复的旧问答。这里按序号定位，与界面完全对齐。
+     *
+     * @return 实际删除的行数
+     */
+    fun deleteFromUserAt(sessionId: Long, ordinal: Int): Int {
+        if (ordinal < 0) return 0
+        val w = db.writableDatabase
+        var anchor = -1L
+        // 口径必须和界面一致：界面把「画面快照」也当 USER 气泡显示，
+        // 所以这里不能像 deleteFromLastUserInput 那样过滤掉快照，否则序号会错位
+        w.rawQuery(
+            """SELECT id FROM messages
+               WHERE session_id=? AND UPPER(role)='USER'
+               ORDER BY id ASC""",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            var i = 0
+            while (c.moveToNext()) {
+                if (i == ordinal) { anchor = c.getLong(0); break }
+                i++
+            }
+        }
+        if (anchor < 0) return 0
+        return w.delete("messages", "session_id=? AND id>=?", arrayOf(sessionId.toString(), anchor.toString()))
+    }
+
+    /**
+     * 按界面下标删除单条消息（不级联），用于消息气泡下的「删除」。
+     *
+     * 界面下标是「过滤掉空白 assistant 占位后」的序号（见 toUiMessage），
+     * 所以这里必须用同一口径在 DB 里数，否则会删错行——删错会把相邻问答删没。
+     *
+     * @return 实际删除的行数（0 表示没定位到）
+     */
+    fun deleteMessageAt(sessionId: Long, index: Int): Int {
+        if (index < 0) return 0
+        val w = db.writableDatabase
+        var targetId = -1L
+        w.rawQuery(
+            "SELECT id, role, content FROM messages WHERE session_id=? ORDER BY id ASC",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            var i = 0
+            while (c.moveToNext()) {
+                val role = (c.getString(1) ?: "").uppercase()
+                val content = c.getString(2) ?: ""
+                // 与界面 toUiMessage 的显示口径严格对齐：空白 assistant 占位不显示，也不占序号
+                val shown = when (role) {
+                    "USER", "TOOL", "SYSTEM" -> true
+                    "ASSISTANT" -> content.isNotBlank()
+                    else -> false
+                }
+                if (!shown) continue
+                if (i == index) { targetId = c.getLong(0); break }
+                i++
+            }
+        }
+        if (targetId < 0) return 0
+        return w.delete("messages", "session_id=? AND id=?", arrayOf(sessionId.toString(), targetId.toString()))
+    }
+
+    fun replaceMessages(sessionId: Long, messages: List<ChatMessage>) {
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            w.delete("messages", "session_id=?", arrayOf(sessionId.toString()))
+            messages.forEach { appendMessage(sessionId, it) }
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+    }
+
+    /**
+     * 备份导入：按原始 id 插入会话及其全部消息。
+     * 调用方需保证 id 不存在（主键冲突会抛 SQLiteConstraintException）。
+     * 与 appendMessage 的区别：不 touchSession、created_at 用备份里的时间，保持历史原序。
+     */
+    fun importSession(id: Long, title: String, updatedAt: Long, messages: List<ChatMessage>) {
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            w.insert("sessions", null, ContentValues().apply {
+                put("id", id)
+                put("title", title)
+                put("created_at", updatedAt)
+                put("updated_at", updatedAt)
+                put("model_profile", "")
+            })
+            messages.forEach { m ->
+                val tcJson = if (m.toolCalls.isEmpty()) "" else JSONArray().apply {
+                    m.toolCalls.forEach { tc ->
+                        put(JSONObject().apply { put("id", tc.id); put("name", tc.name); put("arguments", tc.arguments) })
+                    }
+                }.toString()
+                w.insert("messages", null, ContentValues().apply {
+                    put("session_id", id)
+                    put("role", m.role.name)
+                    put("content", m.content)
+                    put("reasoning", m.reasoning)
+                    put("tool_calls", tcJson)
+                    put("tool_call_id", m.toolCallId)
+                    put("tool_name", m.toolName)
+                    put("images", if (m.images.isEmpty()) "" else JSONArray().apply { m.images.forEach { put(it) } }.toString())
+                    put("ok", if (m.toolOk) 1 else 0)
+                    put("ms", m.ms)
+                    put("reasoning_ms", m.reasoningMs)
+                    put("created_at", updatedAt)
+                })
+            }
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+    }
+
+    // ---- checkpoints ----
+
+    fun addCheckpoint(sessionId: Long, path: String, backup: String, existed: Boolean) {
+        val cv = ContentValues().apply {
+            put("session_id", sessionId)
+            put("path", path)
+            put("backup", backup)
+            put("existed", if (existed) 1 else 0)
+            put("created_at", System.currentTimeMillis())
+        }
+        db.writableDatabase.insert("checkpoints", null, cv)
+    }
+
+    /** 最近一次写入批次的检查点（同一毫秒窗口内的记录视为一批） */
+    fun lastCheckpointBatch(sessionId: Long): List<Triple<String, String, Boolean>> {
+        val lastTs = db.readableDatabase.rawQuery(
+            "SELECT created_at FROM checkpoints WHERE session_id=? ORDER BY id DESC LIMIT 1",
+            arrayOf(sessionId.toString())
+        ).use { if (it.moveToFirst()) it.getLong(0) else return emptyList() }
+        val out = mutableListOf<Triple<String, String, Boolean>>()
+        db.readableDatabase.rawQuery(
+            "SELECT path, backup, existed FROM checkpoints WHERE session_id=? AND created_at=? ORDER BY id DESC",
+            arrayOf(sessionId.toString(), lastTs.toString())
+        ).use { c ->
+            while (c.moveToNext()) out += Triple(c.getString(0), c.getString(1), c.getInt(2) == 1)
+        }
+        return out
+    }
+
+    fun deleteCheckpointBatch(sessionId: Long) {
+        val lastTs = db.readableDatabase.rawQuery(
+            "SELECT created_at FROM checkpoints WHERE session_id=? ORDER BY id DESC LIMIT 1",
+            arrayOf(sessionId.toString())
+        ).use { if (it.moveToFirst()) it.getLong(0) else return }
+        db.writableDatabase.delete(
+            "checkpoints", "session_id=? AND created_at=?",
+            arrayOf(sessionId.toString(), lastTs.toString())
+        )
+    }
+
+    // ---------------- 会话任务（todo） ----------------
+
+    fun createTask(sessionId: Long, title: String, steps: List<String>): Long {
+        val now = System.currentTimeMillis()
+        val cv = ContentValues().apply {
+            put("session_id", sessionId)
+            put("title", title.trim().ifBlank { "未命名任务" }.take(60))
+            put("steps", TaskLogic.encodeSteps(steps.map { TaskStep(it) }))
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        return db.writableDatabase.insert("tasks", null, cv)
+    }
+
+    fun listTasks(sessionId: Long): List<TaskItem> {
+        val out = mutableListOf<TaskItem>()
+        db.readableDatabase.rawQuery(
+            "SELECT id, title, steps, created_at, updated_at FROM tasks WHERE session_id=? ORDER BY id",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += TaskItem(
+                    id = c.getLong(0),
+                    title = c.getString(1),
+                    steps = TaskLogic.decodeSteps(c.getString(2)),
+                    createdAt = c.getLong(3),
+                    updatedAt = c.getLong(4),
+                )
+            }
+        }
+        return out
+    }
+
+    /** 最近创建的任务；UI 卡片与工具回显都用它 */
+    fun latestTask(sessionId: Long): TaskItem? = listTasks(sessionId).lastOrNull()
+
+    fun updateTaskSteps(taskId: Long, steps: List<TaskStep>) {
+        val cv = ContentValues().apply {
+            put("steps", TaskLogic.encodeSteps(steps))
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.writableDatabase.update("tasks", cv, "id=?", arrayOf(taskId.toString()))
+    }
+
+    fun deleteTask(taskId: Long) {
+        db.writableDatabase.delete("tasks", "id=?", arrayOf(taskId.toString()))
+    }
+
+    // ---------------- 每会话模型绑定 ----------------
+
+    /** 会话绑定的模型档案 id；空串表示「跟随全局当前档案」。 */
+    fun sessionModel(sessionId: Long): String = db.readableDatabase.rawQuery(
+        "SELECT model_profile FROM sessions WHERE id=?",
+        arrayOf(sessionId.toString())
+    ).use { if (it.moveToFirst()) it.getString(0) ?: "" else "" }
+
+    fun setSessionModel(sessionId: Long, profileId: String) {
+        val cv = ContentValues().apply { put("model_profile", profileId) }
+        db.writableDatabase.update("sessions", cv, "id=?", arrayOf(sessionId.toString()))
+    }
+
+    // ---------------- 分支会话 ----------------
+
+    /**
+     * 从第 [upToUserOrdinal] 条用户消息处开一个分支：把该消息**之前**的历史复制进一个新会话。
+     *
+     * 与 deleteFromUserAt 的区别：那个是「删掉这段重来」（原会话被破坏），
+     * 这个是「另起一条路」（原会话完整保留）。用户想比较两种问法时，只能靠后者。
+     *
+     * @param upToUserOrdinal 0 起算的用户消息序号；负数表示复制全部历史
+     * @return 新会话 id；定位失败时返回 -1
+     */
+    fun forkSession(sessionId: Long, upToUserOrdinal: Int): Long {
+        val r = db.readableDatabase
+        var anchorId = Long.MAX_VALUE
+        if (upToUserOrdinal >= 0) {
+            anchorId = -1
+            r.rawQuery(
+                """SELECT id FROM messages WHERE session_id=? AND UPPER(role)='USER' ORDER BY id ASC""",
+                arrayOf(sessionId.toString())
+            ).use { c ->
+                var i = 0
+                while (c.moveToNext()) {
+                    if (i == upToUserOrdinal) { anchorId = c.getLong(0); break }
+                    i++
+                }
+            }
+            if (anchorId < 0) return -1
+        }
+
+        val oldTitle = listSessions().firstOrNull { it.id == sessionId }?.title ?: "会话"
+        val newId = createSession("$oldTitle · 分支".take(40))
+
+        // 整段复制放在一个事务里：中途失败时不能留下半个分支会话
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            val cols = "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, ok, ms, reasoning_ms"
+            r.rawQuery(
+                "SELECT $cols FROM messages WHERE session_id=? AND id<? ORDER BY id ASC",
+                arrayOf(sessionId.toString(), anchorId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val cv = ContentValues().apply {
+                        put("session_id", newId)
+                        put("role", c.getString(0))
+                        put("content", c.getString(1))
+                        put("reasoning", c.getString(2))
+                        put("tool_calls", c.getString(3))
+                        put("tool_call_id", c.getString(4))
+                        put("tool_name", c.getString(5))
+                        put("images", c.getString(6))
+                        put("ok", c.getInt(7))
+                        put("ms", c.getLong(8))
+                        put("reasoning_ms", c.getLong(9))
+                        put("created_at", System.currentTimeMillis())
+                    }
+                    w.insert("messages", null, cv)
+                }
+            }
+            // 分支沿用原会话的模型绑定，否则换个问法就可能悄悄换了模型
+            val prof = sessionModel(sessionId)
+            if (prof.isNotBlank()) {
+                w.update(
+                    "sessions",
+                    ContentValues().apply { put("model_profile", prof) },
+                    "id=?",
+                    arrayOf(newId.toString())
+                )
+            }
+            w.setTransactionSuccessful()
+        } catch (e: Exception) {
+            w.endTransaction()
+            deleteSession(newId)
+            return -1
+        }
+        w.endTransaction()
+        return newId
+    }
+
+    // ---------------- 历史脏数据一次性回写 ----------------
+
+    /**
+     * 把历史上被「空值占位串」污染的正文/思考就地改掉，返回修好的行数。
+     *
+     * 为什么需要写回：读取时清洗（[loadMessages] 里的 scrubNullTokens）只能保证「看到的是干净的」，
+     * 数据库里仍是脏的 —— 每次打开会话都要重新算一遍，导出、搜索、注入上下文也各自要防一遍。
+     * 一次性把库里改干净，之后所有读取路径都不用再依赖运行时兜底。
+     *
+     * 只在启动时跑一次（由调用方用标记位控制），避免每次冷启动全表扫描。
+     */
+    fun scrubLegacyNulls(): Int {
+        val w = db.writableDatabase
+        val dirty = ArrayList<Triple<Long, String, String>>()
+        val sql = "SELECT id, content, reasoning FROM messages"
+        // 先收集，再统一写：在游标遍历过程中 update 同一张表容易把游标结果弄乱
+        w.rawQuery(sql, null).use { c ->
+            while (c.moveToNext()) {
+                dirty += Triple(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "")
+            }
+        }
+        var fixed = 0
+        w.beginTransaction()
+        try {
+            for ((id, content, reasoning) in dirty) {
+                val nc = scrubNullTokens(content)
+                val nr = scrubNullTokens(reasoning)
+                if (nc != content || nr != reasoning) {
+                    w.update(
+                        "messages",
+                        ContentValues().apply { put("content", nc); put("reasoning", nr) },
+                        "id=?",
+                        arrayOf(id.toString())
+                    )
+                    fixed++
+                }
+            }
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        return fixed
+    }
+}

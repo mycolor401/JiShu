@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.jishu.agent.AutoCompactCutTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.083">
+  <properties/>
+  <testcase name="有 USER 时优先切在 USER 上" classname="dev.jishu.agent.AutoCompactCutTest" time="0.011"/>
+  <testcase name="切点之后不会以 TOOL 开头" classname="dev.jishu.agent.AutoCompactCutTest" time="0.052"/>
+  <testcase name="退化时保留约 6 条" classname="dev.jishu.agent.AutoCompactCutTest" time="0.009"/>
+  <testcase name="不会切在 assistant 与它的 tool 消息之间" classname="dev.jishu.agent.AutoCompactCutTest" time="0.001"/>
+  <testcase name="历史太短时不该压" classname="dev.jishu.agent.AutoCompactCutTest" time="0.006"/>
+  <testcase name="长会话反复调用结果稳定" classname="dev.jishu.agent.AutoCompactCutTest" time="0.001"/>
+  <testcase name="尾部全是 assistant 时也能给出切点" classname="dev.jishu.agent.AutoCompactCutTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

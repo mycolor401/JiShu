@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">机枢</string>
+    <string name="a11y_desc">开启后，机枢可以读取当前屏幕的控件（文本、按钮、输入框）并执行点击、输入、滑动、返回等操作，从而跨应用完成任务。机枢不会在后台自动收集信息，只有在你的指令下才会读取界面。</string>
+</resources>

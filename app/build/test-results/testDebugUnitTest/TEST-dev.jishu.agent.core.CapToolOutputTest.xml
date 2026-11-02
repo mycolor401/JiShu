@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.jishu.agent.core.CapToolOutputTest" tests="7" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:39" hostname="localhost" time="0.009">
+  <properties/>
+  <testcase name="恰好等于上限不截断" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.001"/>
+  <testcase name="保留开头内容" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.001"/>
+  <testcase name="保留结尾内容" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.001"/>
+  <testcase name="截断结果不含原始中间段" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.001"/>
+  <testcase name="超长文本截断后长度受控" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.001"/>
+  <testcase name="短文本原样返回不加工" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.0"/>
+  <testcase name="省略提示写明省掉了多少字" classname="dev.jishu.agent.core.CapToolOutputTest" time="0.001"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>

@@ -1,0 +1,393 @@
+package dev.jishu.agent.tools
+
+import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.ToolRuntime
+import dev.jishu.agent.core.ToolSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/**
+ * 抓网页 / HTTP 接口并转成模型能读的纯文本。
+ * 模型自己上不了网，这是它唯一的「上网」通道。
+ *
+ * 限制（写清楚给模型看，避免它反复试）：
+ * - 只有 GET，需要 POST / 登录态的接口得用 sh + curl；
+ * - 拿不到 JS 渲染后的内容（单页应用可能抓到空壳）；
+ * - 正文按 max_chars 截断，超长文档要分段或用 curl 落盘再读。
+ */
+class WebFetchTool : Tool {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    override val spec = ToolSpec(
+        name = "web_fetch",
+        description = """抓取一个网址，返回去掉标签的正文。
+限制：只能 GET；抓不到 JS 动态渲染的内容；需要 POST 或带登录态时改用 http_request。
+参数 format：text（默认，HTML 转纯文本）、html（原始 HTML）、json（接口原文）。""",
+        schema = objectSchema(
+            props = mapOf(
+                "url" to prop("string", "完整网址，必须以 http:// 或 https:// 开头"),
+                "max_chars" to prop("integer", "正文最多返回多少字，默认 12000，上限 40000"),
+                "format" to prop(
+                    "string",
+                    "text=正文纯文本（默认）；html=原始 HTML；json=接口原文",
+                    listOf("text", "html", "json"),
+                ),
+            ),
+            required = listOf("url"),
+        ),
+        risk = Risk.LOW,
+    )
+
+    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+        val url = args.optString("url").trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            throw ToolError("url 必须以 http:// 或 https:// 开头，收到的是：$url")
+        }
+        val maxChars = args.optInt("max_chars", 12000).coerceIn(500, 40000)
+        val format = args.optString("format", "text").ifBlank { "text" }.lowercase()
+
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")
+            .get()
+            .build()
+
+        http.newCall(req).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            val ctype = resp.header("Content-Type").orEmpty()
+            val status = resp.code
+            if (status >= 400) {
+                throw ToolError(
+                    "HTTP $status（$url）" +
+                        if (body.isNotBlank()) "：\n" + body.take(800) else ""
+                )
+            }
+            val asRaw = format == "html" || format == "json" || ctype.contains("json", true)
+            val sb = StringBuilder()
+            sb.append("URL: ").append(url).append('\n')
+            sb.append("HTTP ").append(status).append(" · ")
+                .append(ctype.ifBlank { "未知类型" })
+                .append(" · ").append(body.length).append(" 字节\n")
+            if (asRaw) {
+                sb.append('\n').append(truncate(body, maxChars))
+            } else {
+                val (title, text) = htmlToText(body)
+                if (title.isNotBlank()) sb.append("标题: ").append(title).append('\n')
+                sb.append('\n').append(truncate(text, maxChars))
+            }
+            sb.toString()
+        }
+    }
+
+    private fun truncate(s: String, max: Int): String =
+        if (s.length <= max) s
+        else s.take(max) + "\n…（原文 ${s.length} 字，已截断到 $max 字；可调大 max_chars，或用 sh + curl 落盘再分段读）"
+
+    companion object {
+        private const val UA =
+            "Mozilla/5.0 (Linux; Android 15; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        private val COMMENT = Regex("<!--.*?-->", RegexOption.DOT_MATCHES_ALL)
+        private val SCRIPT = Regex(
+            "<(script|style|noscript|svg|iframe|template)\\b[^>]*>.*?</\\1\\s*>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val TITLE = Regex(
+            "<title[^>]*>(.*?)</title>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val BLOCK = Regex(
+            "</?(p|div|section|article|main|header|footer|li|tr|br|h[1-6]|table|ul|ol|pre|blockquote|hr|td|th)\\b[^>]*>",
+            RegexOption.IGNORE_CASE,
+        )
+        private val ANY_TAG = Regex("<[^>]+>")
+        private val INNER_WS = Regex("[ \\t\\u000B\\u000C\\r]+")
+        private val MANY_NL = Regex("\n{3,}")
+        private val NUM_ENTITY = Regex("&#(x?)([0-9a-fA-F]+);")
+
+        /** HTML → (标题, 纯文本)。够用即可：去脚本样式、块级标签换行、实体解码、压空白。 */
+        fun htmlToText(html: String): Pair<String, String> {
+            val title = TITLE.find(html)?.groupValues?.get(1)
+                ?.let { decodeEntities(it).trim() }.orEmpty()
+            var s = html.replace(COMMENT, " ").replace(SCRIPT, " ")
+            s = BLOCK.replace(s, "\n")
+            s = ANY_TAG.replace(s, " ")
+            s = decodeEntities(s).replace('\u00a0', ' ')
+            s = s.lines()
+                .map { INNER_WS.replace(it, " ").trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            s = MANY_NL.replace(s, "\n\n")
+            return title to s.trim()
+        }
+
+        private fun decodeEntities(s: String): String {
+            var t = s
+                .replace("&nbsp;", " ")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+            t = NUM_ENTITY.replace(t) { m ->
+                val hex = m.groupValues[1].isNotEmpty()
+                val code = if (hex) m.groupValues[2].toIntOrNull(16)
+                else m.groupValues[2].toIntOrNull()
+                if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else m.value
+            }
+            return t
+        }
+    }
+}
+
+/**
+ * 通用 HTTP 请求：GET / POST / PUT / DELETE / PATCH + 自定义 header + 请求体。
+ *
+ * web_fetch 只解决「读网页」，真正调接口（提交表单、带 token、发 JSON）都需要这个。
+ * 不用再让模型拼 curl —— 拼 curl 既费 token 又容易在引号转义上翻车。
+ */
+class HttpRequestTool : Tool {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    override val spec = ToolSpec(
+        name = "http_request",
+        description = """发起一次 HTTP 请求，返回状态码、关键响应头和响应体。
+headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求体原文。
+限制：不保存 cookie 会话；需要登录态的流程要多次调用并手动传 token。""",
+        objectSchema(
+            mapOf(
+                "url" to prop("string", "完整网址，必须是 http:// 或 https:// 开头"),
+                "method" to prop("string", "请求方法", listOf("GET", "POST", "PUT", "DELETE", "PATCH")),
+                "headers" to prop("object", "请求头，JSON 对象"),
+                "body" to prop("string", "请求体原文（POST/PUT/PATCH 使用）"),
+                "max_chars" to prop("integer", "响应体最多返回多少字，默认 8000"),
+                "timeout_sec" to prop("integer", "超时秒数，默认 45"),
+            ),
+            listOf("url"),
+        ),
+        Risk.MEDIUM,
+    )
+
+    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+        val url = args.optString("url").trim()
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            throw ToolError("url 必须以 http:// 或 https:// 开头，收到的是：$url")
+        }
+        val method = args.optString("method", "GET").trim().uppercase()
+        val maxChars = args.optInt("max_chars", 8000).coerceIn(200, 60000)
+        val timeout = args.optInt("timeout_sec", 45).coerceIn(5, 120)
+
+        val bodyStr = args.optString("body")
+        val hasBody = method in setOf("POST", "PUT", "PATCH", "DELETE") && args.has("body")
+
+        val contentType = runCatching {
+            args.optJSONObject("headers")?.optString("Content-Type")?.takeIf { it.isNotBlank() }
+                ?: args.optJSONObject("headers")?.optString("content-type")?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+        val reqBody: okhttp3.RequestBody? = if (!hasBody) null else {
+            val mt = runCatching { (contentType ?: "application/json; charset=utf-8").toMediaType() }
+                .getOrElse { "text/plain; charset=utf-8".toMediaType() }
+            bodyStr.toRequestBody(mt)
+        }
+
+        val builder = Request.Builder().url(url).method(method, reqBody)
+        runCatching {
+            val hs = args.optJSONObject("headers") ?: return@runCatching
+            hs.keys().forEach { k ->
+                val v = hs.optString(k)
+                if (k.isNotBlank()) runCatching { builder.header(k, v) }
+            }
+        }
+        if (reqBody != null && contentType == null) {
+            runCatching { builder.header("Content-Type", "application/json; charset=utf-8") }
+        }
+        if (reqBody == null && !args.has("headers")) {
+            runCatching { builder.header("User-Agent", "JiShu/0.7 (Android)") }
+        }
+
+        val client = http.newBuilder()
+            .readTimeout(timeout.toLong(), TimeUnit.SECONDS)
+            .callTimeout((timeout + 15).toLong(), TimeUnit.SECONDS)
+            .build()
+
+        val t0 = System.currentTimeMillis()
+        val resp = runCatching { client.newCall(builder.build()).execute() }
+            .getOrElse { e -> throw ToolError("请求失败：${e.javaClass.simpleName}: ${e.message}") }
+        val ms = System.currentTimeMillis() - t0
+
+        resp.use { r ->
+            val raw = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
+            val sb = StringBuilder()
+            sb.append(method).append(' ').append(url).append('\n')
+            sb.append("状态：HTTP ").append(r.code).append(' ').append(r.message).append("（${ms}ms）\n")
+
+            val interesting = listOf("content-type", "content-length", "location", "set-cookie", "date", "server")
+            val picked = interesting.mapNotNull { k ->
+                r.header(k)?.let { "$k: ${if (k == "set-cookie") it.take(120) + "…" else it}" }
+            }
+            if (picked.isNotEmpty()) sb.append("响应头：").append(picked.joinToString(" | ")).append('\n')
+
+            sb.append('\n')
+            if (raw.isEmpty()) {
+                sb.append("（空响应体）")
+            } else if (raw.length > maxChars) {
+                sb.append(raw.take(maxChars))
+                sb.append("\n…（响应体 ${raw.length} 字，已截断到 $maxChars；可调大 max_chars，或用 sh + curl 落盘再读）")
+            } else {
+                sb.append(raw)
+            }
+            sb.toString()
+        }
+    }
+}
+
+/**
+ * 网页搜索：给关键词，返回一批「标题 + 链接 + 摘要」。
+ * web_fetch / http_request 都要求模型先知道网址；这个工具补上「发现信息」的能力。
+ * 默认走 DuckDuckGo 的 HTML 端点（无需 API Key），也可传 endpoint 换 Bing / Searx / 自建。
+ */
+class WebSearchTool : Tool {
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    override val spec = ToolSpec(
+        name = "web_search",
+        description = """网页搜索：输入关键词，返回一组搜索结果（标题、链接、摘要）。
+需要查最新资料、文档、报错含义、某个概念时先用它找到网址，再按需 web_fetch 抓详情。
+默认 DuckDuckGo（无需密钥）；也可传 endpoint 自定义。摘要由搜索引擎生成，关键结论建议 web_fetch 核实原文。""",
+        schema = objectSchema(
+            props = mapOf(
+                "query" to prop("string", "搜索关键词"),
+                "max_results" to prop("integer", "最多返回几条，默认 8，上限 20"),
+                "endpoint" to prop("string", "可选，自定义搜索端点模板，用 {q} 占位"),
+            ),
+            required = listOf("query"),
+        ),
+        risk = Risk.LOW,
+    )
+
+    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+        val query = args.optString("query").trim()
+        if (query.isEmpty()) throw ToolError("web_search 需要 query 参数")
+        val maxResults = args.optInt("max_results", 8).coerceIn(1, 20)
+        val endpoint = args.optString("endpoint").ifBlank { DEFAULT_ENDPOINT }
+        val url = endpoint.replace("{q}", java.net.URLEncoder.encode(query, "UTF-8"))
+
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .get()
+            .build()
+
+        val body: String = try {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext "搜索失败：HTTP ${resp.code} ${resp.message}。可换 endpoint 或用 http_request 自查。"
+                }
+                resp.body?.string().orEmpty()
+            }
+        } catch (e: Exception) {
+            return@withContext "搜索请求失败：${e.message ?: "网络错误"}。可换 endpoint、用 http_request，或稍后重试。"
+        }
+
+        val results = parseResults(body, maxResults)
+        if (results.isEmpty()) {
+            val (_, text) = WebFetchTool.htmlToText(body)
+            val head = text.take(1500).ifBlank { body.take(1500) }
+            return@withContext "未能从搜索结果解析出结构化条目（搜索引擎可能改版或触发验证码）。\n页面纯文本片段：\n$head\n\n建议：换 endpoint、用 web_fetch 直接抓已知网址，或让用户协助搜索。"
+        }
+
+        val sb = StringBuilder()
+        sb.append("搜索「$query」找到 ${results.size} 条结果：\n")
+        results.forEachIndexed { i, r ->
+            sb.append("\n${i + 1}. ${r.title}")
+            sb.append("\n   链接: ${r.url}")
+            if (r.snippet.isNotBlank()) sb.append("\n   摘要: ${r.snippet}")
+        }
+        sb.append("\n\n需要详情可用 web_fetch 抓对应链接；摘要由搜索引擎生成，关键结论请核实原文。")
+        sb.toString()
+    }
+
+    private data class Hit(val title: String, val url: String, val snippet: String)
+
+    companion object {
+        private const val DEFAULT_ENDPOINT = "https://html.duckduckgo.com/html/?q={q}"
+        private const val UA =
+            "Mozilla/5.0 (Linux; Android 15; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/124.0.0.0 Mobile Safari/537.36"
+
+        private val RESULT_A = Regex(
+            """<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]*)"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val RESULT_SNIPPET = Regex(
+            """class="[^"]*result__snippet[^"]*"[^>]*>(.*?)</(?:a|div)>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val UDDG = Regex("""[?&]uddg=([^&]+)""")
+
+        private fun stripTags(s: String): String =
+            s.replace(Regex("<[^>]+>"), " ")
+                .replace("&nbsp;", " ").replace("&amp;", "&")
+                .replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").replace("&#39;", "'")
+                .replace(Regex("\\s+"), " ").trim()
+
+        private fun realUrl(href: String): String {
+            val h = href.trim()
+            val m = UDDG.find(h)
+            if (m != null) {
+                val enc = m.groupValues[1]
+                return runCatching { java.net.URLDecoder.decode(enc, "UTF-8") }.getOrDefault(enc)
+            }
+            if (h.startsWith("http")) return h
+            if (h.startsWith("//")) return "https:$h"
+            return h
+        }
+
+        private fun parseResults(html: String, max: Int): List<Hit> {
+            val snippets = RESULT_SNIPPET.findAll(html).map { stripTags(it.groupValues[1]) }.toList()
+            val out = ArrayList<Hit>()
+            RESULT_A.findAll(html).forEachIndexed { i, m ->
+                if (out.size >= max) return@forEachIndexed
+                val url = realUrl(m.groupValues[1])
+                val title = stripTags(m.groupValues[2])
+                if (url.isBlank() || title.isBlank()) return@forEachIndexed
+                out.add(Hit(title, url, snippets.getOrNull(i).orEmpty()))
+            }
+            return out
+        }
+    }
+}

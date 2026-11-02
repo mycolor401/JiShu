@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="dev.jishu.agent.ScriptInterpreterTest" tests="16" skipped="0" failures="0" errors="0" timestamp="2026-10-25T04:11:38" hostname="localhost" time="0.682">
+  <properties/>
+  <testcase name="run_actionFailureAborts" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.131"/>
+  <testcase name="run_unknownActionFails" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.004"/>
+  <testcase name="parse_missingColonRejected" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.001"/>
+  <testcase name="run_variableInterpolation" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.004"/>
+  <testcase name="run_packageIsCondition" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.004"/>
+  <testcase name="run_gotoLoopsUntilConditionFalse" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.004"/>
+  <testcase name="run_whileStopsWhenConditionFalse" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.001"/>
+  <testcase name="parse_ifElifElse" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.001"/>
+  <testcase name="run_undefinedVariableFails" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.0"/>
+  <testcase name="parse_unknownGotoLabelRejected" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.0"/>
+  <testcase name="parse_tabIndentRejected" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.001"/>
+  <testcase name="run_ifBranchTakesMatchingPath" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.0"/>
+  <testcase name="run_assertFailureAborts" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.522"/>
+  <testcase name="run_repeatRunsExactTimes" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.003"/>
+  <testcase name="parse_simpleCall" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.0"/>
+  <testcase name="run_breakLeavesLoop" classname="dev.jishu.agent.ScriptInterpreterTest" time="0.005"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
