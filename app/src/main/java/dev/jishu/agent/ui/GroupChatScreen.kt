@@ -3,6 +3,7 @@ package dev.jishu.agent.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,10 +30,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
 import androidx.compose.ui.window.Dialog
 
 /** 群聊页（模块五）：无群显示群列表+建群，进了群显示多角色对话 + 发言调度 */
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
     val g = app.activeGroup()
     // 群聊消息页逐级返回：先回群列表，不直接冒泡到根级退回能力页
@@ -39,6 +43,9 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
     BackHandler(enabled = g != null) { app.closeGroup() }
     var creating by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
+    // 长按角色消息弹出的"只问他"菜单：记下点了哪条消息的角色
+    var askTarget by remember { mutableStateOf<GroupMsg?>(null) }
+    var toastMsg by remember { mutableStateOf<String?>(null) }
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedTextColor = TextMain, unfocusedTextColor = TextMain,
         focusedBorderColor = Accent, unfocusedBorderColor = Line,
@@ -54,7 +61,20 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
             Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { if (g != null) app.closeGroup() else onBack() }.padding(6.dp))
             Text(g?.name ?: "群聊", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
             if (g != null) {
-                listOf("round" to "轮替x2", "mention" to "@点名", "summary" to "圆桌").forEach { (m, label) ->
+                Text(
+                    "导出",
+                    color = TextSub,
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .clickable {
+                            val path = app.exportGroupMarkdown()
+                            toastMsg = if (path != null) "已导出：$path" else "导出失败"
+                        }
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+            if (g != null) {
+                listOf("round" to "轮替x2", "mention" to "@点名", "summary" to "圆桌", "smart" to "智能").forEach { (m, label) ->
                     Text(
                         label,
                         color = if (g.mode == m) Accent else TextDim,
@@ -87,7 +107,15 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
             // 群聊消息
             LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(app.groupMessages) { m ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { },
+                                onLongClick = { if (!m.isUser && m.characterId.isNotBlank()) askTarget = m },
+                            ),
+                        verticalAlignment = Alignment.Top,
+                    ) {
                         if (!m.isUser) {
                             Text(m.avatar, fontSize = 22.sp)
                             Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -123,6 +151,19 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
 
     if (creating) {
         GroupCreateDialog(app = app, onClose = { creating = false })
+    }
+
+    // 长按角色消息 → "只问他"：单点追问，不触发群聊连发
+    askTarget?.let { target ->
+        GroupAskDialog(app = app, target = target, onClose = { askTarget = null })
+    }
+
+    // 导出结果等一次性提示
+    toastMsg?.let { msg ->
+        LaunchedEffect(msg) {
+            Toast.makeText(app.ctx, msg, Toast.LENGTH_LONG).show()
+            toastMsg = null
+        }
     }
 }
 
@@ -164,6 +205,46 @@ private fun GroupCreateDialog(app: AppState, onClose: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 JButton("取消", small = true, kind = JBtn.Ghost, onClick = onClose)
                 JButton("建群", small = true, kind = JBtn.Primary, modifier = Modifier.padding(start = 8.dp), enabled = name.isNotBlank() && picked.size >= 2, onClick = { app.createGroup(name.trim(), picked.toList(), scenario = scenario); onClose() })
+            }
+        }
+    }
+}
+
+/** 长按角色消息的"只问他"对话框：单点追问，不触发群聊连发 */
+@Composable
+private fun GroupAskDialog(app: AppState, target: GroupMsg, onClose: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+        focusedBorderColor = Accent, unfocusedBorderColor = Line,
+        cursorColor = Accent,
+    )
+    Dialog(onDismissRequest = onClose) {
+        Column(
+            Modifier.fillMaxWidth().background(Card, RoundedCornerShape(16.dp)).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("只问 ${target.name}", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                target.content.take(60) + if (target.content.length > 60) "…" else "",
+                color = TextDim, fontSize = 12.sp,
+            )
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("追问内容") },
+                minLines = 2,
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                JButton("取消", small = true, kind = JBtn.Ghost, onClick = onClose)
+                JButton(
+                    "追问", small = true, kind = JBtn.Primary,
+                    modifier = Modifier.padding(start = 8.dp),
+                    enabled = text.isNotBlank(),
+                    onClick = { app.groupAsk(target.characterId, text.trim()); onClose() },
+                )
             }
         }
     }

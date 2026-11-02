@@ -109,37 +109,57 @@ private fun ChatMessage.toUiMessage(): UiMessage? = when (role) {
 private const val STREAM_FLUSH_MS = 60L
 
 class AppState(val ctx: Context) {
-    init {
-        dev.jishu.agent.core.ProotEnv.init(ctx)
-        // 释放静态 busybox 到 App 私有目录(真 chroot 方案核心工具；失败则 wrap fallback proot)
-        dev.jishu.agent.core.ProotEnv.ensureBusybox(ctx)
-    }
+    // 后台协程作用域。声明必须早于 init：冷启动懒加载(见下)要在 init 里 launch，
+    // Kotlin 属性按声明顺序初始化，scope 放最前面才不会 NPE。
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    // prefs/repo 是轻量构造(SharedPreferences/Room 建连不查库)，保持同步——
+    // 后面一堆 by mutableStateOf 的初始值要从 prefs 读，异步不了。
     val prefs = Prefs(ctx)
     val repo = SessionRepo(ctx)
+
+    // 冷启动懒加载：ProotEnv/EngineLog/角色 seed 全是重活(解压 busybox、翻 assets、
+    // 写文件)，原先同步跑在构造里，首帧被拖住几百毫秒。全部挪 IO 协程：
+    // 首帧只做轻量状态初始化，重活跟首帧抢时间，谁先谁后用得出来。
+    // 注意 seed 改的是 prefs.charactersJson，而 characters State 在类下方已用旧值
+    // 初始化，所以 seed 完成后必须回主线程把 characters 刷新一次。
     init {
-        // 引擎持久化日志：关键节点写文件，断开/崩溃后可直接复盘（logcat 环形 buffer 会被冲掉）
-        dev.jishu.agent.core.EngineLog.init(ctx)
-        // 首次启动角色库为空时，灌入预置专业角色库(专家)，只灌一次
-        if (!prefs.presetSeeded) {
-            val existing = CharacterCard.listFromJson(prefs.charactersJson)
-            val haveIds = existing.map { it.id }.toSet()
-            val toAdd = (CHARACTER_PRESETS + ExpertPresets.loadAll(ctx))
-                .filter { it.id !in haveIds }
-            if (toAdd.isNotEmpty()) {
-                prefs.charactersJson = CharacterCard.listToJson(existing + toAdd)
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                dev.jishu.agent.core.ProotEnv.init(ctx)
+                // 释放静态 busybox 到 App 私有目录(真 chroot 方案核心工具；失败则 wrap fallback proot)
+                dev.jishu.agent.core.ProotEnv.ensureBusybox(ctx)
             }
-            // 技能预设库：assets/skills 的 SKILL.md 装入 skills/，SkillTool 直接可用
-            SkillPresets.seed(ctx)
-            prefs.presetSeeded = true
-        } else {
-            // 老用户升级补齐：专家预设库是后加的，之前启动过（presetSeeded 已 true）的
-            // 安装不会走到上面的首灌分支，角色库里就没有那批专家。这里按 id 差集补灌，
-            // 只加 expert_ 前缀的预设，不碰用户自建角色、不重复加。
-            val existing = CharacterCard.listFromJson(prefs.charactersJson)
-            val haveIds = existing.map { it.id }.toSet()
-            val missing = ExpertPresets.loadAll(ctx).filter { it.id !in haveIds }
-            if (missing.isNotEmpty()) {
-                prefs.charactersJson = CharacterCard.listToJson(existing + missing)
+            // 引擎持久化日志：关键节点写文件，断开/崩溃后可直接复盘（logcat 环形 buffer 会被冲掉）
+            runCatching { dev.jishu.agent.core.EngineLog.init(ctx) }
+            // 首次启动角色库为空时，灌入预置专业角色库(专家)，只灌一次
+            runCatching {
+                if (!prefs.presetSeeded) {
+                    val existing = CharacterCard.listFromJson(prefs.charactersJson)
+                    val haveIds = existing.map { it.id }.toSet()
+                    val toAdd = (CHARACTER_PRESETS + ExpertPresets.loadAll(ctx))
+                        .filter { it.id !in haveIds }
+                    if (toAdd.isNotEmpty()) {
+                        prefs.charactersJson = CharacterCard.listToJson(existing + toAdd)
+                    }
+                    // 技能预设库：assets/skills 的 SKILL.md 装入 skills/，SkillTool 直接可用
+                    SkillPresets.seed(ctx)
+                    prefs.presetSeeded = true
+                } else {
+                    // 老用户升级补齐：专家预设库是后加的，之前启动过（presetSeeded 已 true）的
+                    // 安装不会走到上面的首灌分支，角色库里就没有那批专家。这里按 id 差集补灌，
+                    // 只加 expert_ 前缀的预设，不碰用户自建角色、不重复加。
+                    val existing = CharacterCard.listFromJson(prefs.charactersJson)
+                    val haveIds = existing.map { it.id }.toSet()
+                    val missing = ExpertPresets.loadAll(ctx).filter { it.id !in haveIds }
+                    if (missing.isNotEmpty()) {
+                        prefs.charactersJson = CharacterCard.listToJson(existing + missing)
+                    }
+                }
+                // seed 落盘后刷新内存态，否则角色页/群聊成员看到的是空库
+                scope.launch(Dispatchers.Main) {
+                    characters = CharacterCard.listFromJson(prefs.charactersJson)
+                }
             }
         }
     }
@@ -685,8 +705,69 @@ class AppState(val ctx: Context) {
         if (chars.isEmpty()) return
         groupMessages = groupMessages + GroupMsg(true, "我", "🧑", userText)
         persistGroupMessages(g.id)
-        // 本轮发言队列：谁先说、几个人接
-        val queue: List<CharacterCard> = when (g.mode) {
+        groupSpeaking = true
+        scope.launch(Dispatchers.IO) {
+            val queue = runCatching { buildSpeakQueue(g, chars, userText) }.getOrDefault(emptyList())
+            if (queue.isEmpty()) {
+                scope.launch(Dispatchers.Main) { groupSpeaking = false }
+                return@launch
+            }
+            android.util.Log.i("GroupChat", "speak start, queue=" + queue.map { it.name })
+            for (speaker in queue) {
+                speakOnce(g, chars, speaker)
+            }
+            scope.launch(Dispatchers.Main) { groupSpeaking = false }
+        }
+    }
+
+    /**
+     * 长按插话：只问某一个角色。用户消息也进历史(标注"追问")，
+     * 然后该角色单独回一条——不触发群聊连发，不打断群里的节奏。
+     */
+    fun groupAsk(characterId: String, userText: String) {
+        val g = activeGroup() ?: return
+        if (groupSpeaking || userText.isBlank()) return
+        val speaker = characters.firstOrNull { it.id == characterId } ?: return
+        val chars = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
+        groupMessages = groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText")
+        persistGroupMessages(g.id)
+        groupSpeaking = true
+        scope.launch(Dispatchers.IO) {
+            speakOnce(g, chars, speaker)
+            scope.launch(Dispatchers.Main) { groupSpeaking = false }
+        }
+    }
+
+    /** 单次发言：一个角色基于当前群历史生成一条，落 UI + 持久化。speakOnce 之间串行调用。 */
+    private suspend fun speakOnce(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard) {
+        val sys = buildGroupSystem(g, chars, speaker)
+        val history = groupMessages.filter { it.content.isNotBlank() }.map { m ->
+            if (m.isUser) ChatMessage(Role.USER, m.content)
+            else ChatMessage(Role.ASSISTANT, "${m.name}：${m.content}")
+        }
+        val msgs = listOf(ChatMessage(Role.SYSTEM, sys)) + history
+        val sb = StringBuilder()
+        try {
+            dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
+                if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.e("GroupChat", "stream failed for " + speaker.name, e)
+        }
+        val reply = sb.toString().trim()
+        if (reply.isNotBlank()) {
+            val msg = GroupMsg(false, speaker.name, speaker.avatar, reply, speaker.id)
+            // join() 等主线程把消息落地，下一位的 history 才能读到这句
+            scope.launch(Dispatchers.Main) {
+                groupMessages = groupMessages + msg
+                persistGroupMessages(g.id)
+            }.join()
+        }
+    }
+
+    /** 本轮发言队列：谁先说、几个人接。smart 模式会先问模型"该谁接话"。 */
+    private suspend fun buildSpeakQueue(g: GroupChat, chars: List<CharacterCard>, userText: String): List<CharacterCard> {
+        return when (g.mode) {
             "mention" -> {
                 // 被 @ 的角色先回，再挑一个没被点的接一句，形成对话
                 val target = chars.firstOrNull { userText.contains("@${it.name}") }
@@ -694,47 +775,84 @@ class AppState(val ctx: Context) {
                 listOfNotNull(target) + rest.take(1)
             }
             "summary" -> chars // 圆桌：全员各一句
-            else -> {
-                // 轮替：从上次最后发言者的下一位起，连发 2 人（成员只有 1 人时就 1 人）
-                val lastChar = groupMessages.lastOrNull { !it.isUser }?.characterId ?: ""
-                val idx = chars.indexOfFirst { it.id == lastChar }
-                listOf(
-                    chars[(idx + 1) % chars.size],
-                    chars[(idx + 2) % chars.size],
-                )
+            "smart" -> {
+                // 智能选人：先让模型判断这个话题跟谁最相关(只回角色名)，
+                // 命中则该角色+轮替下一位共 2 人；解析失败/调用失败静默回退轮替。
+                val picked = runCatching { pickSmartSpeaker(chars, userText) }.getOrNull()
+                if (picked != null) {
+                    val idx = chars.indexOfFirst { it.id == picked.id }
+                    listOf(picked, chars[(idx + 1) % chars.size]).distinctBy { it.id }
+                } else {
+                    roundQueue(chars)
+                }
             }
+            else -> roundQueue(chars)
         }.distinctBy { it.id }
-        groupSpeaking = true
-        android.util.Log.i("GroupChat", "speak start, queue=" + queue.map { it.name })
-        scope.launch(Dispatchers.IO) {
-            for (speaker in queue) {
-                android.util.Log.i("GroupChat", "speaker turn: " + speaker.name)
-                val sys = buildGroupSystem(g, chars, speaker)
-                val history = groupMessages.filter { it.content.isNotBlank() }.map { m ->
-                    if (m.isUser) ChatMessage(Role.USER, m.content)
-                    else ChatMessage(Role.ASSISTANT, "${m.name}：${m.content}")
-                }
-                val msgs = listOf(ChatMessage(Role.SYSTEM, sys)) + history
-                val sb = StringBuilder()
-                try {
-                    dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
-                        if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
-                    }
-                } catch (e: Throwable) {
-                    android.util.Log.e("GroupChat", "stream failed for " + speaker.name, e)
-                }
-                val reply = sb.toString().trim()
-                android.util.Log.i("GroupChat", "reply len=" + reply.length)
-                if (reply.isNotBlank()) {
-                    val msg = GroupMsg(false, speaker.name, speaker.avatar, reply, speaker.id)
-                    // join() 等主线程把消息落地，下一位的 history 才能读到这句
-                    scope.launch(Dispatchers.Main) {
-                        groupMessages = groupMessages + msg
-                        persistGroupMessages(g.id)
-                    }.join()
+    }
+
+    /** 轮替队列：从上次最后发言者的下一位起，连发 2 人(成员只有 1 人时就 1 人)。 */
+    private fun roundQueue(chars: List<CharacterCard>): List<CharacterCard> {
+        val lastChar = groupMessages.lastOrNull { !it.isUser }?.characterId ?: ""
+        val idx = chars.indexOfFirst { it.id == lastChar }
+        return listOf(
+            chars[(idx + 1) % chars.size],
+            chars[(idx + 2) % chars.size],
+        ).distinctBy { it.id }
+    }
+
+    /** 问模型"这个话题谁接话最合适"，只回一个角色名；解析不出返回 null(调用方回退轮替)。 */
+    private suspend fun pickSmartSpeaker(chars: List<CharacterCard>, userText: String): CharacterCard? {
+        if (chars.isEmpty()) return null
+        val roster = chars.joinToString("\n") { "- ${it.name}：${it.description.ifBlank { it.personality }.ifBlank { "群成员" }}" }
+        val msgs = listOf(
+            ChatMessage(
+                Role.SYSTEM,
+                "你在一个多人角色群聊里负责调度。下面是群成员名单和用户刚发起的话题，" +
+                    "判断这个话题由谁接话最合适。只回复一个角色名(必须是名单里的原名)，" +
+                    "不要任何其他内容。",
+            ),
+            ChatMessage(Role.USER, "成员名单：\n$roster\n\n话题：$userText"),
+        )
+        val sb = StringBuilder()
+        try {
+            dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
+                if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
+            }
+        } catch (_: Throwable) { return null }
+        val answer = sb.toString().trim()
+        if (answer.isBlank()) return null
+        // 模型可能多说话，做包含匹配；多个命中取名单里最先出现的
+        return chars.firstOrNull { answer.contains(it.name) }
+    }
+
+    /**
+     * 导出群聊为 Markdown，落 /sdcard/Download/JiShu-group-{群名}-{时间}.md。
+     * 返回文件路径(失败返回 null，由调用方 toast)。
+     */
+    fun exportGroupMarkdown(): String? {
+        val g = activeGroup() ?: return null
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val md = buildString {
+            append("# 群聊「").append(g.name).append("」导出\n\n")
+            if (g.scenario.isNotBlank()) append("> 群设定：").append(g.scenario).append("\n\n")
+            val names = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid }?.name }
+            append("成员：").append(names.joinToString("、")).append("\n\n---\n\n")
+            groupMessages.forEach { m ->
+                if (m.isUser) {
+                    append("**我**：").append(m.content).append("\n\n")
+                } else {
+                    append("**").append(m.name).append("** ").append(m.avatar).append("：").append(m.content).append("\n\n")
                 }
             }
-            scope.launch(Dispatchers.Main) { groupSpeaking = false }
+        }
+        return try {
+            val f = java.io.File("/sdcard/Download", "JiShu-group-${g.name}-$stamp.md")
+            f.parentFile?.mkdirs()
+            f.writeText(md)
+            f.absolutePath
+        } catch (e: Throwable) {
+            android.util.Log.e("GroupChat", "export failed", e)
+            null
         }
     }
 
@@ -797,7 +915,7 @@ class AppState(val ctx: Context) {
     /** 拉某个端点的模型清单（设置页用：地址与 key 可以是还没保存的输入） */
     suspend fun fetchModels(baseUrl: String, apiKey: String): Result<List<String>> =
         dev.jishu.agent.llm.OpenAiClient(prefs).fetchModels(baseUrl, apiKey)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
 
     /** 审批无人应答时的等待上限（秒）。超时自动拒绝，任务不会永久卡住。 */
     private val APPROVAL_TIMEOUT_SEC = 300

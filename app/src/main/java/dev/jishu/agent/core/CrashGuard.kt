@@ -63,6 +63,14 @@ object CrashGuard {
                 // 只留最近几份：崩溃若发生在启动路径上，会每次重启都写一份，不裁剪会吃满存储
                 dir(ctx).listFiles()?.sortedByDescending { it.name }?.drop(KEEP)
                     ?.forEach { runCatching { it.delete() } }
+                // 双写一份到 Download：私有目录用户够不着，出问题时让用户/我直接在
+                // 文件管理器里看到 crash-日期.log，不用连 adb 掏 files/。
+                // Download 在部分机型/状态下不可写，失败静默即可，绝不影响主流程。
+                runCatching {
+                    val dl = File("/sdcard/Download", "crash-${stamp(now)}.log")
+                    dl.parentFile?.mkdirs()
+                    dl.writeText(body)
+                }
             }
             prev?.uncaughtException(t, e)
         }

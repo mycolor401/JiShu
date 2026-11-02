@@ -14,7 +14,7 @@ data class GroupChat(
     val id: String,
     val name: String,
     val characterIds: List<String>,
-    val mode: String = "round", // round=轮替 / mention=@点名 / summary=圆桌汇总
+    val mode: String = "round", // round=轮替 / mention=@点名 / summary=圆桌汇总 / smart=智能选人
     val scenario: String = "", // 群设定/场景：全员都能看到的聊天背景（如"深夜大排档"）
 ) {
     fun toJson(): String = org.json.JSONObject().apply {
