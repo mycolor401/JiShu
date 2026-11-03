@@ -30,6 +30,10 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.delay
 
 /**
  * 文件浏览器（参考 aimini 的文件页）：双根目录树 + 搜索 + 文件操作。
@@ -71,6 +75,29 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     var cur by remember { mutableStateOf(root) }
     var filter by remember { mutableStateOf("") }
     var tick by remember { mutableStateOf(0) } // 增删改后 +1 强制重读目录
+
+    // 实时性：文件可能在页面外变化——对话页发附件、终端/Agent 建文件、别的 App 写入。
+    // 原来只有页面内增删改 tick++ 和手动「刷新」按钮，页面外变化必须退出重进才看到。
+    // 现在：ON_RESUME 立刻刷一次；页面停留期间定期重读目录(LazyColumn 的 key 是路径，
+    // 重算不闪不滚动)；ON_PAUSE 停轮询，退后台不耗电。
+    // 间隔按目录规模自适应：常规目录 3s(实时性)；500 项以上的大目录(如 rootfs/usr)
+    // listFiles 开销大，降频到 10s，实时性让位流畅。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var pageResumed by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_RESUME -> {
+                    pageResumed = true
+                    tick++
+                }
+                Lifecycle.Event.ON_PAUSE -> pageResumed = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     // 弹层状态
     var preview by remember { mutableStateOf<File?>(null) }
@@ -114,6 +141,15 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     }
     val truncated = remember(cur, filter, tick) {
         (runCatching { cur.listFiles() }.getOrNull()?.size ?: 0) > 2000
+    }
+
+    // 轮询必须放在 entries 之后：间隔按目录规模自适应，要读 entries.size
+    // (Kotlin 局部属性先声明后使用，放前面编译不过)。
+    LaunchedEffect(pageResumed, entries.size) {
+        while (pageResumed) {
+            delay(if (entries.size > 500) 10_000L else 3_000L)
+            tick++
+        }
     }
 
     val displayPath = when (rootIdx) {
