@@ -47,7 +47,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val prefs = app.prefs
 
-    // 双根：0=工作区（项目目录） 1=容器（rootfs 整树）
+    // 三根：0=工作区（项目目录） 1=容器（rootfs 整树） 2=App 私有 files 目录
     // 项目未绑定/目录不在时，工作区退到容器 /root（RndApp、work 等实际内容所在）
     val workspaceRoot = remember {
         val f = File(ProotEnv.ROOTFS + prefs.projectDir)
@@ -57,8 +57,16 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         if (File(ProotEnv.ROOTFS + prefs.projectDir).isDirectory) prefs.projectDir else "/root"
     }
     val containerRoot = remember { File(ProotEnv.ROOTFS) }
+    // App 私有目录 /data/user/0/<pkg>/files：附件、engine.log、crash、rootfs 都在这。
+    // 以前只有 rootfs 内部两个根，用户在文件页看不到自己发过的图片和日志。
+    val appFilesRoot = remember { ctx.filesDir }
+    val appFilesLabel = appFilesRoot.absolutePath
     var rootIdx by remember { mutableStateOf(0) }
-    val root = if (rootIdx == 0) workspaceRoot else containerRoot
+    val root = when (rootIdx) {
+        0 -> workspaceRoot
+        1 -> containerRoot
+        else -> appFilesRoot
+    }
 
     var cur by remember { mutableStateOf(root) }
     var filter by remember { mutableStateOf("") }
@@ -75,7 +83,14 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     var notice by remember { mutableStateOf("") }
 
     // 切根时回到该根根部
-    LaunchedEffect(rootIdx) { cur = if (rootIdx == 0) workspaceRoot else containerRoot; filter = "" }
+    LaunchedEffect(rootIdx) {
+        cur = when (rootIdx) {
+            0 -> workspaceRoot
+            1 -> containerRoot
+            else -> appFilesRoot
+        }
+        filter = ""
+    }
 
     // 子目录里按返回先退上级，根目录才交回 App 层退页面
     BackHandler(enabled = true) {
@@ -101,7 +116,12 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         (runCatching { cur.listFiles() }.getOrNull()?.size ?: 0) > 2000
     }
 
-    val displayPath = if (rootIdx == 0) prefs.projectDir + cur.path.removePrefix(workspaceRoot.path) else cur.path.removePrefix(containerRoot.path).ifBlank { "/" }
+    val displayPath = when (rootIdx) {
+        0 -> prefs.projectDir + cur.path.removePrefix(workspaceRoot.path)
+        1 -> cur.path.removePrefix(containerRoot.path).ifBlank { "/" }
+        // App 根：直接给绝对路径，用户在系统层面确认的就是这个位置
+        else -> cur.path
+    }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         /* ---------- 顶栏（与脚本库/角色库等子页统一的 JHeader） ---------- */
@@ -130,15 +150,16 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             item {
                 JCard {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        JChip(if (rootIdx == 0) "工作区" else "工作区", if (rootIdx == 0) AccentDeep else TextSub, if (rootIdx == 0) AccentSoft else CardAlt, onClick = { rootIdx = 0 })
+                        JChip("工作区", if (rootIdx == 0) AccentDeep else TextSub, if (rootIdx == 0) AccentSoft else CardAlt, onClick = { rootIdx = 0 })
                         JChip("容器 Rootfs", if (rootIdx == 1) AccentDeep else TextSub, if (rootIdx == 1) AccentSoft else CardAlt, onClick = { rootIdx = 1 })
+                        JChip("App 文件", if (rootIdx == 2) AccentDeep else TextSub, if (rootIdx == 2) AccentSoft else CardAlt, onClick = { rootIdx = 2 })
                     }
                     // 面包屑：容器视角路径，每一级可点
                     Row(
                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(if (rootIdx == 0) workspaceLabel else "/", color = AccentDeep, fontSize = 11.5.sp,
+                        Text(if (rootIdx == 0) workspaceLabel else if (rootIdx == 1) "/" else appFilesLabel, color = AccentDeep, fontSize = 11.5.sp,
                             modifier = Modifier.clickable { cur = root }.padding(vertical = 3.dp))
                         val rel = cur.path.removePrefix(root.path).trim('/')
                         if (rel.isNotEmpty()) {
@@ -347,7 +368,7 @@ private val TEXT_EXTS = setOf(
     "conf", "properties", "gradle", "csv", "sql", "go", "rs", "c", "h", "cpp", "lua", "rb", "pl",
 )
 
-private fun isTextLike(f: File): Boolean {
+internal fun isTextLike(f: File): Boolean {
     if (f.length() > 2L * 1024 * 1024) return false
     val ext = f.extension.lowercase()
     return ext in TEXT_EXTS || (ext.isEmpty() && f.length() < 256 * 1024)
@@ -374,7 +395,7 @@ private fun fmtFileTime(ms: Long): String =
     SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(ms))
 
 /** APK 调起系统安装（与对话页文件卡片同一套 FileProvider 方案）。 */
-private fun installApkFile(ctx: Context, f: File) {
+internal fun installApkFile(ctx: Context, f: File) {
     val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
     ctx.startActivity(
         Intent(Intent.ACTION_VIEW).apply {
@@ -385,7 +406,7 @@ private fun installApkFile(ctx: Context, f: File) {
 }
 
 /** 其他文件交给系统应用打开。 */
-private fun openFileGeneric(ctx: Context, f: File) {
+internal fun openFileGeneric(ctx: Context, f: File) {
     val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
     val mime = android.webkit.MimeTypeMap.getSingleton()
         .getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"

@@ -198,6 +198,22 @@ fun ChatScreen(state: AppState) {
     // 全屏看图器：非 null 时弹出，first=图片路径列表 second=初始下标。
     // 消息气泡和待发 chip 共用这一个出口，保证两处体验一致。
     var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    // 对话里点文件卡片弹出的文本预览(64KB 上限)，与文件管理页同一套打开策略
+    var filePreview by remember { mutableStateOf<File?>(null) }
+
+    // 点消息里的文件卡片：按类型分流打开。附件落在 App 私有目录，
+    // FileProvider 已授权 files-path，系统应用读得到。
+    val openAttachment: (Attachment) -> Unit = { a ->
+        val f = File(a.path)
+        when {
+            !f.isFile -> state.notice = "文件不存在或已被清理：${a.name}"
+            a.name.endsWith(".apk", true) -> runCatching { installApkFile(ctx, f) }
+                .onFailure { state.notice = "无法调起安装：${it.message}" }
+            isTextLike(f) -> filePreview = f
+            else -> runCatching { openFileGeneric(ctx, f) }
+                .onFailure { state.notice = "没有能打开这个文件的应用" }
+        }
+    }
     val clipboard = LocalClipboardManager.current
     // 长按复制：自绘浮条（复制 / 选择文字 / 分享）。
     // 不再用 SelectionContainer 包整行 —— 输入框持焦点时它的选区管理器会把长按事件吃掉，
@@ -375,6 +391,7 @@ fun ChatScreen(state: AppState) {
             onSetCopyTarget = { copyTarget = it },
             onPickQuick = { state.chatInput = it },
             onPreviewImages = { paths, idx -> viewer = paths to idx },
+            onOpenFile = { openAttachment(it) },
         )
 
         if (!keyboardOpen) QuickBar(
@@ -591,6 +608,40 @@ fun ChatScreen(state: AppState) {
         )
     }
 
+    // 文本附件预览：只读前 64KB，超大文本不整体载入
+    filePreview?.let { f ->
+        val text = remember(f) {
+            runCatching {
+                f.inputStream().buffered().use { it.readNBytes(64 * 1024).toString(Charsets.UTF_8) }
+            }.getOrElse { "读取失败：${it.message}" }
+        }
+        AlertDialog(
+            onDismissRequest = { filePreview = null },
+            containerColor = Card,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            text = {
+                Box(Modifier.heightIn(max = 420.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            text,
+                            color = TextSub,
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { filePreview = null }) {
+                    Text("关闭", color = AccentDeep, fontSize = 13.sp)
+                }
+            },
+        )
+    }
+
     if (showSessions) {
         SessionDialog(
             search = { q -> state.searchSessions(q) },
@@ -779,6 +830,7 @@ private fun MessageList(
     onSetCopyTarget: (CopyTarget?) -> Unit,
     onPickQuick: (String) -> Unit,
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
+    onOpenFile: ((Attachment) -> Unit)? = null,
 ) {
     LazyColumn(
         modifier.fillMaxWidth(),
@@ -855,6 +907,7 @@ private fun MessageList(
                 onRetry = retryAction,
                 onDelete = { state.deleteMessage(i) },
                 onPreviewImages = onPreviewImages,
+                onOpenFile = onOpenFile,
             )
         }
         // 工具执行中占位：runningTool 非空时列表底部挂一张呼吸卡片，
@@ -1402,6 +1455,7 @@ private fun MessageRow(
     onRetry: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
+    onOpenFile: ((Attachment) -> Unit)? = null,
 ) {
     val focus = LocalFocusManager.current
     // 气泡下方一枚克制的图标条（复制 / 重新编辑 / 重答），不做长按浮层
@@ -1479,6 +1533,8 @@ private fun MessageRow(
                             Modifier
                                 .widthIn(max = 290.dp)
                                 .background(CardAlt, RoundedCornerShape(12.dp))
+                                // 点了能打开：APK 调起安装、文本应用内预览、其余交系统应用
+                                .clickable { onOpenFile?.invoke(f) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

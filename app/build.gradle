@@ -44,7 +44,7 @@ android {
         // (曾出现改完代码忘升版本、覆盖安装后用户手里还是旧包的问题)。取不到 git 时
         // 回退时间戳秒，保证任何环境都能出包。
         versionCode gitCommitCount()
-        versionName "1.2.5"
+        versionName "1.2.6"
     }
     buildFeatures { compose true }
 
