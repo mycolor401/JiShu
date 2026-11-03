@@ -1309,6 +1309,12 @@ class AppState(val ctx: Context) {
     var draftRequest by mutableStateOf("")
     /** 对话页输入框文字：提升到 AppState，切页面/切 tab 不再丢。 */
     var chatInput by mutableStateOf("")
+    /**
+     * 待发附件：同 chatInput 提升到 AppState。原来 remember 在 ChatScreen 里，
+     * 切 tab(页 Composable 销毁)/回桌面进程被 ROM 回收后重进，选好的图片文件全丢，
+     * 用户得重新选一遍。提升后只要 Activity 还活着就在，发送时清空。
+     */
+    var pendingAtts by mutableStateOf<List<Attachment>>(emptyList())
     // 各页主滚动 state：提升到 AppState，切 tab / 页内返回(如角色详情返回列表)时
     // 页 Composable 销毁重建，用同一个 state 实例就能恢复滚动位置，不再回顶/跳一下
     // (原来 remember 在页内，销毁即丢)。只放"页面主滚动"；对话框/思考块/限高块内的

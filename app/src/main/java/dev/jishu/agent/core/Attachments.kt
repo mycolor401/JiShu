@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import dev.jishu.agent.core.EngineLog
 
 /**
  * 附件导入：把用户从相册 / 文件管理器选的 URI 落到 App 私有目录。
@@ -56,10 +57,15 @@ object Attachments {
         val image = mime.startsWith("image/") || name.isImageName()
         val att = if (image) importImage(ctx, uri, destDir, name) else importRaw(ctx, uri, destDir, name)
         if (att != null) ImportResult.Ok(att)
-        else ImportResult.Fail(
-            name,
-            if (image) "图片解码失败（格式不支持或图片过大）" else "文件读取失败（URI 无权限或已失效）",
-        )
+        else {
+            // 失败必须留痕：图片导入失败以前是静默的，用户只说"不显示"，
+            // 排查时没有任何线索。现在 name/mime/是否图片都落 engine.log。
+            EngineLog.log("Attach", "导入失败 name=$name mime=$mime image=$image")
+            ImportResult.Fail(
+                name,
+                if (image) "图片解码失败（格式不支持或图片过大）" else "文件读取失败（URI 无权限或已失效）",
+            )
+        }
     } catch (e: Throwable) {
         ImportResult.Fail("未知文件", "导入异常：${e.javaClass.simpleName ?: "未知错误"}")
     }
@@ -70,8 +76,12 @@ object Attachments {
     private fun importImage(ctx: Context, uri: Uri, destDir: File, name: String): Attachment? = runCatching {
         // 先只读尺寸算采样率，避免大图直接解码 OOM
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: return null
+        // 先只读尺寸算采样率，避免大图直接解码 OOM。
+        // 注意：bounds 模式下 decodeStream 恒返回 null，不能拿它的返回值判流是否打开——
+        // 早先写成 `openInputStream(uri)?.use { decodeStream(...) } ?: return null`，
+        // use 的返回值就是 decodeStream 的 null，导致所有图片都被误判成导入失败。
+        val inp = ctx.contentResolver.openInputStream(uri) ?: return null
+        inp.use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         // 长边 1600 存盘，够清晰又不至于占空间；请求时再降到 1280
         val maxSide = 1600

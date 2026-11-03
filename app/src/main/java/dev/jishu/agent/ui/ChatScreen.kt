@@ -187,7 +187,6 @@ private fun ContinueRow(onContinue: () -> Unit) {
 @OptIn(ExperimentalComposeUiApi::class)
 fun ChatScreen(state: AppState) {
     // 输入框文字提升到 AppState(state.chatInput)，切页面/切 tab 不再丢
-    var atts by remember { mutableStateOf<List<Attachment>>(emptyList()) }
     var attachMenu by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -233,7 +232,7 @@ fun ChatScreen(state: AppState) {
             }
             val added = results.filterIsInstance<Attachments.ImportResult.Ok>().map { it.att }
             val fails = results.filterIsInstance<Attachments.ImportResult.Fail>()
-            if (added.isNotEmpty()) atts = atts + added
+            if (added.isNotEmpty()) state.pendingAtts = state.pendingAtts + added
             // 有选中的没导入成功要告诉用户具体哪个文件、什么原因，别让它以为发出去了
             if (fails.isNotEmpty()) {
                 val detail = fails.take(3).joinToString("；") { "${it.name}（${it.reason}）" }
@@ -391,18 +390,18 @@ fun ChatScreen(state: AppState) {
             value = state.chatInput,
             onChange = { state.chatInput = it },
             compact = keyboardOpen,
-            atts = atts,
-            onRemove = { i -> atts = atts.filterIndexed { idx, _ -> idx != i } },
+            atts = state.pendingAtts,
+            onRemove = { i -> state.pendingAtts = state.pendingAtts.filterIndexed { idx, _ -> idx != i } },
             onAdd = { attachMenu = true },
             onSend = {
                 val t = state.chatInput.trim()
-                if (t.isNotEmpty() || atts.isNotEmpty()) {
+                if (t.isNotEmpty() || state.pendingAtts.isNotEmpty()) {
                     // 自己发消息一律回到底部，哪怕刚才在翻历史
                     follow = true
                     // 忙时 send 内部会自动掐断当前回合，这里不用分短按/长按
-                    state.send(t, atts)
+                    state.send(t, state.pendingAtts)
                     state.chatInput = ""
-                    atts = emptyList()
+                    state.pendingAtts = emptyList()
                 }
             },
             onPreviewImage = { path -> viewer = listOf(path) to 0 },
@@ -1117,14 +1116,21 @@ private fun BalanceTag(state: AppState) {
 /** 待发附件的小方片：图片给缩略图，文件给类型标签。右上角的 × 单独可点。 */
 @Composable
 private fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Unit = {}) {
+    // 缩略图提到 Box 外层算：图片解出来了 chip 就是 64dp 方块(点它看大图)，
+    // 解不出/非图片(以及解码失败的图)走自适应宽的文件条——显示真名，不再只给个扩展名。
+    val bmp = if (a.isImage) remember(a.path) { Images.thumbnail(a.path, 160) } else null
     Box(
         Modifier
-            .size(64.dp)
-            // 图片 chip 点了先看大图，发送前确认没选错；文件 chip 点了没意义，留给默认空实现
-            .then(if (a.isImage) Modifier.clickable { onPreview() } else Modifier),
+            .height(64.dp)
+            .then(
+                if (bmp != null) {
+                    Modifier.width(64.dp).clickable { onPreview() }
+                } else {
+                    Modifier.widthIn(min = 64.dp, max = 150.dp)
+                },
+            ),
     ) {
         val shape = RoundedCornerShape(13.dp)
-        val bmp = if (a.isImage) remember(a.path) { Images.thumbnail(a.path, 160) } else null
         if (bmp != null) {
             Image(
                 bmp.asImageBitmap(),
@@ -1137,19 +1143,34 @@ private fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Uni
                 color = CardAlt,
                 shape = shape,
                 border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                modifier = Modifier.size(64.dp),
+                modifier = Modifier.fillMaxSize(),
             ) {
                 Column(
-                    Modifier.fillMaxSize(),
+                    Modifier.fillMaxSize().padding(horizontal = 9.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Icon(Icons.Outlined.Description, null, tint = AccentDeep, modifier = Modifier.size(18.dp))
+                    // 第一行真名(截断)，第二行扩展名+大小——选没选错一眼能确认
                     Text(
-                        a.name.substringAfterLast('.', "FILE").uppercase().take(5),
+                        a.name,
+                        color = TextMain,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                    val meta = buildString {
+                        append(a.name.substringAfterLast('.', "FILE").uppercase().take(5))
+                        val sz = a.sizeText()
+                        if (sz.isNotEmpty()) append(" · ").append(sz)
+                    }
+                    Text(
+                        meta,
                         color = TextDim,
                         fontSize = 9.sp,
-                        modifier = Modifier.padding(top = 3.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
