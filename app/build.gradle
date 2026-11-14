@@ -5,8 +5,25 @@ apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 def ksProps = new Properties()
 def ksFile = rootProject.file('keystore.properties')
 
-// git 提交数：versionCode 自动递增的来源。proot 内项目就是 git 仓库；
-// 任何一步失败(不是 git 仓库/没装 git)都回退时间戳秒，绝不让构建挂掉。
+// ---------------------------------------------------------------------------
+// versionCode：从 version.properties 读，构建时单调自增，绝不回退成时间戳。
+//
+// 旧实现取 git rev-list --count，取不到 git 就回退 currentTimeMillis()/1000
+// （约 17.9 亿）。一旦某次构建走了回退分支出包，之后所有正常包 versionCode
+// 只有几十，系统会以「降级」为由拒装 —— 升级链从此被锁死，只能卸载重装丢数据。
+//
+// 现在的规则：
+//   1. version.properties 里 code 是唯一真源，每次构建取 max(已有值+1, 计算值)；
+//   2. 计算值 = BASE + git 提交数；properties 缺失则 BASE 兜底；
+//   3. 无论哪条路径，得到的值都不小于已有值，只增不减。
+// ---------------------------------------------------------------------------
+def vpf = rootProject.file('version.properties')
+def vprops = new Properties()
+if (vpf.exists()) {
+    vpf.withInputStream { vprops.load(it) }
+}
+def prevCode = (vprops.getProperty('code') ?: '0').toInteger()
+
 def gitCommitCount() {
     try {
         def out = new ByteArrayOutputStream()
@@ -16,11 +33,36 @@ def gitCommitCount() {
             ignoreExitValue = true
         }
         def n = out.toString().trim().toInteger()
-        return n > 0 ? n : (System.currentTimeMillis() / 1000) as int
+        return n > 0 ? n : 0
     } catch (Throwable t) {
-        return (System.currentTimeMillis() / 1000) as int
+        return 0
     }
 }
+
+// BASE 让版本号从 1000 起算：比历史任何一次 git 提交数都大，也不受时间戳污染。
+def BASE_VERSION_CODE = 1000
+def computedCode = BASE_VERSION_CODE + gitCommitCount()
+
+// 只在真正出包时才消耗版本号：跑 test/tasks/clean 不该让 versionCode 白涨。
+// startParameter 在配置阶段就能拿到用户敲的任务名，据此判断即可。
+def isPackagingBuild = gradle.startParameter.taskNames.any {
+    def n = it.toLowerCase()
+    n.contains('assemble') || n.contains('bundle') || n.contains('install')
+}
+def buildCode
+if (isPackagingBuild) {
+    buildCode = Math.max(prevCode + 1, computedCode)
+    vprops.setProperty('code', buildCode.toString())
+    vprops.setProperty('appliedAt', new Date().format('yyyy-MM-dd HH:mm:ss'))
+    vpf.withOutputStream { vprops.store(it, 'Auto-incremented by gradle build. Do not edit code by hand.') }
+    println "[JiShu] versionCode=$buildCode (prev=$prevCode, computed=$computedCode)"
+} else {
+    // 非出包任务用「文件里的值」且不回写：保证 versionCode 与上次真实出包一致，
+    // 避免 test 任务把号花掉后，正式包与测试包的版本号对不上。
+    buildCode = prevCode > 0 ? prevCode : computedCode
+    println "[JiShu] versionCode=$buildCode (non-packaging task, not incremented)"
+}
+
 if (ksFile.exists()) {
     ksFile.withInputStream { ksProps.load(it) }
 }
@@ -40,11 +82,10 @@ android {
         applicationId 'dev.jishu.agent'
         minSdk 26
         targetSdk 34
-        // versionCode 自动取 git commit 数：每次提交构建自增，杜绝手工漏改/改错
-        // (曾出现改完代码忘升版本、覆盖安装后用户手里还是旧包的问题)。取不到 git 时
-        // 回退时间戳秒，保证任何环境都能出包。
-        versionCode gitCommitCount()
-        versionName "1.2.7"
+        // versionCode 由 version.properties 单调自增（见文件顶部说明），
+        // 杜绝取不到 git 时回退大时间戳导致后续包全部降级装不上。
+        versionCode buildCode
+        versionName "1.2.8"
     }
     buildFeatures { compose true }
 
@@ -117,6 +158,20 @@ dependencies {
 
     // 单元测试只覆盖纯逻辑（审批策略 / 时间计算 / 日志拼装），不碰 Android 框架
     testImplementation 'junit:junit:4.13.2'
+}
+
+// ---------------------------------------------------------------------------
+// 出包强制先跑单元测试。
+//
+// 之前 test 从来没被 assemble 触发过：109 个用例只在手动敲 testDebugUnitTest
+// 时才跑，改了审批策略/时间计算这类纯逻辑，回归全靠运气。挂在 assemble 前面
+// 之后，测试失败直接中断构建，不会产出「编译通过但逻辑错了」的包。
+//
+// 用 mustRunAfter 会留下「跳过测试也能出包」的口子；这里用 finalizedBy 的反向
+// 依赖——把测试声明成 assemble 的依赖任务，先跑测试，通过才继续。
+// ---------------------------------------------------------------------------
+tasks.matching { it.name in ['assembleRelease', 'assembleDebug'] }.configureEach { t ->
+    t.dependsOn(t.project.tasks.matching { it.name == 'testReleaseUnitTest' || it.name == 'testDebugUnitTest' })
 }
 
 // ---------------------------------------------------------------------------
