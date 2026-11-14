@@ -832,6 +832,18 @@ private fun MessageList(
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
     onOpenFile: ((Attachment) -> Unit)? = null,
 ) {
+    // 最后一条助手消息的下标，供「末条显示重答按钮/打字光标」判断。
+    //
+    // 原来这个判断直接写在每个 item 的 lambda 里：state.messages.indexOfLast {...}
+    // 对整条列表线性扫描，而它被调了两次、又被每个 Step 组各调两次——流式输出时
+    // 每 60ms 一次重组，列表 N 条就是 O(N²)。这里提到列表外只算一次，列表增长时
+    // 单帧成本从平方降到线性。
+    val lastAssistantIdx = remember(groups) {
+        var last = -1
+        for (i in state.messages.indices) if (state.messages[i].role == Role.ASSISTANT) last = i
+        last
+    }
+
     LazyColumn(
         modifier.fillMaxWidth(),
         state = listState,
@@ -843,7 +855,17 @@ private fun MessageList(
         if (state.messages.isEmpty() && !state.loading) item { EmptyState(onPick = onPickQuick) }
         // 连续的工具结果折成「一次执行」的卡片：一轮里调了 5 个工具时，
         // 不再刷 5 张单卡把对话冲散，只给一行汇总，点开才看细节。
-        itemsIndexed(groups) { _, g ->
+        //
+        // key 用消息自带的稳定 id（不是下标）：撤回末条/重新生成会替换列表尾部，
+        // 下标当 key 会让「展开中的工具卡」这类 local state 落到接替位置的新消息上。
+        // contentType 按组的种类区分，避免 Compose 把 Step 的槽位复用给 One 导致状态串台。
+        itemsIndexed(groups, key = { _, g -> g.key }, contentType = { _, g ->
+            when (g) {
+                is MsgGroup.Step -> "step"
+                is MsgGroup.Tools -> "tools"
+                else -> "one"
+            }
+        }) { _, g ->
             when (g) {
                 is MsgGroup.Step -> {
                     StepBlock(
@@ -851,7 +873,7 @@ private fun MessageList(
                         tools = g.tools,
                         index = g.index,
                         streaming = false,
-                        isLastAssistant = g.index == state.messages.indexOfLast { it.role == Role.ASSISTANT },
+                        isLastAssistant = g.index == lastAssistantIdx,
                         onLongPress = { at, r ->
                             focusMgr.clearFocus()
                             if (g.assistant.text.isNotBlank())
@@ -863,9 +885,8 @@ private fun MessageList(
                                 state.notice = "已复制 ${txt.length} 字"
                             }
                         },
-                        onRetry = if (!state.busy &&
-                            g.index == state.messages.indexOfLast { it.role == Role.ASSISTANT }
-                        ) ({ state.regenerate() }) else null,
+                        onRetry = if (!state.busy && g.index == lastAssistantIdx)
+                            ({ state.regenerate() }) else null,
                         onDelete = { state.deleteMessage(g.index) },
                     )
                     return@itemsIndexed
@@ -883,9 +904,8 @@ private fun MessageList(
                 if (m.role == Role.USER && !state.busy) ({ state.recallUser(i) }) else null
             // 「重答」只挂在最后一条助手回复上，避免对历史消息误操作
             val retryAction: (() -> Unit)? =
-                if (m.role == Role.ASSISTANT && !state.busy &&
-                    i == state.messages.indexOfLast { it.role == Role.ASSISTANT }
-                ) ({ state.regenerate() }) else null
+                if (m.role == Role.ASSISTANT && !state.busy && i == lastAssistantIdx)
+                    ({ state.regenerate() }) else null
             MessageRow(
                 m,
                 index = i,
@@ -2270,15 +2290,24 @@ private fun fmtSize(bytes: Long): String = when {
 }
 
 private sealed interface MsgGroup {
-    data class One(val msg: UiMessage, val index: Int) : MsgGroup
-    data class Tools(val items: List<UiMessage>) : MsgGroup
+    /** LazyColumn 的 key：取组内首条消息的稳定 id，位置变化不影响身份。 */
+    val key: Long
+
+    data class One(val msg: UiMessage, val index: Int) : MsgGroup {
+        override val key: Long get() = msg.key
+    }
+    data class Tools(val items: List<UiMessage>) : MsgGroup {
+        override val key: Long get() = items.first().key
+    }
     /** 一个「步骤」：一条助手进展消息 + 它后面调用的连续工具。
      *  统计行把 思考/工具/失败 概括成一行，点开才看细节（季雨式过程呈现）。 */
     data class Step(
         val assistant: UiMessage,
         val tools: List<UiMessage>,
         val index: Int,
-    ) : MsgGroup
+    ) : MsgGroup {
+        override val key: Long get() = assistant.key
+    }
 }
 
 private fun groupMessages(msgs: List<UiMessage>): List<MsgGroup> {

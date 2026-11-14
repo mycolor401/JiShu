@@ -27,6 +27,26 @@ class Prefs(ctx: Context) {
     private val sp: SharedPreferences =
         ctx.applicationContext.getSharedPreferences("jishu", Context.MODE_PRIVATE)
 
+    /**
+     * 群聊消息单独一个 prefs 文件。
+     *
+     * SharedPreferences 的 apply() 会异步把「整个文件」重新序列化落盘，不是只写改动的那个 key。
+     * 群聊每说一句话就要落一次盘（[AppState.speakOnce] 里每个角色各一次），如果和
+     * jishu.xml 共用一份，那么每句发言都要重写整份设置——实测 jishu.xml 里
+     * characters_json(30 个角色预设, 48KB) + system_prompts(7.9KB) 加起来 113KB，
+     * 一次群聊 5 个角色就是 5 次 113KB 的全量重写，属于纯浪费。
+     *
+     * 拆出来后：群聊只碰自己那个小文件，设置页改配置也不会连带重写聊天记录。
+     */
+    private val groupSp: SharedPreferences =
+        ctx.applicationContext.getSharedPreferences("jishu_group_msgs", Context.MODE_PRIVATE)
+
+    /* ---------------- 群聊消息（独立文件） ---------------- */
+
+    fun groupMsg(key: String, def: String = ""): String = groupSp.getString(key, def) ?: def
+    fun setGroupMsg(key: String, v: String) { groupSp.edit().putString(key, v).apply() }
+    fun removeGroupMsg(key: String) { groupSp.edit().remove(key).apply() }
+
     @Volatile
     private var migrated = false
 
@@ -293,6 +313,8 @@ class Prefs(ctx: Context) {
     /** 通用 KV：群聊消息等按 id 分键的临时持久化走这里 */
     fun kv(key: String, def: String = ""): String = sp.getString(key, def) ?: def
     fun setKv(key: String, v: String) { sp.edit().putString(key, v).apply() }
+    /** 删主 prefs 里的 key；群聊记录迁移到独立文件后用它清理旧 key。 */
+    fun removeKv(key: String) { sp.edit().remove(key).apply() }
 
     var maxIterations: Int
         get() = sp.getInt("max_iter", 24)

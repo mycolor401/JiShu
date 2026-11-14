@@ -84,7 +84,24 @@ data class UiMessage(
     val toolArgs: String = "",
     /** 助手消息的思考耗时（毫秒）：思考块折叠时显示「想了 3.2 秒」 */
     val reasoningMs: Long = 0,
+    /**
+     * 列表稳定标识，仅用于 LazyColumn 的 key。
+     *
+     * 为什么不用下标做 key：聊天列表有两种真实会发生的「非追加」变更——撤回最后一条
+     * ([deleteMessage]) 与重新生成 ([regenerate])，它们会移除/替换列表尾部元素。
+     * 用下标当 key 时，被移除位置上原本挂着的是「展开中的工具卡」这类 local state，
+     * Compose 会把这个 state 顺势交给接替该位置的新消息，表现为「删掉一条后，
+     * 上一条的工具卡莫名展开了」。给每条消息一个自增 id 后，位置与身份解耦。
+     *
+     * 从数据库读出的历史消息在 [toUiMessage] 里现分配，流式新增的消息在创建处分配，
+     * 同一次进程内不会重复（进程重启后整体重排也无所谓：key 只需要在一次组合内稳定）。
+     */
+    val key: Long = nextUiKey(),
 )
+
+/** UiMessage 的 key 发号器。只在主线程（组合/状态更新）取号，无需同步。 */
+private var uiKeySeq = 0L
+private fun nextUiKey(): Long = ++uiKeySeq
 
 /**
  * 持久化消息 → 界面消息。返回 null 表示这条不该显示。
@@ -163,6 +180,8 @@ class AppState(val ctx: Context) {
                     characters = CharacterCard.listFromJson(prefs.charactersJson)
                 }
             }
+            // 上次脚本运行日志：扫 scripts/ 逐个解析，属于纯磁盘活，放 IO 协程补加载
+            runCatching { loadLastScriptLog() }
         }
     }
 
@@ -643,7 +662,17 @@ class AppState(val ctx: Context) {
 
     private fun loadGroupMessages(groupId: String): List<GroupMsg> {
         if (groupId.isBlank()) return emptyList()
-        val arr = runCatching { org.json.JSONArray(prefs.kv(groupMsgKey(groupId), "[]")) }.getOrNull() ?: return emptyList()
+        // 旧版本把群聊记录塞在主 prefs(jishu.xml) 里。读到旧 key 就搬到独立文件，
+        // 并把这个 key 从主文件删掉（用主文件的接口删，不是新文件的），之后不再重复搬。
+        val legacy = prefs.kv(groupMsgKey(groupId), "")
+        val raw = if (legacy.isNotBlank()) {
+            prefs.setGroupMsg(groupMsgKey(groupId), legacy)   // 写进 jishu_group_msgs.xml
+            prefs.removeKv(groupMsgKey(groupId))              // 从 jishu.xml 移除
+            legacy
+        } else {
+            prefs.groupMsg(groupMsgKey(groupId), "[]")
+        }
+        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
             val o = arr.optJSONObject(i) ?: return@mapNotNull null
             GroupMsg(
@@ -668,7 +697,7 @@ class AppState(val ctx: Context) {
                 put("cid", m.characterId)
             })
         }
-        prefs.setKv(groupMsgKey(groupId), arr.toString())
+        prefs.setGroupMsg(groupMsgKey(groupId), arr.toString())
     }
 
     fun createGroup(name: String, characterIds: List<String>, mode: String = "round", scenario: String = "") {
@@ -682,7 +711,7 @@ class AppState(val ctx: Context) {
     fun deleteGroup(id: String) {
         groups = groups.filter { it.id != id }
         prefs.groupsJson = GroupChat.listToJson(groups)
-        prefs.setKv(groupMsgKey(id), "[]")
+        prefs.setGroupMsg(groupMsgKey(id), "[]")
         if (activeGroupId == id) { activeGroupId = ""; groupMessages = emptyList() }
     }
 
@@ -1431,8 +1460,15 @@ class AppState(val ctx: Context) {
     var runningScript by mutableStateOf<String?>(null)
         private set
 
-    /** 脚本逐步日志（实时追加），跑完替换成完整报告 */
-    var scriptLog by mutableStateOf(restoreScriptLog())
+    /**
+     * 脚本逐步日志（实时追加），跑完替换成完整报告。
+     *
+     * 初始值留空，真正的历史日志由 [loadLastScriptLog] 在 IO 线程补上：
+     * 原来这里直接调 restoreScriptLog()，而它是「列目录 + 逐个 readText + JSON 解析」
+     * 全量扫一遍 scripts/，跑在 AppState 构造里就是主线程磁盘 IO，
+     * 脚本攒到几十个时首帧会明显发顿。日志晚几十毫秒出现毫无影响。
+     */
+    var scriptLog by mutableStateOf("")
         private set
 
     /**
@@ -1444,6 +1480,19 @@ class AppState(val ctx: Context) {
         val last = scripts.list().filter { it.lastRunAt > 0 && it.lastLog.isNotBlank() }
             .maxByOrNull { it.lastRunAt } ?: return ""
         return last.lastLog + "\n\n（以上为「${last.name}」${formatClock(last.lastRunAt)} 的运行记录）"
+    }
+
+    /** 启动后在 IO 线程补加载上次的运行日志，读完回主线程更新状态。 */
+    fun loadLastScriptLog() {
+        scope.launch(Dispatchers.IO) {
+            val restored = runCatching { restoreScriptLog() }.getOrDefault("")
+            if (restored.isNotBlank()) {
+                scope.launch(Dispatchers.Main) {
+                    // 别覆盖用户已经看到的新内容：只有还空着才填
+                    if (scriptLog.isBlank()) scriptLog = restored
+                }
+            }
+        }
     }
 
     /** 把时间戳渲染成 MM-dd HH:mm，用本地时区 */
@@ -1469,10 +1518,33 @@ class AppState(val ctx: Context) {
         }
         scriptLog = "开始执行「${script.name}」…"
         scriptJob = scope.launch {
+            // 日志用 StringBuilder 累积 + 定时回主线程刷新。
+            //
+            // 原来是每一行都 `scriptLog = scriptLog + "\n" + line`：
+            // ① 每次拼接都复制整条已累积的日志，一千行日志就是 O(N²) 的字符拷贝；
+            // ② 每行都 scope.launch 一次主线程，解释器跑得越快，主线程消息队列压得越满；
+            // ③ 每一行都触发一次 Compose 重组，日志面板边滚边卡。
+            // 改成「解释器线程只管 append，每 80ms 最多回主线程刷一次」，
+            // 拼接是摊还 O(1)，主线程唤醒次数与行数解耦，重组次数也跟着降一个量级。
+            val logBuf = StringBuilder(scriptLog)
+            val logDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+            fun flushLog() {
+                if (!logDirty.getAndSet(false)) return
+                scriptLog = synchronized(logBuf) { logBuf.toString() }
+            }
+            val flusher = scope.launch(Dispatchers.Main) {
+                while (isActive) {
+                    kotlinx.coroutines.delay(80)
+                    flushLog()
+                }
+            }
             val runner = dev.jishu.agent.script.ScriptRunner(
                 actions = dev.jishu.agent.script.A11yScriptActions(svc),
                 shotDir = File(ctx.cacheDir, "script-shots"),
-                onLog = { line -> scope.launch(Dispatchers.Main) { scriptLog = scriptLog + "\n" + line } },
+                onLog = { line ->
+                    synchronized(logBuf) { logBuf.append('\n').append(line) }
+                    logDirty.set(true)
+                },
             )
             val result = withContext(Dispatchers.IO) { runner.run(script.body) }
             withContext(Dispatchers.IO) {
@@ -1483,6 +1555,7 @@ class AppState(val ctx: Context) {
                     log = result,
                 )
             }
+            flusher.cancel()
             scriptLog = result
             runningScript = null
             refreshScripts()
@@ -1850,6 +1923,9 @@ class AppState(val ctx: Context) {
                 loading = false
                 afterLoad?.invoke()
             }
+            // 会话切换是天然的停顿点：顺手把 WAL 归并回主库并截断。
+            // 放 IO 协程尾部、不阻塞上面的界面刷新，失败也不过是 WAL 多留一会儿。
+            runCatching { withContext(Dispatchers.IO) { repo.checkpointWal() } }
         }
         reloadTasks()
     }

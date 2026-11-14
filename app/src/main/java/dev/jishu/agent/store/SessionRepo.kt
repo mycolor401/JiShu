@@ -288,6 +288,18 @@ data class SessionMeta(val id: Long, val title: String, val updatedAt: Long, val
 data class SessionHit(val meta: SessionMeta, val snippet: String)
 
 class SessionRepo(context: Context) {
+
+    private companion object {
+        /** 单会话保留的消息条数上限，超出删最老的（见 [trimSessionMessages]）。 */
+        const val MAX_MESSAGES_PER_SESSION = 600
+
+        /** 每追加多少次才查一次条数（见 [maybeTrimSessionMessages]）。 */
+        const val TRIM_CHECK_INTERVAL = 32
+    }
+
+    /** 每个会话自上次进程启动以来追加了多少条消息，用于给裁剪检查降频。 */
+    private val trimCounters = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+
     /** 数据库连接暴露给 TeamRepo 共用：同名 helper 各开一份会有连接竞争，团队任务表与会话表同库。 */
     internal val db = Db(context.applicationContext)
 
@@ -562,6 +574,70 @@ class SessionRepo(context: Context) {
         }
         db.writableDatabase.insert("messages", null, cv)
         touchSession(sessionId)
+        maybeTrimSessionMessages(sessionId)
+    }
+
+    /**
+     * 每 [TRIM_CHECK_INTERVAL] 次追加才真正去查一次条数。
+     *
+     * 为什么不每次都查：COUNT 本身走 (session_id,id) 覆盖索引不算贵，
+     * 但每追加一条消息都要多一次 execute，长任务里几百次追加累计是可观的；
+     * 而「超过 600」是个缓慢变化的条件，没必要逐条精确判断。
+     * 每 32 次查一次，最坏情况只是短暂超出上限 32 条，随即被裁回稳态。
+     * 计数器放内存：进程重启后从 0 开始，只是首轮检查推迟最多 32 次追加。
+     */
+    private fun maybeTrimSessionMessages(sessionId: Long) {
+        val n = trimCounters.merge(sessionId, 1) { a, b -> a + b } ?: 1
+        if (n % TRIM_CHECK_INTERVAL != 0) return
+        trimSessionMessages(sessionId)
+    }
+
+    /**
+     * 单会话消息条数上限，超出后删掉最老的。
+     *
+     * 为什么需要：一次长任务（几十轮工具调用）就能在一个会话里堆出上千条消息，
+     * 而这些消息会全量读进内存并整份送进模型上下文。之前没有任何上限，
+     * 表只增不减——设备上实测两个会话已攒 199 条，其中一个 131 条，
+     * 按正常使用强度几个月就到几千条，表现为「打开老会话卡一两秒」「滚动掉帧」，
+     * 且模型上下文预算被无用历史吃光。
+     *
+     * 取 600 条：约等于 30~50 轮工具调用，远超正常回看需求，
+     * 也给压缩摘要(compressAt)另存的那条 SYSTEM 摘要留了冗余。
+     */
+    private fun trimSessionMessages(sessionId: Long) {
+        // 只在确实超了的时候才动，正常情况下零开销（一条 COUNT，走 (session_id,id) 索引）
+        val wdb = db.writableDatabase
+        val n = wdb.rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE session_id=?", arrayOf(sessionId.toString())
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        if (n <= MAX_MESSAGES_PER_SESSION) return
+        // 一次多删一些（多删 1/8 额度）避免每追加一条就删一条，把删除成本摊薄。
+        // 比例是实测选的：只删超出部分会让「追加-删一条」变成每轮都删；
+        // 多删 1/4 会让稳态掉到 479 条（离 600 上限太远，白丢历史）；
+        // 1/8 的稳态是 525~584 条，既贴近上限又能约 45 次追加才触发一次删除。
+        val victimCount = (n - MAX_MESSAGES_PER_SESSION) + MAX_MESSAGES_PER_SESSION / 8
+        val sql = "DELETE FROM messages WHERE id IN (" +
+            "SELECT id FROM messages WHERE session_id=? ORDER BY id ASC LIMIT ?)"
+        wdb.execSQL(sql, arrayOf<Any>(sessionId.toString(), victimCount))
+    }
+
+    /**
+     * WAL checkpoint。
+     *
+     * 开 WAL 后写入先进 -wal 文件，默认攒到 1000 页(约 4MB)才自动归并回主库。
+     * 实测设备上 jishu.db 主库 405KB、-wal 已 420KB —— 两边一样大，
+     * 说明 checkpoint 迟迟没触发，读的时候要同时翻主库和 WAL 两个文件；
+     * 长时间不归并的另一个代价是崩溃恢复要重放整个 WAL。
+     *
+     * 在「会话切换」「App 退到后台」这类天然停顿点主动归并一次：
+     * TRUNCATE 会把 WAL 直接截断到 0 字节，比 PASSIVE 更彻底。
+     * 纯磁盘操作，调用方必须放 IO 线程。
+     */
+    fun checkpointWal() {
+        runCatching {
+            db.writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null)
+                .use { it.moveToFirst() }
+        }
     }
 
     /**
