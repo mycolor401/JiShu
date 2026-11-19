@@ -2,6 +2,7 @@ package dev.jishu.agent.store
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import dev.jishu.agent.core.ChatMessage
@@ -21,7 +22,7 @@ import java.util.Locale
  * 手写持久化（离线环境无 Room）。
  * 三张表：sessions / messages / checkpoints —— 对应 TaiXu 的「可恢复会话 + 文件 checkpoint」。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 13) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 14) {
 
     companion object {
         /**
@@ -60,7 +61,9 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 13) {
                 model_profile TEXT NOT NULL DEFAULT '',
                 branch TEXT NOT NULL DEFAULT 'main',
                 workdir TEXT NOT NULL DEFAULT '',
-                character_id TEXT NOT NULL DEFAULT ''
+                character_id TEXT NOT NULL DEFAULT '',
+                compact_upto INTEGER NOT NULL DEFAULT 0,
+                compact_digest TEXT NOT NULL DEFAULT ''
             )"""
         )
         // 会话列表按 updated_at 倒序排，没这个索引每次都要全表扫 + 排序
@@ -230,6 +233,16 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 13) {
         if (oldVersion < 11) {
             db.execSQL("ALTER TABLE messages ADD COLUMN files TEXT NOT NULL DEFAULT ''")
         }
+        // v14：压缩改为「归档水位线」，不再删原文。
+        //
+        // 旧实现 compressAt 把早期消息折成一条 SYSTEM 摘要后用 replaceMessages 整表重写，
+        // 被压缩的原文从此不存在——用户翻不到、导出没有、备份也没有，是「静默毁数据」。
+        // 现在只推进水位线 upto（= 最后一条已归档消息的 id），模型侧看到「摘要 + upto 之后」，
+        // 界面与导出照旧读全部原文。两列都加默认值：老库升级上来 upto=0 表示从未压缩过。
+        if (oldVersion < 14) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN compact_upto INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN compact_digest TEXT NOT NULL DEFAULT ''")
+        }
     }
 
     /**
@@ -287,14 +300,47 @@ data class SessionMeta(val id: Long, val title: String, val updatedAt: Long, val
 /** 搜索结果：会话 + 一句命中上下文（标题命中时为空） */
 data class SessionHit(val meta: SessionMeta, val snippet: String)
 
+/**
+ * 一个会话的全部绑定信息，由 [SessionRepo.sessionBindings] 一次查出。
+ *
+ * [exists] 为 false 表示该会话行已不存在——老的单字段读取各自用空串兜底，
+ * 但 [SessionRepo.sessionBranchWorkdir] 的三处调用方（删会话清理、git 状态、合并）都靠
+ * null 判断「会话已经没了」，所以这个区分必须保留，不能一律返回空对象。
+ */
+data class SessionBindings(
+    val characterId: String = "",
+    val modelProfile: String = "",
+    val branch: String = "main",
+    val workdir: String = "",
+    val exists: Boolean = false
+)
+
 class SessionRepo(context: Context) {
 
     private companion object {
-        /** 单会话保留的消息条数上限，超出删最老的（见 [trimSessionMessages]）。 */
-        const val MAX_MESSAGES_PER_SESSION = 600
+        /**
+         * 单会话保留的消息条数上限，超出后裁掉最老的**已归档**消息（见 [trimSessionMessages]）。
+         *
+         * 从 600 提到 3000：压缩改成「水位线归档」之后，库里存的是完整原文，
+         * 600 条对长任务太紧（一次几十轮工具调用就能堆到上千条），
+         * 会在用户回看时发现「中间断了一截」。3000 条约等于 150~250 轮工具调用，
+         * 单会话按 SQLite 常规文本体积算仍在几十 MB 量级，且真正超限时只裁归档段。
+         */
+        const val MAX_MESSAGES_PER_SESSION = 3000
 
         /** 每追加多少次才查一次条数（见 [maybeTrimSessionMessages]）。 */
         const val TRIM_CHECK_INTERVAL = 32
+
+        /**
+         * messages 表的「消息主体列」——不含 id / session_id / created_at。
+         *
+         * 抽常量是因为这条清单原先在两处各写一份且**顺序不同**：
+         * [loadMessages] 把 files 放在最后，[forkSession] 把 files 放在 ok 之前，
+         * 加列时只改一处就会出现「读出来的 ok 其实是 files」这类静默错位。
+         * 现在读取与分支复制共用这一份，加字段只改这里。
+         */
+        const val MESSAGE_BODY_COLUMNS =
+            "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, files, ok, ms, reasoning_ms"
     }
 
     /** 每个会话自上次进程启动以来追加了多少条消息，用于给裁剪检查降频。 */
@@ -336,15 +382,47 @@ class SessionRepo(context: Context) {
         db.writableDatabase.update("sessions", cv, "id = ?", arrayOf(sessionId.toString()))
     }
 
-    /** 角色独立对话：读会话绑定的角色 id（切会话时同步给引擎），没有返回空串。 */
-    fun sessionCharacter(sessionId: Long): String {
-        db.readableDatabase.rawQuery(
-            "SELECT character_id FROM sessions WHERE id = ?",
-            arrayOf(sessionId.toString())
-        ).use { c ->
-            if (c.moveToNext()) return c.getString(0).orEmpty()
+    /**
+     * 一次查出会话的全部绑定信息：角色 / 模型档案 / 分支 / 工作副本。
+     *
+     * 以前这三样各有一条 `SELECT ... WHERE id=?`，切会话时会连着发 3 次，
+     * 每次都要过一趟 SQLite 游标；合并成一条减少往返，也避免三处列名各自漂移。
+     * 会话不存在时返回全空值，语义与各单字段读取一致（空串 / "main"）。
+     */
+    fun sessionBindings(sessionId: Long): SessionBindings = db.readableDatabase.rawQuery(
+        "SELECT character_id, model_profile, branch, workdir FROM sessions WHERE id = ?",
+        arrayOf(sessionId.toString())
+    ).use { c ->
+        if (c.moveToFirst()) {
+            SessionBindings(
+                characterId = c.getString(0).orEmpty(),
+                modelProfile = c.getString(1).orEmpty(),
+                branch = c.getString(2).takeUnless { it.isNullOrBlank() } ?: "main",
+                workdir = c.getString(3).orEmpty(),
+                exists = true
+            )
+        } else {
+            SessionBindings()
         }
-        return ""
+    }
+
+    /** 角色独立对话：读会话绑定的角色 id（切会话时同步给引擎），没有返回空串。 */
+    fun sessionCharacter(sessionId: Long): String = sessionBindings(sessionId).characterId
+
+    /**
+     * 角色 id 重绑：把会话、团队任务上指向 oldId 的记录改到 newId。
+     * 用于旧内置预设合并到专家条目时保住「哪个会话/哪个子任务绑了谁」——
+     * 不搬的话迁移后那些会话会变成无角色，团队任务重跑也会丢人设。
+     * 返回改动行数（会话 + 团队任务）。
+     */
+    fun rebindCharacter(oldId: String, newId: String): Int {
+        if (oldId.isBlank() || newId.isBlank() || oldId == newId) return 0
+        val cv = ContentValues().apply { put("character_id", newId) }
+        var n = db.writableDatabase.update("sessions", cv, "character_id = ?", arrayOf(oldId))
+        n += runCatching {
+            db.writableDatabase.update("team_tasks", cv, "character_id = ?", arrayOf(oldId))
+        }.getOrDefault(0)
+        return n
     }
 
     /** 新建对话切好分支+工作副本后，把 branch/workdir 回写会话行。 */
@@ -355,8 +433,7 @@ class SessionRepo(context: Context) {
 
     /** 取会话的 (branch, workdir)，供 BuildTool 定位当前对话的工作副本；不存在返回 null。 */
     fun sessionBranchWorkdir(sessionId: Long): Pair<String, String>? =
-        db.readableDatabase.rawQuery("SELECT branch, workdir FROM sessions WHERE id = ?", arrayOf(sessionId.toString()))
-            .use { c -> if (c.moveToFirst()) Pair(c.getString(0) ?: "main", c.getString(1) ?: "") else null }
+        sessionBindings(sessionId).takeIf { it.exists }?.let { it.branch to it.workdir }
 
     /**
      * 最近更新的会话 id。
@@ -417,39 +494,40 @@ class SessionRepo(context: Context) {
     fun searchSessions(q: String): List<SessionHit> {
         val query = q.trim()
         if (query.isEmpty()) return emptyList()
-        val out = mutableListOf<SessionHit>()
+        val kw = "%$query%"
 
         if (Db.ftsAvailable && query.length >= 3) {
             // FTS5 双引号内是字符串短语；内嵌双引号需翻倍转义，否则 MATCH 语法会崩
             val phrase = "\"" + query.replace("\"", "\"\"") + "\""
+            // 查询或行映射抛异常时 runCatching 整体失败，半成品结果随局部变量一起丢弃，
+            // 自然落到下面的 LIKE 兜底，不需要手动 clear。
             runCatching {
-                db.readableDatabase.rawQuery(
-                    """SELECT s.id, s.title, s.updated_at,
-                              (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt,
-                              (SELECT m2.content FROM messages m2
-                                 WHERE m2.session_id = s.id AND m2.content LIKE ?
-                                 ORDER BY m2.id LIMIT 1) AS hit,
-                              s.branch, s.workdir, s.character_id
-                       FROM sessions s
-                       WHERE s.title LIKE ?
-                          OR s.id IN (SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)
-                       ORDER BY s.updated_at DESC""",
-                    arrayOf("%$query%", "%$query%", phrase)
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        val meta = SessionMeta(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3),
-                            branch = c.getString(5) ?: "main",
-                            workdir = c.getString(6) ?: "",
-                            characterId = c.getString(7) ?: "")
-                        out += SessionHit(meta, snippetAround(c.getString(4), query))
-                    }
-                }
-            }.onSuccess { return out }
-            // 走到这里说明 MATCH 查询抛了异常，清空半成品结果，落到下面的 LIKE 兜底
-            out.clear()
+                searchHits(
+                    where = "s.title LIKE ? OR s.id IN " +
+                        "(SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)",
+                    args = arrayOf(kw, kw, phrase),
+                    query = query,
+                )
+            }.onSuccess { return it }
         }
 
-        val kw = "%$query%"
+        return searchHits(
+            where = "s.title LIKE ? OR EXISTS (SELECT 1 FROM messages m3 " +
+                "WHERE m3.session_id = s.id AND m3.content LIKE ?)",
+            args = arrayOf(kw, kw, kw),
+            query = query,
+        )
+    }
+
+    /**
+     * [searchSessions] 的共用查询体：FTS 主路径与 LIKE 兜底只差 WHERE 子句。
+     *
+     * 两条路径的列顺序、行映射、命中片段逻辑完全一致，抽出来避免改一处漏一处。
+     * [where] 里第一个 ? 是 messages.m2 的 LIKE（取命中片段），
+     * 第二、三个 ? 是 sessions 侧的匹配条件，所以 args 恒为 3 个且首项固定是 kw。
+     */
+    private fun searchHits(where: String, args: Array<String>, query: String): List<SessionHit> {
+        val out = mutableListOf<SessionHit>()
         db.readableDatabase.rawQuery(
             """SELECT s.id, s.title, s.updated_at,
                       (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id) AS cnt,
@@ -458,17 +536,15 @@ class SessionRepo(context: Context) {
                          ORDER BY m2.id LIMIT 1) AS hit,
                       s.branch, s.workdir, s.character_id
                FROM sessions s
-               WHERE s.title LIKE ?
-                  OR EXISTS (SELECT 1 FROM messages m3
-                               WHERE m3.session_id = s.id AND m3.content LIKE ?)
+               WHERE $where
                ORDER BY s.updated_at DESC""",
-            arrayOf(kw, kw, kw)
+            args
         ).use { c ->
             while (c.moveToNext()) {
                 val meta = SessionMeta(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3),
-                            branch = c.getString(5) ?: "main",
-                            workdir = c.getString(6) ?: "",
-                            characterId = c.getString(7) ?: "")
+                    branch = c.getString(5) ?: "main",
+                    workdir = c.getString(6) ?: "",
+                    characterId = c.getString(7) ?: "")
                 out += SessionHit(meta, snippetAround(c.getString(4), query))
             }
         }
@@ -540,7 +616,17 @@ class SessionRepo(context: Context) {
         db.writableDatabase.delete("sessions", "id=?", arrayOf(sessionId.toString()))
     }
 
-    fun appendMessage(sessionId: Long, msg: ChatMessage) {
+    /**
+     * 把一条 [ChatMessage] 映射成 messages 表的一行。
+     *
+     * 为什么抽出来：实时追加、备份导入、分支复制三处原先各写一份 ContentValues，
+     * 字段一多必然漏 —— 实际就漏过：importSession 少了 files 列，
+     * 备份恢复后所有附件凭空消失（正文还在，点附件没反应）。
+     * 统一到这一处后，以后加字段只改这里，三条写入路径一起生效。
+     *
+     * @param createdAt 落库时间：实时追加用当前时间，导入备份用备份里的原始时间
+     */
+    private fun messageValues(sessionId: Long, msg: ChatMessage, createdAt: Long): ContentValues {
         val tcJson = if (msg.toolCalls.isEmpty()) "" else JSONArray().apply {
             msg.toolCalls.forEach { tc ->
                 put(JSONObject().apply {
@@ -548,7 +634,7 @@ class SessionRepo(context: Context) {
                 })
             }
         }.toString()
-        val cv = ContentValues().apply {
+        return ContentValues().apply {
             put("session_id", sessionId)
             put("role", msg.role.name)
             put("content", msg.content)
@@ -570,9 +656,12 @@ class SessionRepo(context: Context) {
             put("ok", if (msg.toolOk) 1 else 0)
             put("ms", msg.ms)
             put("reasoning_ms", msg.reasoningMs)
-            put("created_at", System.currentTimeMillis())
+            put("created_at", createdAt)
         }
-        db.writableDatabase.insert("messages", null, cv)
+    }
+
+    fun appendMessage(sessionId: Long, msg: ChatMessage) {
+        db.writableDatabase.insert("messages", null, messageValues(sessionId, msg, System.currentTimeMillis()))
         touchSession(sessionId)
         maybeTrimSessionMessages(sessionId)
     }
@@ -593,16 +682,20 @@ class SessionRepo(context: Context) {
     }
 
     /**
-     * 单会话消息条数上限，超出后删掉最老的。
+     * 单会话消息条数上限，超出后裁掉最老的**已归档**消息。
      *
      * 为什么需要：一次长任务（几十轮工具调用）就能在一个会话里堆出上千条消息，
-     * 而这些消息会全量读进内存并整份送进模型上下文。之前没有任何上限，
-     * 表只增不减——设备上实测两个会话已攒 199 条，其中一个 131 条，
-     * 按正常使用强度几个月就到几千条，表现为「打开老会话卡一两秒」「滚动掉帧」，
-     * 且模型上下文预算被无用历史吃光。
+     * 而这些消息会全量读进内存。之前没有任何上限，表只增不减——
+     * 设备上实测两个会话已攒 199 条，其中一个 131 条，
+     * 按正常使用强度几个月就到几千条，表现为「打开老会话卡一两秒」「滚动掉帧」。
      *
-     * 取 600 条：约等于 30~50 轮工具调用，远超正常回看需求，
-     * 也给压缩摘要(compressAt)另存的那条 SYSTEM 摘要留了冗余。
+     * 为什么只删已归档的：旧实现不管三七二十一删最老的 N 条，而压缩又是「按水位线归档」，
+     * 两者叠加会出现「原文根本没被任何摘要覆盖，却被裁掉了」——用户翻不到、也恢复不了。
+     * 现在只在 compact_upto 之前裁：那部分内容已经被摘要收进去了，
+     * 删掉损失的是「逐字原文」而不是「信息本身」，未归档的消息一条不动。
+     *
+     * 上限提到 [MAX_MESSAGES_PER_SESSION]：归档水位之前允许留更多原文供回看，
+     * 真到要裁的时候也只是裁最老的归档段。
      */
     private fun trimSessionMessages(sessionId: Long) {
         // 只在确实超了的时候才动，正常情况下零开销（一条 COUNT，走 (session_id,id) 索引）
@@ -611,14 +704,17 @@ class SessionRepo(context: Context) {
             "SELECT COUNT(*) FROM messages WHERE session_id=?", arrayOf(sessionId.toString())
         ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
         if (n <= MAX_MESSAGES_PER_SESSION) return
+        // 归档水位：只允许裁它之前的。没压缩过的会话（upto=0）一条都不裁——
+        // 宁可慢一点，也不能在用户毫不知情时删掉他的对话原文。
+        val upto = wdb.rawQuery(
+            "SELECT compact_upto FROM sessions WHERE id=?", arrayOf(sessionId.toString())
+        ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        if (upto <= 0) return
         // 一次多删一些（多删 1/8 额度）避免每追加一条就删一条，把删除成本摊薄。
-        // 比例是实测选的：只删超出部分会让「追加-删一条」变成每轮都删；
-        // 多删 1/4 会让稳态掉到 479 条（离 600 上限太远，白丢历史）；
-        // 1/8 的稳态是 525~584 条，既贴近上限又能约 45 次追加才触发一次删除。
         val victimCount = (n - MAX_MESSAGES_PER_SESSION) + MAX_MESSAGES_PER_SESSION / 8
         val sql = "DELETE FROM messages WHERE id IN (" +
-            "SELECT id FROM messages WHERE session_id=? ORDER BY id ASC LIMIT ?)"
-        wdb.execSQL(sql, arrayOf<Any>(sessionId.toString(), victimCount))
+            "SELECT id FROM messages WHERE session_id=? AND id<=? ORDER BY id ASC LIMIT ?)"
+        wdb.execSQL(sql, arrayOf<Any>(sessionId.toString(), upto, victimCount))
     }
 
     /**
@@ -661,13 +757,14 @@ class SessionRepo(context: Context) {
     fun loadMessages(sessionId: Long): MutableList<ChatMessage> {
         val out = mutableListOf<ChatMessage>()
         db.readableDatabase.rawQuery(
-            """SELECT role, content, reasoning, tool_calls, tool_call_id, tool_name, images, ok, ms, reasoning_ms, files
+            """SELECT id, $MESSAGE_BODY_COLUMNS
                FROM messages WHERE session_id=? ORDER BY id ASC""",
             arrayOf(sessionId.toString())
         ).use { c ->
+            // 下标口径：0=id，其后严格对应 MESSAGE_BODY_COLUMNS 的 11 列
             while (c.moveToNext()) {
-                val role = runCatching { Role.valueOf(c.getString(0)) }.getOrDefault(Role.USER)
-                val tcRaw = c.getString(3) ?: ""
+                val role = runCatching { Role.valueOf(c.getString(1)) }.getOrDefault(Role.USER)
+                val tcRaw = c.getString(4) ?: ""
                 val calls = if (tcRaw.isBlank()) emptyList() else runCatching {
                     val arr = JSONArray(tcRaw)
                     (0 until arr.length()).map { i ->
@@ -675,21 +772,21 @@ class SessionRepo(context: Context) {
                         ToolCall(o.optString("id"), o.optString("name"), o.optString("arguments"))
                     }
                 }.getOrDefault(emptyList())
-                val imgRaw = c.getString(6) ?: ""
+                val imgRaw = c.getString(7) ?: ""
                 val imgs = if (imgRaw.isBlank()) emptyList() else runCatching {
                     val arr = JSONArray(imgRaw)
                     (0 until arr.length()).map { arr.getString(it) }
                 }.getOrDefault(emptyList())
                 out += ChatMessage(
                     role = role,
-                    content = scrubNullTokens(c.getString(1) ?: ""),
-                    reasoning = scrubNullTokens(c.getString(2) ?: ""),
+                    content = scrubNullTokens(c.getString(2) ?: ""),
+                    reasoning = scrubNullTokens(c.getString(3) ?: ""),
                     toolCalls = calls,
-                    toolCallId = c.getString(4),
-                    toolName = c.getString(5),
+                    toolCallId = c.getString(5),
+                    toolName = c.getString(6),
                     images = imgs,
                     files = runCatching {
-                        val fr = c.getString(10) ?: ""
+                        val fr = c.getString(8) ?: ""
                         if (fr.isBlank()) emptyList()
                         else JSONArray(fr).let { arr ->
                             (0 until arr.length()).map { i ->
@@ -701,15 +798,58 @@ class SessionRepo(context: Context) {
                             }
                         }
                     }.getOrDefault(emptyList()),
-                    toolOk = c.getInt(7) != 0,
-                    ms = c.getLong(8),
-                    reasoningMs = c.getLong(9),
+                    toolOk = c.getInt(9) != 0,
+                    ms = c.getLong(10),
+                    reasoningMs = c.getLong(11),
+                    id = c.getLong(0),
                 )
             }
         }
         // 读出来的历史里可能有「assistant 带 tool_calls 但 tool 结果丢失」的残缺记录（进程被杀/中断），
         // 这类记录会让整段会话永久 400，加载时就清掉
         return sanitizeHistory(out).toMutableList()
+    }
+
+    /**
+     * 发给模型的上下文：压缩摘要头（若有）+ 水位线之后的原文。
+     *
+     * 与 [loadMessages] 的分工是这个改动的核心——
+     * [loadMessages] 给界面和导出用，永远返回全部原文，一条不少；
+     * 这里给模型用，只返回水位线之后的部分。两者读同一张表、从不删数据，
+     * 所以「历史被压缩」不再等于「历史消失」。
+     *
+     * @param upto 已归档的最后一条消息 id（sessions.compact_upto）。0 表示从未压缩。
+     * @param digest 归档部分的结构化摘要，非空时作为上下文第一条 SYSTEM 注入。
+     */
+    fun loadContextMessages(sessionId: Long, upto: Long, digest: String): MutableList<ChatMessage> {
+        val all = loadMessages(sessionId)
+        val kept = if (upto <= 0) all else all.filter { it.id > upto }.toMutableList()
+        if (digest.isBlank()) return kept
+        // 摘要头没有 id（不落库），所以它不会被当成水位线锚点
+        return (mutableListOf(ChatMessage(Role.SYSTEM, digest)) + kept).toMutableList()
+    }
+
+    /** 读会话的压缩水位线与摘要；老库/未压缩会话返回 (0, "") */
+    fun compactState(sessionId: Long): Pair<Long, String> {
+        db.readableDatabase.rawQuery(
+            "SELECT compact_upto, compact_digest FROM sessions WHERE id=?",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            if (c.moveToNext()) return c.getLong(0) to (c.getString(1) ?: "")
+        }
+        return 0L to ""
+    }
+
+    /** 推进压缩水位线：原文一行不删，只记录「模型侧从哪条之后开始看」 */
+    fun setCompactState(sessionId: Long, upto: Long, digest: String) {
+        db.writableDatabase.update(
+            "sessions",
+            ContentValues().apply {
+                put("compact_upto", upto)
+                put("compact_digest", digest)
+            },
+            "id=?", arrayOf(sessionId.toString())
+        )
     }
 
     /**
@@ -744,11 +884,22 @@ class SessionRepo(context: Context) {
      */
     fun deleteFromUserAt(sessionId: Long, ordinal: Int): Int {
         if (ordinal < 0) return 0
-        val w = db.writableDatabase
-        var anchor = -1L
-        // 口径必须和界面一致：界面把「画面快照」也当 USER 气泡显示，
-        // 所以这里不能像 deleteFromLastUserInput 那样过滤掉快照，否则序号会错位
-        w.rawQuery(
+        val anchor = userMessageAnchorId(sessionId, ordinal)
+        if (anchor < 0) return 0
+        return db.writableDatabase.delete("messages", "session_id=? AND id>=?", arrayOf(sessionId.toString(), anchor.toString()))
+    }
+
+    /**
+     * 按 0 起算的序号取用户消息的行 id，取不到返回 -1。
+     *
+     * 口径必须和界面一致：界面把「画面快照」也当 USER 气泡显示，所以这里**不能**
+     * 像 deleteFromLastUserInput 那样过滤掉快照，否则序号会整体错位。
+     * 删除与分支原先各内联一份这个游标循环，两处一旦口径不一致就会出现
+     * 「删的是第 3 条、分出来的是第 2 条」这种极难排查的不一致，故合并到一处。
+     */
+    private fun userMessageAnchorId(sessionId: Long, ordinal: Int): Long {
+        if (ordinal < 0) return -1
+        db.readableDatabase.rawQuery(
             """SELECT id FROM messages
                WHERE session_id=? AND UPPER(role)='USER'
                ORDER BY id ASC""",
@@ -756,47 +907,30 @@ class SessionRepo(context: Context) {
         ).use { c ->
             var i = 0
             while (c.moveToNext()) {
-                if (i == ordinal) { anchor = c.getLong(0); break }
+                if (i == ordinal) return c.getLong(0)
                 i++
             }
         }
-        if (anchor < 0) return 0
-        return w.delete("messages", "session_id=? AND id>=?", arrayOf(sessionId.toString(), anchor.toString()))
+        return -1
     }
 
     /**
-     * 按界面下标删除单条消息（不级联），用于消息气泡下的「删除」。
+     * 按主键删除单条消息（不级联），用于消息气泡下的「删除」。
      *
-     * 界面下标是「过滤掉空白 assistant 占位后」的序号（见 toUiMessage），
-     * 所以这里必须用同一口径在 DB 里数，否则会删错行——删错会把相邻问答删没。
+     * 早先是按「界面下标」在库里重数一遍（旧方法 deleteMessageAt），但那套口径很脆：
+     * 界面里混着不落库的本地行（note 提示、出错行、流式占位），只要中间多一条就整体错位，
+     * 表现是「点删除，删掉的却是相邻那条问答」。主键由 SQLite 只增不减、跨轮次稳定，
+     * 用它定位不需要任何口径约定，也就不存在界面与 DB 两边对不上的可能。
      *
-     * @return 实际删除的行数（0 表示没定位到）
+     * @return 实际删除的行数（0 表示该 id 不存在或不属于此会话）
      */
-    fun deleteMessageAt(sessionId: Long, index: Int): Int {
-        if (index < 0) return 0
-        val w = db.writableDatabase
-        var targetId = -1L
-        w.rawQuery(
-            "SELECT id, role, content FROM messages WHERE session_id=? ORDER BY id ASC",
-            arrayOf(sessionId.toString())
-        ).use { c ->
-            var i = 0
-            while (c.moveToNext()) {
-                val role = (c.getString(1) ?: "").uppercase()
-                val content = c.getString(2) ?: ""
-                // 与界面 toUiMessage 的显示口径严格对齐：空白 assistant 占位不显示，也不占序号
-                val shown = when (role) {
-                    "USER", "TOOL", "SYSTEM" -> true
-                    "ASSISTANT" -> content.isNotBlank()
-                    else -> false
-                }
-                if (!shown) continue
-                if (i == index) { targetId = c.getLong(0); break }
-                i++
-            }
-        }
-        if (targetId < 0) return 0
-        return w.delete("messages", "session_id=? AND id=?", arrayOf(sessionId.toString(), targetId.toString()))
+    fun deleteMessageById(sessionId: Long, id: Long): Int {
+        if (id <= 0) return 0
+        return db.writableDatabase.delete(
+            "messages",
+            "session_id=? AND id=?",
+            arrayOf(sessionId.toString(), id.toString())
+        )
     }
 
     fun replaceMessages(sessionId: Long, messages: List<ChatMessage>) {
@@ -828,25 +962,7 @@ class SessionRepo(context: Context) {
                 put("model_profile", "")
             })
             messages.forEach { m ->
-                val tcJson = if (m.toolCalls.isEmpty()) "" else JSONArray().apply {
-                    m.toolCalls.forEach { tc ->
-                        put(JSONObject().apply { put("id", tc.id); put("name", tc.name); put("arguments", tc.arguments) })
-                    }
-                }.toString()
-                w.insert("messages", null, ContentValues().apply {
-                    put("session_id", id)
-                    put("role", m.role.name)
-                    put("content", m.content)
-                    put("reasoning", m.reasoning)
-                    put("tool_calls", tcJson)
-                    put("tool_call_id", m.toolCallId)
-                    put("tool_name", m.toolName)
-                    put("images", if (m.images.isEmpty()) "" else JSONArray().apply { m.images.forEach { put(it) } }.toString())
-                    put("ok", if (m.toolOk) 1 else 0)
-                    put("ms", m.ms)
-                    put("reasoning_ms", m.reasoningMs)
-                    put("created_at", updatedAt)
-                })
+                w.insert("messages", null, messageValues(id, m, updatedAt))
             }
             w.setTransactionSuccessful()
         } finally {
@@ -867,12 +983,15 @@ class SessionRepo(context: Context) {
         db.writableDatabase.insert("checkpoints", null, cv)
     }
 
+    /** 最近一个检查点批次的时间戳；没有检查点或查库异常时返回 null。 */
+    private fun lastCheckpointTs(sessionId: Long): Long? = db.readableDatabase.rawQuery(
+        "SELECT created_at FROM checkpoints WHERE session_id=? ORDER BY id DESC LIMIT 1",
+        arrayOf(sessionId.toString())
+    ).use { if (it.moveToFirst()) it.getLong(0) else null }
+
     /** 最近一次写入批次的检查点（同一毫秒窗口内的记录视为一批） */
     fun lastCheckpointBatch(sessionId: Long): List<Triple<String, String, Boolean>> {
-        val lastTs = db.readableDatabase.rawQuery(
-            "SELECT created_at FROM checkpoints WHERE session_id=? ORDER BY id DESC LIMIT 1",
-            arrayOf(sessionId.toString())
-        ).use { if (it.moveToFirst()) it.getLong(0) else return emptyList() }
+        val lastTs = lastCheckpointTs(sessionId) ?: return emptyList()
         val out = mutableListOf<Triple<String, String, Boolean>>()
         db.readableDatabase.rawQuery(
             "SELECT path, backup, existed FROM checkpoints WHERE session_id=? AND created_at=? ORDER BY id DESC",
@@ -884,10 +1003,7 @@ class SessionRepo(context: Context) {
     }
 
     fun deleteCheckpointBatch(sessionId: Long) {
-        val lastTs = db.readableDatabase.rawQuery(
-            "SELECT created_at FROM checkpoints WHERE session_id=? ORDER BY id DESC LIMIT 1",
-            arrayOf(sessionId.toString())
-        ).use { if (it.moveToFirst()) it.getLong(0) else return }
+        val lastTs = lastCheckpointTs(sessionId) ?: return
         db.writableDatabase.delete(
             "checkpoints", "session_id=? AND created_at=?",
             arrayOf(sessionId.toString(), lastTs.toString())
@@ -945,10 +1061,7 @@ class SessionRepo(context: Context) {
     // ---------------- 每会话模型绑定 ----------------
 
     /** 会话绑定的模型档案 id；空串表示「跟随全局当前档案」。 */
-    fun sessionModel(sessionId: Long): String = db.readableDatabase.rawQuery(
-        "SELECT model_profile FROM sessions WHERE id=?",
-        arrayOf(sessionId.toString())
-    ).use { if (it.moveToFirst()) it.getString(0) ?: "" else "" }
+    fun sessionModel(sessionId: Long): String = sessionBindings(sessionId).modelProfile
 
     fun setSessionModel(sessionId: Long, profileId: String) {
         val cv = ContentValues().apply { put("model_profile", profileId) }
@@ -967,20 +1080,9 @@ class SessionRepo(context: Context) {
      * @return 新会话 id；定位失败时返回 -1
      */
     fun forkSession(sessionId: Long, upToUserOrdinal: Int): Long {
-        val r = db.readableDatabase
         var anchorId = Long.MAX_VALUE
         if (upToUserOrdinal >= 0) {
-            anchorId = -1
-            r.rawQuery(
-                """SELECT id FROM messages WHERE session_id=? AND UPPER(role)='USER' ORDER BY id ASC""",
-                arrayOf(sessionId.toString())
-            ).use { c ->
-                var i = 0
-                while (c.moveToNext()) {
-                    if (i == upToUserOrdinal) { anchorId = c.getLong(0); break }
-                    i++
-                }
-            }
+            anchorId = userMessageAnchorId(sessionId, upToUserOrdinal)
             if (anchorId < 0) return -1
         }
 
@@ -991,8 +1093,11 @@ class SessionRepo(context: Context) {
         val w = db.writableDatabase
         w.beginTransaction()
         try {
-            val cols = "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, ok, ms, reasoning_ms"
-            r.rawQuery(
+            // 列清单与 loadMessages 共用一份常量，避免两处顺序漂移导致复制出错位数据
+            val cols = MESSAGE_BODY_COLUMNS
+            // 复用写连接读：事务内的读写走同一连接，口径一致
+            // （原先用 readableDatabase，是另一个连接，事务快照与读取可能不同步）
+            w.rawQuery(
                 "SELECT $cols FROM messages WHERE session_id=? AND id<? ORDER BY id ASC",
                 arrayOf(sessionId.toString(), anchorId.toString())
             ).use { c ->
@@ -1006,9 +1111,11 @@ class SessionRepo(context: Context) {
                         put("tool_call_id", c.getString(4))
                         put("tool_name", c.getString(5))
                         put("images", c.getString(6))
-                        put("ok", c.getInt(7))
-                        put("ms", c.getLong(8))
-                        put("reasoning_ms", c.getLong(9))
+                        // 附件列别漏：漏了会让分支会话里的图片/文件全部失效
+                        put("files", c.getString(7))
+                        put("ok", c.getInt(8))
+                        put("ms", c.getLong(9))
+                        put("reasoning_ms", c.getLong(10))
                         put("created_at", System.currentTimeMillis())
                     }
                     w.insert("messages", null, cv)

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.ScrollState
@@ -85,6 +86,14 @@ data class UiMessage(
     /** 助手消息的思考耗时（毫秒）：思考块折叠时显示「想了 3.2 秒」 */
     val reasoningMs: Long = 0,
     /**
+     * 本地系统提示行（不落库，只在当前进程内可见）。
+     *
+     * 用来把「这一轮被手动停止」这类边界事件在消息流里留一条痕迹：
+     * 以前停止只飘一条 notice，几秒后自己消失，翻回去看不出这里为什么断了，
+     * 观感上就像「它自己卡住不说话了」。非空时按居中灰字渲染，不占气泡。
+     */
+    val note: String = "",
+    /**
      * 列表稳定标识，仅用于 LazyColumn 的 key。
      *
      * 为什么不用下标做 key：聊天列表有两种真实会发生的「非追加」变更——撤回最后一条
@@ -97,6 +106,15 @@ data class UiMessage(
      * 同一次进程内不会重复（进程重启后整体重排也无所谓：key 只需要在一次组合内稳定）。
      */
     val key: Long = nextUiKey(),
+    /**
+     * 对应的数据库主键；0 表示这条没有落库（本地提示行、流式占位、临时摘要头）。
+     *
+     * 为什么单独带一份：删除 / 撤回这类操作原先靠「界面下标 → 在库里按同一口径重数到第 N 条」，
+     * 口径要两边严格一致才不出错。可界面里混着不落库的本地行（note 提示、出错行、流式占位），
+     * 一旦中间多一条，重数就整体错位，表现是「点删除，删掉的是相邻那条问答」。
+     * 主键由 SQLite 只增不减地分配，跨轮次稳定，用它定位不需要任何口径约定。
+     */
+    val dbId: Long = 0,
 )
 
 /** UiMessage 的 key 发号器。只在主线程（组合/状态更新）取号，无需同步。 */
@@ -110,16 +128,29 @@ private fun nextUiKey(): Long = ++uiKeySeq
  * 渲染出来就是一个空白气泡。
  */
 private fun ChatMessage.toUiMessage(): UiMessage? = when (role) {
-    Role.USER -> UiMessage(Role.USER, content, images = images, files = files)
+    Role.USER -> UiMessage(Role.USER, content, images = images, files = files, dbId = id)
     Role.ASSISTANT -> if (content.isBlank()) null
-    else UiMessage(Role.ASSISTANT, content, reasoning = reasoning, reasoningMs = reasoningMs)
-    Role.TOOL -> UiMessage(Role.TOOL, content, toolName = toolName, toolOk = toolOk, ms = ms)
-    // 压缩摘要在界面上必须可见：早期消息被 compressAt 折成这条 SYSTEM 后，
-    // 用户翻到顶若只看到最近几条，会以为「前面的历史被清空了」。保留它并渲染成
-    // 一张可展开的摘要卡片（见 CompactSummaryBlock），让用户知道前面是「被压缩」而非「丢失」。
+    else UiMessage(Role.ASSISTANT, content, reasoning = reasoning, reasoningMs = reasoningMs, dbId = id)
+    Role.TOOL -> UiMessage(Role.TOOL, content, toolName = toolName, toolOk = toolOk, ms = ms, dbId = id)
+    // 库里可能残留旧版本压缩写入的 SYSTEM 摘要行（v13 及以前是插进消息流的）。
+    // 新版本摘要存在 sessions.compact_digest 上、不进消息流，但旧数据不能被当成
+    // 「看不见的空白」吞掉——照常渲染成摘要卡片，用户至少知道这里曾经压过一次。
     Role.SYSTEM -> UiMessage(Role.SYSTEM, content)
     else -> null
 }
+
+/**
+ * 一次会话加载的产物：全量原文（给界面）+ 压缩状态（给顶部摘要卡）。
+ *
+ * 为什么打成一个类：这两份数据必须来自同一次查库，
+ * 否则「界面已刷新、摘要水位还是旧的」会让分界线画错位置。
+ */
+private data class Loaded(
+    val ui: List<UiMessage>,
+    val upto: Long,
+    val digest: String,
+    val archived: Int,
+)
 
 /**
  * 全局状态：手写 ViewModel（离线无 lifecycle-viewmodel-compose）。
@@ -156,13 +187,11 @@ class AppState(val ctx: Context) {
                 if (!prefs.presetSeeded) {
                     val existing = CharacterCard.listFromJson(prefs.charactersJson)
                     val haveIds = existing.map { it.id }.toSet()
-                    val toAdd = (CHARACTER_PRESETS + ExpertPresets.loadAll(ctx))
+                    val toAdd = ExpertPresets.loadAll(ctx)
                         .filter { it.id !in haveIds }
                     if (toAdd.isNotEmpty()) {
                         prefs.charactersJson = CharacterCard.listToJson(existing + toAdd)
                     }
-                    // 技能预设库：assets/skills 的 SKILL.md 装入 skills/，SkillTool 直接可用
-                    SkillPresets.seed(ctx)
                     prefs.presetSeeded = true
                 } else {
                     // 老用户升级补齐：专家预设库是后加的，之前启动过（presetSeeded 已 true）的
@@ -175,6 +204,12 @@ class AppState(val ctx: Context) {
                         prefs.charactersJson = CharacterCard.listToJson(existing + missing)
                     }
                 }
+                // 旧内置预设合并：早期 6 个硬编码预设与专家库正文重复，
+                // 现在正文只留专家库一份，老条目在这里迁走（必须在专家入库之后跑）
+                runCatching { migrateLegacyPresets() }
+                // 技能预设库：每次启动都按名补齐（assets 有、设备缺的写入；已有的不覆盖）。
+                // 不再挂在 presetSeeded 门闩后面 —— 那样后续版本新增的内置技能老用户永远拿不到。
+                SkillPresets.seed(ctx)
                 // seed 落盘后刷新内存态，否则角色页/群聊成员看到的是空库
                 scope.launch(Dispatchers.Main) {
                     characters = CharacterCard.listFromJson(prefs.charactersJson)
@@ -324,11 +359,7 @@ class AppState(val ctx: Context) {
             }.getOrElse { false }
             var lastErr = if (!toolsOk) "内置 busybox/工具包拷贝失败" else ""
             fun setStep(s: String) { scope.launch(Dispatchers.Main) { buildEnvStep = s } }
-            val client = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .build()
+            val client = dev.jishu.agent.core.Http.download
             // 单源下载一次（被 dl 的多源循环调用）；use 内用局部返回，成败用 ok 传出
             fun downloadOnce(name: String, url: String, dst: java.io.File, minBytes: Long): Boolean {
                 return try {
@@ -500,6 +531,17 @@ class AppState(val ctx: Context) {
         characters = characters.filter { it.id != id }
         prefs.charactersJson = CharacterCard.listToJson(characters)
         if (activeCharacterId == id) { activeCharacterId = ""; prefs.activeCharacterId = "" }
+        // 群聊里引用了这个角色的一并剔除：成员被删后群里还在按旧 id 调度，
+        // 会出现空名字气泡；成员删光的群直接整组删掉，免得留下一个聊不通的空群。
+        val affected = groups.filter { id in it.characterIds }
+        if (affected.isNotEmpty()) {
+            val pruned = affected.associate { g -> g.id to g.copy(characterIds = g.characterIds - id) }
+            val empties = pruned.values.filter { it.characterIds.isEmpty() }.map { it.id }.toSet()
+            groups = groups.filter { it.id !in empties }.map { pruned[it.id] ?: it }
+            prefs.groupsJson = GroupChat.listToJson(groups)
+            empties.forEach { prefs.setGroupMsg(groupMsgKey(it), "[]") }
+            if (activeGroupId in empties) { activeGroupId = ""; groupMessages = emptyList() }
+        }
     }
 
     fun setActiveCharacter(id: String) {
@@ -507,23 +549,83 @@ class AppState(val ctx: Context) {
         prefs.activeCharacterId = id
     }
 
-    fun importCharacters(json: String): Int {
+    /**
+     * 导入角色库 JSON。返回 (新增数, 覆盖数)。
+     *
+     * 为什么要分开报：按 id 相同的条目会被覆盖，只报「新增」的话，
+     * 「导入一份和现有 id 完全相同的备份」会显示 0，看起来像导入失败，
+     * 实际数据已经换新了。两个数都报，用户才知道到底发生了什么。
+     */
+    fun importCharacters(json: String): Pair<Int, Int> {
         val imported = CharacterCard.listFromJson(json)
-        if (imported.isEmpty()) return 0
+        if (imported.isEmpty()) return 0 to 0
         val list = characters.toMutableList()
         var added = 0
+        var updated = 0
         imported.forEach { c ->
             val idx = list.indexOfFirst { it.id == c.id }
-            if (idx >= 0) list[idx] = c else { list.add(c); added++ }
+            if (idx >= 0) { list[idx] = c; updated++ } else { list.add(c); added++ }
         }
         characters = list
         prefs.charactersJson = CharacterCard.listToJson(list)
-        return added
+        return added to updated
     }
 
     fun exportCharacters(): String = CharacterCard.listToJson(characters)
 
     fun activeCharacter(): CharacterCard? = characters.firstOrNull { it.id == activeCharacterId }
+
+    /**
+     * 旧内置预设合并迁移：把早期 6 个硬编码预设换成对应的专家条目。
+     *
+     * 为什么不能直接删：老用户可能已经把它设成会话角色、加进群聊、或调过启用/委派开关。
+     * 所以先把开关与绑定关系搬到新 id 上，再删旧条目；新条目不存在（用户自己删过专家）
+     * 就整体跳过，绝不凭空删掉用户还在用的角色。
+     *
+     * 幂等：迁完旧 id 就不在库里了，重复调用什么都不做。
+     */
+    private fun migrateLegacyPresets() {
+        val list = CharacterCard.listFromJson(prefs.charactersJson).toMutableList()
+        val byId = list.associateBy { it.id }
+        var changed = false
+
+        LEGACY_PRESET_ALIASES.forEach { (legacyId, expertId) ->
+            val legacy = byId[legacyId] ?: return@forEach
+            val expert = byId[expertId]
+            if (expert == null) {
+                // 对应专家不在库里（用户删过），保留旧条目，用户自己决定
+                return@forEach
+            }
+            // 开关：用户在旧条目上的选择优先（旧条目是用户实际在用的那个）
+            val merged = expert.copy(
+                enabled = expert.enabled || legacy.enabled,
+                delegatable = expert.delegatable || legacy.delegatable,
+                // 会话/群聊绑定稍后统一改指向新 id，这里只搬开关
+            )
+            val idx = list.indexOfFirst { it.id == expertId }
+            list[idx] = merged
+            list.removeAll { it.id == legacyId }
+            changed = true
+
+            // 绑定关系改指向新 id：全局选用、会话、群聊成员、群聊消息发送者
+            if (prefs.activeCharacterId == legacyId) prefs.activeCharacterId = expertId
+            runCatching { repo.rebindCharacter(legacyId, expertId) }
+            runCatching {
+                val gs = GroupChat.listFromJson(prefs.groupsJson).map { g ->
+                    if (legacyId in g.characterIds) {
+                        g.copy(characterIds = g.characterIds.map { if (it == legacyId) expertId else it }.distinct())
+                    } else g
+                }
+                prefs.groupsJson = GroupChat.listToJson(gs)
+            }
+        }
+
+        if (changed) {
+            characters = list
+            prefs.charactersJson = CharacterCard.listToJson(list)
+            activeCharacterId = prefs.activeCharacterId
+        }
+    }
 
     /* ---------------- 我的人设（user persona） ---------------- */
 
@@ -644,6 +746,13 @@ class AppState(val ctx: Context) {
         private set
     var groupSpeaking by mutableStateOf(false)
         private set
+    /** 群聊最近一次发言失败的提示；不写进 groupMessages，避免污染下一轮 history。 */
+    var groupError by mutableStateOf<String?>(null)
+        private set
+
+    fun clearGroupError() {
+        groupError = null
+    }
 
     fun activeGroup(): GroupChat? = groups.firstOrNull { it.id == activeGroupId }
 
@@ -672,32 +781,12 @@ class AppState(val ctx: Context) {
         } else {
             prefs.groupMsg(groupMsgKey(groupId), "[]")
         }
-        val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
-            val o = arr.optJSONObject(i) ?: return@mapNotNull null
-            GroupMsg(
-                isUser = o.optBoolean("user"),
-                name = o.optString("name"),
-                avatar = o.optString("avatar"),
-                content = o.optString("content"),
-                characterId = o.optString("cid"),
-            )
-        }
+        return GroupChatLogic.parseMessages(raw)
     }
 
     private fun persistGroupMessages(groupId: String) {
         if (groupId.isBlank()) return
-        val arr = org.json.JSONArray()
-        groupMessages.takeLast(50).forEach { m ->
-            arr.put(org.json.JSONObject().apply {
-                put("user", m.isUser)
-                put("name", m.name)
-                put("avatar", m.avatar)
-                put("content", m.content)
-                put("cid", m.characterId)
-            })
-        }
-        prefs.setGroupMsg(groupMsgKey(groupId), arr.toString())
+        prefs.setGroupMsg(groupMsgKey(groupId), GroupChatLogic.messagesToJson(groupMessages.takeLast(50)))
     }
 
     fun createGroup(name: String, characterIds: List<String>, mode: String = "round", scenario: String = "") {
@@ -737,17 +826,32 @@ class AppState(val ctx: Context) {
         groupMessages = groupMessages + GroupMsg(true, "我", "🧑", userText)
         persistGroupMessages(g.id)
         groupSpeaking = true
+        groupError = null
         scope.launch(Dispatchers.IO) {
-            val queue = runCatching { buildSpeakQueue(g, chars, userText) }.getOrDefault(emptyList())
+            // 选人失败也不能静默：直接告诉用户这一轮为什么没人说话
+            var queueErr: String? = null
+            val queue = runCatching { buildSpeakQueue(g, chars, userText) }.getOrElse { e ->
+                Log.e("GroupChat", "buildSpeakQueue failed", e)
+                dev.jishu.agent.core.Safe.warn("group-queue", e)
+                queueErr = "选人失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim()
+                emptyList()
+            }
             if (queue.isEmpty()) {
-                scope.launch(Dispatchers.Main) { groupSpeaking = false }
+                scope.launch(Dispatchers.Main) {
+                    groupError = queueErr ?: "本轮没有角色接话（可尝试 @某位角色，或换个说法）"
+                    groupSpeaking = false
+                }
                 return@launch
             }
-            android.util.Log.i("GroupChat", "speak start, queue=" + queue.map { it.name })
+            Log.i("GroupChat", "speak start, queue=" + queue.map { it.name })
+            var lastErr: String? = null
             for (speaker in queue) {
-                speakOnce(g, chars, speaker)
+                speakOnce(g, chars, speaker)?.let { lastErr = it }
             }
-            scope.launch(Dispatchers.Main) { groupSpeaking = false }
+            scope.launch(Dispatchers.Main) {
+                groupError = lastErr
+                groupSpeaking = false
+            }
         }
     }
 
@@ -763,14 +867,18 @@ class AppState(val ctx: Context) {
         groupMessages = groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText")
         persistGroupMessages(g.id)
         groupSpeaking = true
+        groupError = null
         scope.launch(Dispatchers.IO) {
-            speakOnce(g, chars, speaker)
-            scope.launch(Dispatchers.Main) { groupSpeaking = false }
+            val err = speakOnce(g, chars, speaker)
+            scope.launch(Dispatchers.Main) {
+                groupError = err
+                groupSpeaking = false
+            }
         }
     }
 
     /** 单次发言：一个角色基于当前群历史生成一条，落 UI + 持久化。speakOnce 之间串行调用。 */
-    private suspend fun speakOnce(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard) {
+    private suspend fun speakOnce(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard): String? {
         val sys = buildGroupSystem(g, chars, speaker)
         val history = groupMessages.filter { it.content.isNotBlank() }.map { m ->
             if (m.isUser) ChatMessage(Role.USER, m.content)
@@ -778,12 +886,17 @@ class AppState(val ctx: Context) {
         }
         val msgs = listOf(ChatMessage(Role.SYSTEM, sys)) + history
         val sb = StringBuilder()
+        // 失败不再静默：返回一句话给调用方落到群聊里，同时写 engine.log 留痕
+        var fail: String? = null
         try {
             dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
                 if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
             }
         } catch (e: Throwable) {
-            android.util.Log.e("GroupChat", "stream failed for " + speaker.name, e)
+            if (e is CancellationException) throw e
+            Log.e("GroupChat", "stream failed for " + speaker.name, e)
+            dev.jishu.agent.core.Safe.warn("group-speak:${speaker.name}", e)
+            fail = "${speaker.name} 发言失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim()
         }
         val reply = sb.toString().trim()
         if (reply.isNotBlank()) {
@@ -793,18 +906,18 @@ class AppState(val ctx: Context) {
                 groupMessages = groupMessages + msg
                 persistGroupMessages(g.id)
             }.join()
+        } else if (fail == null) {
+            // 流结束但一个字都没吐出来：同样是失败，别让用户以为角色「已读不回」
+            dev.jishu.agent.core.EngineLog.log("safe", "group-speak:${speaker.name} EMPTY_REPLY")
+            fail = "${speaker.name} 没有返回内容（回复为空）"
         }
+        return fail
     }
 
     /** 本轮发言队列：谁先说、几个人接。smart 模式会先问模型"该谁接话"。 */
     private suspend fun buildSpeakQueue(g: GroupChat, chars: List<CharacterCard>, userText: String): List<CharacterCard> {
         return when (g.mode) {
-            "mention" -> {
-                // 被 @ 的角色先回，再挑一个没被点的接一句，形成对话
-                val target = chars.firstOrNull { userText.contains("@${it.name}") }
-                val rest = chars.filter { it.id != target?.id }
-                listOfNotNull(target) + rest.take(1)
-            }
+            "mention" -> GroupChatLogic.mentionPick(chars, userText)
             "summary" -> chars // 圆桌：全员各一句
             "smart" -> {
                 // 智能选人：先让模型判断这个话题跟谁最相关(只回角色名)，
@@ -822,38 +935,20 @@ class AppState(val ctx: Context) {
     }
 
     /** 轮替队列：从上次最后发言者的下一位起，连发 2 人(成员只有 1 人时就 1 人)。 */
-    private fun roundQueue(chars: List<CharacterCard>): List<CharacterCard> {
-        val lastChar = groupMessages.lastOrNull { !it.isUser }?.characterId ?: ""
-        val idx = chars.indexOfFirst { it.id == lastChar }
-        return listOf(
-            chars[(idx + 1) % chars.size],
-            chars[(idx + 2) % chars.size],
-        ).distinctBy { it.id }
-    }
+    private fun roundQueue(chars: List<CharacterCard>): List<CharacterCard> =
+        GroupChatLogic.roundPick(chars, groupMessages.lastOrNull { !it.isUser }?.characterId ?: "")
 
     /** 问模型"这个话题谁接话最合适"，只回一个角色名；解析不出返回 null(调用方回退轮替)。 */
     private suspend fun pickSmartSpeaker(chars: List<CharacterCard>, userText: String): CharacterCard? {
         if (chars.isEmpty()) return null
-        val roster = chars.joinToString("\n") { "- ${it.name}：${it.description.ifBlank { it.personality }.ifBlank { "群成员" }}" }
-        val msgs = listOf(
-            ChatMessage(
-                Role.SYSTEM,
-                "你在一个多人角色群聊里负责调度。下面是群成员名单和用户刚发起的话题，" +
-                    "判断这个话题由谁接话最合适。只回复一个角色名(必须是名单里的原名)，" +
-                    "不要任何其他内容。",
-            ),
-            ChatMessage(Role.USER, "成员名单：\n$roster\n\n话题：$userText"),
-        )
+        val msgs = GroupChatLogic.smartPickerMessages(chars, userText)
         val sb = StringBuilder()
         try {
             dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
                 if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
             }
         } catch (_: Throwable) { return null }
-        val answer = sb.toString().trim()
-        if (answer.isBlank()) return null
-        // 模型可能多说话，做包含匹配；多个命中取名单里最先出现的
-        return chars.firstOrNull { answer.contains(it.name) }
+        return GroupChatLogic.matchSpeaker(chars, sb.toString())
     }
 
     /**
@@ -863,19 +958,7 @@ class AppState(val ctx: Context) {
     fun exportGroupMarkdown(): String? {
         val g = activeGroup() ?: return null
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
-        val md = buildString {
-            append("# 群聊「").append(g.name).append("」导出\n\n")
-            if (g.scenario.isNotBlank()) append("> 群设定：").append(g.scenario).append("\n\n")
-            val names = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid }?.name }
-            append("成员：").append(names.joinToString("、")).append("\n\n---\n\n")
-            groupMessages.forEach { m ->
-                if (m.isUser) {
-                    append("**我**：").append(m.content).append("\n\n")
-                } else {
-                    append("**").append(m.name).append("** ").append(m.avatar).append("：").append(m.content).append("\n\n")
-                }
-            }
-        }
+        val md = GroupChatLogic.toMarkdown(g, characters, groupMessages)
         return try {
             val f = java.io.File("/sdcard/Download", "JiShu-group-${g.name}-$stamp.md")
             f.parentFile?.mkdirs()
@@ -887,16 +970,8 @@ class AppState(val ctx: Context) {
         }
     }
 
-    private fun buildGroupSystem(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard): String = buildString {
-        append("这是一个多人角色群聊「${g.name}」，群里有以下角色：\n")
-        if (g.scenario.isNotBlank()) append("\n群设定/当前场景：${g.scenario}\n")
-        chars.forEach { c -> append("- ${c.name}：${c.description.ifBlank { c.personality }.ifBlank { "群成员" }}。\n") }
-        append("\n现在轮到 ${speaker.name} 发言。请严格按照 ${speaker.name} 的人设、性格和说话方式，用第一人称直接输出要说的话；不要加角色名前缀，不要解释，不要旁白。如果前面的群友已经说过话，自然地回应、接话或表达不同看法，让对话继续下去。\n")
-        if (speaker.systemPrompt.isNotBlank()) append("\n${speaker.name} 的人设：${speaker.systemPrompt}")
-        if (speaker.personality.isNotBlank()) append("\n性格：${speaker.personality}")
-        if (speaker.scenario.isNotBlank()) append("\n场景：${speaker.scenario}")
-        if (speaker.worldBook.isNotBlank()) append("\n世界书：\n${speaker.worldBook}")
-    }
+    private fun buildGroupSystem(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard): String =
+        GroupChatLogic.buildSystem(g, chars, speaker)
 
     /**
      * 切到某个已保存的模型档案（对话页顶部直接切，不必跑设置页）。
@@ -924,7 +999,7 @@ class AppState(val ctx: Context) {
         private set
 
     private fun refreshSessionModel() {
-        sessionModelId = runCatching { repo.sessionModel(sessionId) }.getOrDefault("")
+        sessionModelId = runCatching { repo.sessionBindings(sessionId).modelProfile }.getOrDefault("")
     }
 
     /** 当前会话实际生效的模型名：优先会话绑定，绑定失效则回落到全局。 */
@@ -1328,6 +1403,21 @@ class AppState(val ctx: Context) {
 
     var messages = mutableStateListOf<UiMessage>()
 
+    /**
+     * 当前会话的归档摘要（模型侧只看得到它 + 之后的消息，原文仍在 messages 里）。
+     *
+     * 为什么单独放一个字段而不塞进 messages：压缩改成「水位线归档」后，摘要不再落库成
+     * 一条 SYSTEM 消息（那样会跟真实消息混在一起、还要参与排序和下标计算）。
+     * 它只是 sessions 表上的一个字段，界面读出来画成顶部一张卡片即可。
+     */
+    var compactDigest by mutableStateOf("")
+
+    /** 已归档的最后一条消息 id；0 表示这条会话从未压缩过。界面用它标出「摘要分界线」 */
+    var compactUpto by mutableStateOf(0L)
+
+    /** 已归档的消息条数（仅用于摘要卡上显示「前 N 条已归档」） */
+    var compactArchivedCount by mutableStateOf(0)
+
     /** 当前会话的任务清单（按创建顺序）。模型用 task_plan 建、task_update 改，这里只负责显示 */
     var tasks = mutableStateListOf<TaskItem>()
 
@@ -1589,18 +1679,73 @@ class AppState(val ctx: Context) {
     var runningTool by mutableStateOf("")
     /** 正在执行的工具的参数摘要：执行中占位卡片要显示它 */
     var runningToolArgs by mutableStateOf("")
+    /**
+     * 本批已宣告、尚未回报完成的工具数（0 = 没有工具在跑）。
+     *
+     * 为什么需要它：并行只读工具是「先把 N 个 ToolStarted 连发出来，全部跑完再逐个 ToolFinished」。
+     * 只留 runningTool 一个单值时，卡片永远只剩最后一个工具的名字和参数，前面几个等于没显示，
+     * 看起来就像整批都卡在那一个工具上。串行批次天然恒为 1，收到第一个 ToolFinished 就归零。
+     */
+    var runningToolCount by mutableStateOf(0)
+        private set
     /** 长任务进度：当前轮次 / 轮次上限（0 表示未在跑）。用于顶部细进度条与文案 */
     var progressIteration by mutableStateOf(0)
         private set
     var progressMax by mutableStateOf(0)
         private set
-    private var toolStartedAt = 0L
+
+    /** 当前工具开始时间（0 表示没有工具在跑）：执行中卡片算实时耗时用 */
+    var toolStartedAt by mutableStateOf(0L)
+        private set
+
+    /** 本回合开始时间（0 表示没有回合在跑）：等待条算「已用时」用 */
+    var turnStartedAt by mutableStateOf(0L)
+        private set
+
+    /**
+     * 一秒一跳的时钟刻度（毫秒时间戳）。
+     *
+     * 为什么单独开一个变量：耗时文案不能靠「每次重组时读一次 System.currentTimeMillis()」——
+     * 那样数字只会在别的状态变化时顺带刷新，长工具静默跑几分钟，界面就一直停在「0s」。
+     * 只有这个 tick 在变，读到它的那一个 Composable 才会每秒重算一次，代价可控。
+     */
+    var clockTick by mutableStateOf(0L)
+        private set
+
+    /** 每秒推进 [clockTick] 的协程；只在回合进行中活着，避免空转耗电 */
+    private var clockJob: Job? = null
+
+    private fun startClock() {
+        clockJob?.cancel()
+        clockTick = System.currentTimeMillis()
+        clockJob = scope.launch {
+            while (isActive) {
+                delay(1000)
+                clockTick = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private fun stopClock() {
+        clockJob?.cancel()
+        clockJob = null
+    }
 
     /** 单步模式下正在等用户点「继续」 */
     var stepPaused by mutableStateOf(false)
 
     /** 正在压缩上下文：防止连点重复压缩（每次都要读全量消息再重写，代价不低） */
     var compacting by mutableStateOf(false)
+
+    /**
+     * 停止按钮的二次确认。
+     *
+     * 为什么要确认：停止是不可撤销的——协程一 cancel，正在跑的整轮（可能已经跑了几十次
+     * 工具调用、读了十几个文件）就作废，只能从头再来。而停止按钮在顶栏和「正在跑」进度行
+     * 各有一个，位置都贴着常用点击区，误触代价很高。实测日志里出现过「跑 17 轮后被停」
+     * 却没有任何后续操作的情况，用户自己都没意识到点了停止。
+     */
+    var showStopConfirm by mutableStateOf(false)
 
     /**
      * 正在撤回上一条提问：DB 删除是异步的，这期间发送会让新消息落在
@@ -1628,7 +1773,23 @@ class AppState(val ctx: Context) {
     var mcpStatuses by mutableStateOf<List<McpStatus>>(emptyList())
         private set
 
-    private var job: Job? = null
+    /**
+     * 按会话保存正在跑的回合协程。
+     *
+     * 旧版只有一个 `job` 字段，切会话时为了「别让旧会话继续写新会话的界面」直接 cancel，
+     * 结果用户点一下别的会话就把正在跑的长任务掐了。其实引擎里所有落库调用都带 sessionId，
+     * 各会话的回合互不干扰 —— 真正需要隔离的只是「界面状态该给谁看」。
+     * 所以协程留着继续跑，界面事件按 sid 过滤。
+     */
+    private val runningJobs = mutableStateMapOf<Long, Job>()
+
+    /** 当前会话的回合协程 */
+    private val job: Job? get() = runningJobs[sessionId]
+
+    /** busy 由「当前会话是否有活跃回合」推导，切会话后界面状态自动跟着变 */
+    private fun syncBusy() {
+        busy = runningJobs[sessionId]?.isActive == true
+    }
 
     /**
      * 忙时排队队列。
@@ -1694,19 +1855,47 @@ class AppState(val ctx: Context) {
     }
 
     init {
-        // 只需要「最近一个会话 id」，用 LIMIT 1 的轻量查询。
-        // 原先 listSessions() 会把全部会话连消息数（每条一个 COUNT 子查询）都查出来再取第一个。
-        sessionId = repo.latestSessionId() ?: repo.createSession("第一个会话", branch = "main", workdir = prefs.projectDir)
-        // 恢复会话也要把绑定的角色同步给引擎：否则从启动/重启恢复进来的会话 currentCharacterId 是空的，
-        // activeCharacterBlock 回退全局选用(也空)就返回空，角色人设拼不进系统提示，机枢用默认身份回。
-        engine.currentCharacterId = repo.sessionCharacter(sessionId)
-        syncSessionCharacterName()
-        refreshSessionModel()
-        reload()          // 异步：不再拖住冷启动首帧
+        // 冷启动：主线程只做内存占位，所有查库统一进 IO。
+        //
+        // 原来这里在主线程连查 4 次库（latestSessionId / createSession / sessionCharacter /
+        // sessionModel / listSessions），冷启动首帧被 SQLite 拖住，低端机上白屏几百毫秒。
+        // 现在先置 loading=true 占位（避免「空消息 → EmptyState 闪一下又被顶掉」），
+        // 查完再一次性回主线程写状态。
+        loading = true
+        scope.launch {
+            val boot = withContext(Dispatchers.IO) {
+                runCatching {
+                    val sid = repo.latestSessionId()
+                        ?: repo.createSession("第一个会话", branch = "main", workdir = prefs.projectDir)
+                    // 角色 + 模型档案一次查出：原来这里分两条 SELECT，冷启动多一趟游标往返
+                    val binds = repo.sessionBindings(sid)
+                    Triple(sid, binds.characterId, binds.modelProfile)
+                }.getOrNull()
+            }
+            withContext(Dispatchers.Main) {
+                val b = boot
+                if (b == null) {
+                    // 查库失败不能把界面永远卡在 loading：空白比错误提示更让人困惑
+                    loading = false
+                    notice = "会话加载失败，可尝试新建对话"
+                    return@withContext
+                }
+                // 查库这几毫秒里用户可能已经点了「新建会话」或切了会话，
+                // 这时绝不能拿旧的启动结果把他的选择盖掉。
+                if (sessionId != 0L) return@withContext
+                sessionId = b.first
+                // 恢复会话也要把绑定的角色同步给引擎：否则从启动/重启恢复进来的会话
+                // currentCharacterId 是空的，角色人设拼不进系统提示，机枢用默认身份回。
+                engine.currentCharacterId = b.second
+                sessionModelId = b.third
+                syncSessionCharacterName()
+                loading = false
+                reload()
+                // 会话列表缓存也异步填：进「能力」页时已经是真实数量，不再先闪 0
+                refreshSessions()
+            }
+        }
         refreshA11y()
-        // 会话列表缓存先同步填一份（listSessions 已改成 JOIN，一次查询很快），
-        // 这样进「能力」页立刻看得到会话数，不会先闪一下 0
-        sessionMetas = repo.listSessions()
         // 技能种子是文件 IO，首屏用不到它，放后台跑
         scope.launch(Dispatchers.IO) { seedSkillsIfEmpty() }
         scope.launch(Dispatchers.IO) { ensureProjectInited() }
@@ -1913,13 +2102,24 @@ class AppState(val ctx: Context) {
         loading = true
         reloadJob = scope.launch {
             // 查库和 UiMessage 构造都放 IO：构造是纯计算但量大，没必要占主线程
-            val ui = withContext(Dispatchers.IO) {
-                repo.loadMessages(target).mapNotNull { it.toUiMessage() }
+            val loaded = withContext(Dispatchers.IO) {
+                // 原文全量读出来给界面看（一条不删）；摘要与水位线另外读，只用来在顶部画分界卡
+                val raw = repo.loadMessages(target)
+                val (upto, dg) = repo.compactState(target)
+                Loaded(
+                    ui = raw.mapNotNull { it.toUiMessage() },
+                    upto = upto,
+                    digest = dg,
+                    archived = if (upto <= 0) 0 else raw.count { it.id in 1..upto },
+                )
             }
             withContext(Dispatchers.Main) {
                 if (sessionId != target) return@withContext
                 messages.clear()
-                messages.addAll(ui)
+                messages.addAll(loaded.ui)
+                compactUpto = loaded.upto
+                compactDigest = loaded.digest
+                compactArchivedCount = loaded.archived
                 loading = false
                 afterLoad?.invoke()
             }
@@ -2029,16 +2229,15 @@ class AppState(val ctx: Context) {
     }
 
     fun newSession() {
-        job?.cancel()
-        // 取消会触发 launchTurn 的 finally → drainPending，先把队列清掉，
-        // 否则旧会话里排队的消息会被续跑进这个刚建好的空会话，造成内容串台。
-        syncClearPending()
-        busy = false
+        // 不打断旧会话：回合照旧跑完并落库，只是界面不再显示它的实时事件。
+        // 排队队列按会话隔离（syncClearPending 只清当前会话），也不会串台。
         val newId = repo.createSession("新会话")
         sessionId = newId
-        engine.currentCharacterId = repo.sessionCharacter(newId)
+        // 角色与模型档案一次读出：原来 sessionCharacter + refreshSessionModel 各查一趟库
+        val binds = repo.sessionBindings(newId)
+        engine.currentCharacterId = binds.characterId
+        sessionModelId = binds.modelProfile
         syncSessionCharacterName()
-        refreshSessionModel()
         messages.clear()
         // 新会话确实是空的，该显示空会话引导。若沿用上一次的 loading=true，
         // 界面会停在「既没消息也不显示引导」的空白状态。
@@ -2052,17 +2251,20 @@ class AppState(val ctx: Context) {
     }
 
     fun switchSession(id: Long) {
-        job?.cancel()
-        // 同 newSession：取消即会触发续跑，先清队列防止旧会话消息串到新会话
-        syncClearPending()
-        busy = false
+        // 关键修复：切会话不再 cancel 正在跑的回合。
+        // 引擎的落库都带 sessionId，各会话互不干扰；界面事件由 launchTurn 里
+        // 「sid == sessionId」过滤，后台会话跑完切回来 reload 就能看到。
         sessionId = id
+        // 切过去后界面该显示那个会话自己的忙闲状态（它可能也在跑）
+        syncBusy()
         // 角色独立对话：切会话时把该会话绑定的角色同步给引擎（系统提示按角色拼人设/世界书/剧情记忆）
-        engine.currentCharacterId = repo.sessionCharacter(id)
+        // 角色 + 模型档案一次查出，避免切会话连发两条 SELECT
+        val binds = repo.sessionBindings(id)
+        engine.currentCharacterId = binds.characterId
+        sessionModelId = binds.modelProfile
         syncSessionCharacterName()
         // 会话级放行不跨会话：切走就作废，避免在 A 会话放行的危险操作在 B 会话静默生效
         engine.resetSessionAllowances()
-        refreshSessionModel()
         // 先清空再异步加载。reload() 内部的清空发生在查库返回之后，
         // 不在这里补一刀，旧会话的消息会一直挂在屏幕上，等新会话加载完才被替换——看起来像内容串台。
         messages.clear()
@@ -2079,9 +2281,6 @@ class AppState(val ctx: Context) {
      * 该角色已有会话就切过去（历史接着聊），没有就新建一个绑好角色 id 的会话。
      */
     fun openCharacterSession(roleId: String) {
-        job?.cancel()
-        syncClearPending()
-        busy = false
         val existing = repo.findSessionByCharacter(roleId)
         val sid = existing?.id
             ?: repo.createSession(
@@ -2089,6 +2288,7 @@ class AppState(val ctx: Context) {
                 characterId = roleId,
             )
         sessionId = sid
+        syncBusy()
         engine.currentCharacterId = roleId
         syncSessionCharacterName()
         engine.resetSessionAllowances()
@@ -2204,7 +2404,6 @@ class AppState(val ctx: Context) {
     /** 刷新当前对话的 git 状态：所在分支 + 工作副本是否有未提交改动（供界面实时提醒）。 */
     fun refreshGitStatus() {
         val id = sessionId
-        if (id == null) { currentBranch = "main"; gitDirty = false; return }
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first?.ifBlank { "main" } ?: "main"
         val workdir = bw?.second ?: ""
@@ -2217,7 +2416,7 @@ class AppState(val ctx: Context) {
 
     /** 当前对话工作副本的提交历史（oid + 标题），供回退选择。 */
     fun gitLog(): List<Pair<String, String>> {
-        val id = sessionId ?: return emptyList()
+        val id = sessionId
         val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return emptyList()
         val r = gitRepo.log(runtime(), workdir, 30)
         if (r.code != 0) return emptyList()
@@ -2231,7 +2430,7 @@ class AppState(val ctx: Context) {
 
     /** 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。 */
     fun mergeCurrentToMain() {
-        val id = sessionId ?: return
+        val id = sessionId
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first ?: ""
         val project = prefs.projectDir
@@ -2264,7 +2463,7 @@ class AppState(val ctx: Context) {
 
     /** 回退当前对话工作副本到指定 commit（--hard 丢弃其后改动，需用户确认）。 */
     fun rollbackTo(commit: String) {
-        val id = sessionId ?: return
+        val id = sessionId
         val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return
         if (gitBusy) { notice = "另一个 git 操作正在进行"; return }
         gitBusy = true
@@ -2410,11 +2609,16 @@ class AppState(val ctx: Context) {
                 progressMax = ev.maxIterations
             }
             is AgentEvent.ToolStarted -> {
+                // 起点只在批次第一个工具时打一次：并行批次里后面几个 ToolStarted 若跟着重置，
+                // 耗时会从最后一个开始算，等于把前面几个的执行时间吞掉
+                if (runningToolCount == 0) toolStartedAt = System.currentTimeMillis()
+                runningToolCount += 1
                 runningTool = ev.name
                 runningToolArgs = ev.argsPreview
-                toolStartedAt = System.currentTimeMillis()
             }
             is AgentEvent.ToolFinished -> {
+                // 收到结果即视为整批结束（并行批次是全部跑完才逐个回报的）
+                runningToolCount = 0
                 runningTool = ""
         runningToolArgs = ""
                 // 任务工具一改完就刷新卡片，用户能在执行过程中看到步骤被逐条勾掉
@@ -2439,8 +2643,8 @@ class AppState(val ctx: Context) {
             }
             is AgentEvent.StepPaused -> {
                 runningTool = ""
-        runningToolArgs = ""
                 runningToolArgs = ""
+                runningToolCount = 0
                 stepPaused = true
                 notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
             }
@@ -2566,19 +2770,37 @@ class AppState(val ctx: Context) {
     }
 
     fun stop() {
+        // 是否真的掐掉了一个在跑的回合：没在跑时（例如刚结束、按钮还没消失）
+        // 不该往消息流里插「已手动停止」，否则会出现一条莫名的灰字。
+        val wasRunning = busy || job?.isActive == true
         engine.continueStep(false)   // 若正卡在单步暂停，先放行再取消，否则协程要等 10 分钟
+        val cur = sessionId
         job?.cancel()
         AskBus.abort()          // 正在等用户回答的 ask_user 也要放行，否则协程挂到超时
-        job = null
+        runningJobs.remove(cur)
         busy = false
         runningTool = ""
         runningToolArgs = ""
+        runningToolCount = 0
         stepPaused = false
         turnLimitHit = false
         clearApproval()
         // 用户明确喊停了，排队中的消息一并作废——否则续跑逻辑会把它们重新拉起来，
         // 出现「我明明按了停止，它却还在跑」的灵异现象。
         syncClearPending()
+        // 在消息流里留一条痕迹：以前只有一条 notice 飘两秒就没，用户过一会儿
+        // 回看这一段对话，看不出「它为什么停在这里」，观感像自己卡住了。
+        // 这条只在内存里，不落库（不需要污染上下文，也不占历史条数）。
+        if (wasRunning) {
+            flushStream()
+            // 已经吐出来的半截正文先落成一条助手消息，再标记停止——
+            // 否则用户只看到「已手动停止」，刚才那几段文字凭空消失。
+            if (streamingText.isNotBlank()) {
+                messages.add(UiMessage(Role.ASSISTANT, streamingText, reasoning = streamingReasoning))
+            }
+            resetStream()
+            messages.add(UiMessage(Role.ASSISTANT, "已手动停止这一轮", note = "已手动停止"))
+        }
         notice = "已停止"
     }
 
@@ -2608,17 +2830,24 @@ class AppState(val ctx: Context) {
      * finally 里按「job === self」身份检查复位状态，避免被取消的旧协程误停新回合的服务。
      */
     private fun launchTurn(turn: kotlinx.coroutines.flow.Flow<AgentEvent>) {
+        // 记住这一回合属于哪个会话：切会话后 handleEvent 不该再往当前界面写别人的内容
+        val sid = sessionId
         busy = true
+        // 计时从「用户发出去」这一刻起：等待条上的「已用时」就是这个值
+        turnStartedAt = System.currentTimeMillis()
+        startClock()
         // 长任务保活：任务期间前台服务 + wakelock，切后台/锁屏不被打断
         RunnerService.start(ctx)
         val newJob = scope.launch {
-            // 抓住自己这个 Job：finally 里靠它判断「我是否还是当前回合」。
+            // 抓住自己这个 Job：finally 里靠它判断「我是否还是当前会话的当前回合」。
             // 纠错场景下 send() 会 cancel 旧 job 再起新 job，旧协程的 finally 若照单全收，
             // 会把新回合刚 start 的前台服务停掉，还会把 busy 复位导致状态错乱。
             val self = coroutineContext[Job]
             try {
-                dev.jishu.agent.core.EngineLog.log("turn", "collect start")
-                turn.collect { ev -> handleEvent(ev) }
+                dev.jishu.agent.core.EngineLog.log("turn", "collect start sid=$sid")
+                // 只有「这个回合属于当前正在看的会话」时才更新界面；
+                // 后台会话继续跑并照常落库，切回来 reload 就能看到。
+                turn.collect { ev -> if (sid == sessionId) handleEvent(ev) }
             } catch (e: CancellationException) {
                 // 协程被取消（用户点「停止」/ 切会话 / 纠错重发）是正常交棒，不当成错误，
                 // 必须原样抛出让 finally 跑完，否则取消语义就断了。
@@ -2646,16 +2875,24 @@ class AppState(val ctx: Context) {
                 )
                 notice = "机枢意外停止，已产出的内容已保留"
             } finally {
-                dev.jishu.agent.core.EngineLog.log("turn", "finally self==job=${self == job}")
-                if (job === self) {
-                    busy = false
-                    runningTool = ""
-                    runningToolArgs = ""
-        runningToolArgs = ""
-                    progressIteration = 0
-                    progressMax = 0
-                    stepPaused = false
-                    RunnerService.stop(ctx)
+                dev.jishu.agent.core.EngineLog.log("turn", "finally isCurrent=${runningJobs[sid] === self}")
+                // 身份检查改成按会话粒度：同一会话里被新回合顶替的旧协程，不该复位状态、
+                // 不该停前台服务；而「别的会话」的回合更不该碰当前会话的界面状态。
+                if (runningJobs[sid] === self) {
+                    runningJobs.remove(sid)
+                    if (sid == sessionId) {
+                        busy = false
+                        runningTool = ""
+                        runningToolArgs = ""
+                        runningToolCount = 0
+                        progressIteration = 0
+                        progressMax = 0
+                        stepPaused = false
+                        toolStartedAt = 0L
+                        turnStartedAt = 0L
+                        stopClock()
+                        RunnerService.stop(ctx)
+                    }
                     // 一轮对话结束余额会变，顺手刷新（refreshBalance 内部有 30 秒节流）
                     runCatching { refreshBalance() }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
@@ -2663,7 +2900,7 @@ class AppState(val ctx: Context) {
                 }
             }
         }
-        job = newJob
+        runningJobs[sid] = newJob
     }
 
     /**
@@ -2757,7 +2994,9 @@ class AppState(val ctx: Context) {
             }
             // 压缩期间用户可能已经切走会话，只有还在同一条会话上才刷新界面
             if (target == sessionId) reload()
-            notice = if (removed > 0) "已压缩上下文：减少 $removed 条消息（原文折成摘要，仍可继续追问）"
+            // 措辞刻意强调「原文还在」：压缩现在只影响模型看到多少，库里一条没删。
+            // 旧版本这里写的是「原文折成摘要」，读起来像原文已经没了。
+            notice = if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
             else "这次没有需要压缩的内容"
         }
     }
@@ -2818,7 +3057,7 @@ class AppState(val ctx: Context) {
         if (m.role != Role.USER) return
         // 尾部逐条删除，直到这条之前为止
         while (messages.size > index) messages.removeAt(messages.size - 1)
-        resetStream(); runningTool = ""; runningToolArgs = ""; clearApproval()
+        resetStream(); runningTool = ""; runningToolArgs = ""; runningToolCount = 0; clearApproval()
         // 按「第几条用户消息」定位 DB 锚点：界面允许改任意一条历史提问，
         // 只删最后一条会在重发后留下重复的旧问答
         val ordinal = dev.jishu.agent.core.userOrdinalBefore(messages.map { it.role }, index)
@@ -2832,14 +3071,22 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /** 删除单条消息（气泡下「删除」）：内存先移除让界面立即生效，再按同一口径删 DB 对应行 */
+    /**
+     * 删除单条消息（气泡下「删除」）：内存先移除让界面立即生效，再按主键删 DB 对应行。
+     *
+     * 定位用消息自带的 dbId 而不是界面下标：下标会随本地提示行、流式占位、出错行漂移，
+     * 一旦库与界面的口径对不上，就会变成「删这条、删掉的是隔壁那条」。
+     * dbId=0 的是从未落库的本地行（提示/占位），只从内存移除即可。
+     */
     fun deleteMessage(index: Int) {
         if (busy) { notice = "正在运行，先停止再删除"; return }
         val m = messages.getOrNull(index) ?: return
+        val id = m.dbId
         messages.removeAt(index)
-        resetStream(); runningTool = ""; runningToolArgs = ""; clearApproval()
+        resetStream(); runningTool = ""; runningToolArgs = ""; runningToolCount = 0; clearApproval()
+        if (id <= 0) { notice = "已删除"; return }
         scope.launch {
-            val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageAt(sessionId, index) } }
+            val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageById(sessionId, id) } }
             notice = if (r.isFailure) "删除失败：${r.exceptionOrNull()?.message ?: "未知错误"}" else "已删除"
         }
     }
@@ -2991,6 +3238,12 @@ data class CharacterCard(
     val creator: String = "",
     val characterVersion: String = "",
     val tags: List<String> = emptyList(),
+    /**
+     * 角色声明的专属技能（对应 skills/<name>/SKILL.md）。
+     * 与 tags 分开存：tags 是给人看的标签，skills 是要真正注入人设块、
+     * 提示模型「遇到这类活先 skill_read 读这份手册」的技能名。
+     */
+    val skills: List<String> = emptyList(),
     val worldBook: String = "",
     val characterBook: String = "",
     val plotMemory: String = "",
@@ -3014,6 +3267,7 @@ data class CharacterCard(
         put("creator_notes", creatorNotes)
         put("creator", creator); put("character_version", characterVersion)
         put("tags", org.json.JSONArray(tags))
+        put("skills", org.json.JSONArray(skills))
         put("character_book", book)
         put("world_book", worldBook)
         put("plot_memory", plotMemory)
@@ -3045,6 +3299,9 @@ data class CharacterCard(
                 creator = o.optString("creator"),
                 characterVersion = o.optString("character_version"),
                 tags = o.optJSONArray("tags")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+                } ?: emptyList(),
+                skills = o.optJSONArray("skills")?.let { a ->
                     (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
                 } ?: emptyList(),
                 worldBook = o.optString("world_book").ifBlank { book },

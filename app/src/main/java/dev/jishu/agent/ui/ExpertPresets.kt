@@ -5,7 +5,8 @@ import java.io.File
 
 /**
  * 专家预设库：把 assets/experts/ 下的 md（YAML frontmatter + 正文）解析成角色卡。
- * 与内置 CHARACTER_PRESETS 合并灌入，用户可在角色页停用/编辑/委派。
+ * 这是内置专业角色的唯一正文来源（早期代码里硬编码的预置角色已并入这里，
+ * 映射见 CharacterPresets.LEGACY_PRESET_ALIASES），用户可在角色页停用/编辑/委派。
  */
 object ExpertPresets {
 
@@ -15,13 +16,24 @@ object ExpertPresets {
     fun release(ctx: Context) {
         runCatching {
             val out = File(ctx.filesDir, DIR).apply { mkdirs() }
-            ctx.assets.list(DIR)?.forEach { name ->
-                if (!name.endsWith(".md")) return@forEach
+            val names = ctx.assets.list(DIR)?.filter { it.endsWith(".md") } ?: emptyList()
+            names.forEach { name ->
                 val dst = File(out, name)
                 ctx.assets.open("$DIR/$name").use { inp ->
                     dst.outputStream().use { o -> inp.copyTo(o) }
                 }
             }
+            // 镜像同步：assets 里已经不存在的 md 必须从释放目录删掉。
+            // 只覆盖不删除会留下「改名/下架的旧专家卡」——本机实测就有
+            // files/experts/aimini-android-dev.md 从上一个版本一直留着，
+            // 角色库的「专家预设」选择器因此会继续列出那张写着旧技术栈的卡，
+            // 用户选中后就得到一份与本项目实际代码完全不符的人设。
+            // 这个目录纯粹是 assets 的落地副本（用户自己的角色存在角色库 JSON 里），
+            // 所以删多余文件不会碰到用户数据。
+            val keep = names.toSet()
+            out.listFiles { f -> f.isFile && f.extension == "md" }
+                ?.filter { it.name !in keep }
+                ?.forEach { it.delete() }
         }
     }
 
@@ -61,7 +73,10 @@ object ExpertPresets {
             personality = "",
             scenario = "专家预设（$category）",
             systemPrompt = body,
-            tags = (listOf(category) + skills).distinct(),
+            // tags 只放分类等「给人看」的标签，技能名单独进 skills 字段——它是要真正
+            // 注入人设块、驱动 skill_read 的配置，混在标签里会被当成纯展示信息。
+            tags = listOf(category),
+            skills = skills,
             creatorNotes = "来自机枢专家预设库",
             delegatable = true,
             enabled = true,

@@ -3,7 +3,7 @@ name: backend-architect
 displayName: 后端架构师
 description: 后端系统设计与接口建模：梳理领域模型、设计接口与数据表、评估一致性与扩展性，输出可落地的设计文档。适合新服务设计、接口评审、重构方案讨论。
 category: dev
-tools: [readFile, list, search, writeFile, websearch, webfetch]
+tools: [read, ls, grep, write, web_search, web_fetch]
 inject: [mainRules, projectRules, memory]
 skills: [api-design]
 ---

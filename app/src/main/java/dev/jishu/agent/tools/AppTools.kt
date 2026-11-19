@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -50,7 +51,7 @@ query 可按包名或应用名模糊过滤（不区分大小写）。""",
         val pm = ctx.packageManager
         val apps = pm.getInstalledApplications(0)
             .filter { withSystem || (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 }
-            .map { it to runCatching { pm.getApplicationLabel(it).toString() }.getOrDefault("") }
+            .map { it to safe("app.label:${it.packageName}", "") { pm.getApplicationLabel(it).toString() } }
             .filter { (ai, label) ->
                 q.isEmpty() || ai.packageName.lowercase().contains(q) || label.lowercase().contains(q)
             }

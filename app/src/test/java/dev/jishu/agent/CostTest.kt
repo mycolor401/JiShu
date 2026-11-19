@@ -3,6 +3,7 @@ package dev.jishu.agent
 import dev.jishu.agent.core.ChatMessage
 import dev.jishu.agent.core.Role
 import dev.jishu.agent.core.TOOL_OUTPUT_SOFT_LIMIT
+import dev.jishu.agent.core.TRUNC_NOTICE_MARK
 import dev.jishu.agent.core.ToolCall
 import dev.jishu.agent.core.UsageSnapshot
 import dev.jishu.agent.core.estimateHistoryTokens
@@ -41,7 +42,7 @@ class CostTest {
     @Test
     fun `超长输出保留头尾并注明省略量`() {
         // 头尾放可识别的标记，中间是可被丢掉的大块内容
-        // 纯色区要长于实际保留区（默认上限 6000 → 头 3600、尾 2400），
+        // 纯色区要长于实际保留区（默认上限 8000 → 头 4800、尾 3200），
         // 否则中段字符会渗进头部，就测不出「中段被丢弃」了
         val head = "HEAD_" + "h".repeat(5000)
         val mid = "M".repeat(20000)
@@ -51,7 +52,8 @@ class CostTest {
 
         assertTrue("必须保留开头", out.startsWith("HEAD_"))
         assertTrue("必须保留结尾（报错和汇总都在末尾）", out.endsWith("_TAIL"))
-        assertTrue("必须说明省略了多少", out.contains("中间省略"))
+        assertTrue("必须标记已截断", out.contains(TRUNC_NOTICE_MARK))
+        assertTrue("必须说明省略了多少", out.contains("中段省略"))
         assertTrue("必须给原文总长度，模型才知道要不要再查", out.contains("原文共 ${s.length} 字符"))
         assertFalse("中段应被丢弃", out.contains("MMMM"))
         // 正文不超过上限，只额外多了那段提示
@@ -62,7 +64,7 @@ class CostTest {
     fun `头尾比例约为 6 比 4`() {
         val s = "a".repeat(5000) + "b".repeat(5000)
         val out = trimToolOutput(s, limit = 1000)
-        val notice = out.indexOf("\n…（中间省略")
+        val notice = out.indexOf("\n" + TRUNC_NOTICE_MARK)
         val headLen = notice
         val tailLen = out.length - out.indexOf("）…\n") - 3
         assertEquals(600, headLen)
@@ -94,7 +96,7 @@ class CostTest {
         val toolMsg = sent.first { it.role == Role.TOOL }
 
         assertTrue("发出去的那份必须被截短", toolMsg.content.length < big.length)
-        assertTrue(toolMsg.content.contains("中间省略"))
+        assertTrue(toolMsg.content.contains(TRUNC_NOTICE_MARK))
         assertEquals("原始消息对象不能改，用户回看要看全文", 30000, origin[2].content.length)
         assertEquals("工具调用与结果必须仍然配对", 1, sent.count { it.role == Role.TOOL })
     }

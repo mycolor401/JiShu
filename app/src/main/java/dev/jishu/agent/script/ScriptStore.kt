@@ -1,5 +1,6 @@
 package dev.jishu.agent.script
 
+import dev.jishu.agent.core.safeOrNull
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
@@ -42,7 +43,7 @@ data class Script(
     }.toString()
 
     companion object {
-        fun fromJson(s: String): Script? = runCatching {
+        fun fromJson(s: String): Script? = safeOrNull("script.json.parse") {
             val o = JSONObject(s)
             Script(
                 id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -57,7 +58,7 @@ data class Script(
                 // 旧数据没有这个字段，默认空串即可，不需要迁移
                 lastLog = o.optString("lastLog", ""),
             )
-        }.getOrNull()
+        }
     }
 }
 
@@ -73,12 +74,12 @@ class ScriptStore(rootDir: File) {
 
     fun list(): List<Script> =
         (dir.listFiles { f -> f.isFile && f.name.endsWith(".json") } ?: emptyArray())
-            .mapNotNull { f -> runCatching { Script.fromJson(f.readText()) }.getOrNull() }
+            .mapNotNull { f -> safeOrNull("script.load:${f.name}") { Script.fromJson(f.readText()) } }
             .sortedByDescending { it.updatedAt }
 
     fun get(id: String): Script? =
         File(dir, "$id.json").takeIf { it.isFile }
-            ?.let { runCatching { Script.fromJson(it.readText()) }.getOrNull() }
+            ?.let { f -> safeOrNull("script.get:$id") { Script.fromJson(f.readText()) } }
 
     /**
      * 按 id / 名字 / 名字模糊 匹配。同名取最近更新的那个。

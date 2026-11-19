@@ -33,13 +33,56 @@ class Prefs(ctx: Context) {
      * SharedPreferences 的 apply() 会异步把「整个文件」重新序列化落盘，不是只写改动的那个 key。
      * 群聊每说一句话就要落一次盘（[AppState.speakOnce] 里每个角色各一次），如果和
      * jishu.xml 共用一份，那么每句发言都要重写整份设置——实测 jishu.xml 里
-     * characters_json(30 个角色预设, 48KB) + system_prompts(7.9KB) 加起来 113KB，
-     * 一次群聊 5 个角色就是 5 次 113KB 的全量重写，属于纯浪费。
+     * system_prompts(7.9KB) 等零碎配置加起来仍有数 KB，
+     * 一次群聊 5 个角色就是 5 次全量重写，属于纯浪费。
      *
      * 拆出来后：群聊只碰自己那个小文件，设置页改配置也不会连带重写聊天记录。
      */
     private val groupSp: SharedPreferences =
         ctx.applicationContext.getSharedPreferences("jishu_group_msgs", Context.MODE_PRIVATE)
+
+    /**
+     * 角色卡 JSON 单独一个 prefs 文件。
+     *
+     * 理由同 [groupSp]：实测 characters_json 占 90962 字节，而整份 jishu.xml 才 94480 字节
+     * （角色数据占 96%）。SharedPreferences 改任意一个键都要把整份文件重新序列化落盘，
+     * 于是「改个思考等级」「切个主题」这种几十字节的改动也得写 94KB。
+     *
+     * 拆出来后设置文件回落到 3.5KB 量级，编辑角色也只碰自己这个文件。
+     */
+    private val charsSp: SharedPreferences =
+        ctx.applicationContext.getSharedPreferences("jishu_chars", Context.MODE_PRIVATE)
+
+    @Volatile
+    private var charsMigrated = false
+
+    /**
+     * 把老版本留在 jishu.xml 里的 characters_json 搬到独立文件。
+     *
+     * 不能挂进 [migrateIfNeeded]：那个函数在「已有 profiles」时直接 return，
+     * 已经配好模型的用户会永远搬不过来。
+     *
+     * 幂等且可中断：先写新文件再删旧键，中途被杀下次重搬；
+     * 新文件已有值则只清旧键，绝不拿旧值覆盖新值。
+     */
+    private fun ensureCharsMigrated() {
+        if (charsMigrated) return
+        synchronized(LOCK) {
+            if (charsMigrated) return
+            charsMigrated = true
+            if (charsSp.contains("characters_json")) {
+                // 已经搬过，旧键是残留，清掉即可
+                sp.edit().remove("characters_json").apply()
+                return
+            }
+            val old = sp.getString("characters_json", "") ?: ""
+            if (old.isBlank()) return
+            charsSp.edit().putString("characters_json", old).apply()
+            // 必须删旧键：留着的话 90KB 仍躺在 jishu.xml 里，
+            // 等于只省了字符读写量、没省文件体积，每次落盘照样 94KB。
+            sp.edit().remove("characters_json").apply()
+        }
+    }
 
     /* ---------------- 群聊消息（独立文件） ---------------- */
 
@@ -213,10 +256,7 @@ class Prefs(ctx: Context) {
         set(v) = sp.edit().putString("quick_cmds_json", QuickCommand.listToJson(v)).apply()
 
     fun upsertQuickCommand(c: QuickCommand) {
-        val list = quickCommands.toMutableList()
-        val i = list.indexOfFirst { it.id == c.id }
-        if (i >= 0) list[i] = c else list.add(c)
-        quickCommands = list
+        quickCommands = QuickCommand.upsertInto(quickCommands, c)
     }
 
     fun deleteQuickCommand(id: String) {
@@ -275,10 +315,21 @@ class Prefs(ctx: Context) {
 
     /* ---------------- 角色卡（模块四） ---------------- */
 
-    /** 角色卡列表 JSON */
+    /**
+     * 角色卡列表 JSON（独立 prefs 文件，理由见 [charsSp]）。
+     *
+     * getter 和 setter 都先确保迁移：若某个 setter 抢在首次读之前跑，
+     * 新文件就会被写入新值，随后迁移判定「已搬过」而把旧角色卡整份丢弃。
+     */
     var charactersJson: String
-        get() = sp.getString("characters_json", "[]") ?: "[]"
-        set(v) = sp.edit().putString("characters_json", v).apply()
+        get() {
+            ensureCharsMigrated()
+            return charsSp.getString("characters_json", "[]") ?: "[]"
+        }
+        set(v) {
+            ensureCharsMigrated()
+            charsSp.edit().putString("characters_json", v).apply()
+        }
 
     /** 当前绑定的角色 id */
     var activeCharacterId: String
@@ -316,9 +367,15 @@ class Prefs(ctx: Context) {
     /** 删主 prefs 里的 key；群聊记录迁移到独立文件后用它清理旧 key。 */
     fun removeKv(key: String) { sp.edit().remove(key).apply() }
 
+    /**
+     * 单个任务最多跑多少轮工具。
+     * 上限从 100 提到 200：编译/大规模改文件这类任务 100 轮经常不够，
+     * 但默认仍是 24（多数任务十几轮就结束，调高默认只会白白多烧 token）。
+     * setter 里也做一次范围收敛，避免别处直接赋值绕过界面校验写出离谱值。
+     */
     var maxIterations: Int
         get() = sp.getInt("max_iter", 24)
-        set(v) = sp.edit().putInt("max_iter", v).apply()
+        set(v) = sp.edit().putInt("max_iter", v.coerceIn(1, 200)).apply()
 
     var compactThreshold: Int
         get() = sp.getInt("compact_threshold", 60000)
@@ -425,9 +482,14 @@ class Prefs(ctx: Context) {
             model = oldModel.ifBlank { "deepseek-chat" },
             vision = false,
         )
+        // 搬完必须删掉三个老字段：否则 api_key 明文会一直留在 jishu.xml 里，
+        // 加密 profiles 等于白做（旧值仍在，随便一个备份就能读到 sk-xxx）。
         sp.edit()
             .putString("profiles", ModelProfile.listToJson(listOf(p)))
             .putString("active_profile", p.id)
+            .remove("base_url")
+            .remove("api_key")
+            .remove("model")
             .apply()
     }
 

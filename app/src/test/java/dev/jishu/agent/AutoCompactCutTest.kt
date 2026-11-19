@@ -78,4 +78,26 @@ class AutoCompactCutTest {
         val first = autoCompactCut(roles)
         repeat(5) { assertEquals(first, autoCompactCut(roles)) }
     }
+
+    @Test
+    fun `一次压缩不会把切点拉回会话开头`() {
+        // 复现「一次几乎清空」的形态：121 条里只有 index 0 是 USER，之后全是 assistant。
+        // 旧实现从退化点一路往前扫 USER，直接落到 index 1，
+        // 等于把 120 条干活记录一次折成摘要（实测日志 cut=120 before=121），
+        // 模型下一轮对整个任务彻底失忆。现在扫描下限定在 size/3。
+        val roles = List(121) { if (it == 0) Role.USER else Role.ASSISTANT }
+        val cut = autoCompactCut(roles)
+        assertTrue("切点应有效，实际 $cut", cut in 1 until roles.size)
+        assertTrue("切点不该退到会话前 1-3，实际 $cut", cut >= roles.size / 3)
+    }
+
+    @Test
+    fun `尾部只有少量 USER 时不会被拉回会话开头`() {
+        // 只有开头和中间各一条 USER：切点必须在后半段，不能一路退到 index 1
+        val roles = MutableList(90) { Role.ASSISTANT }
+        roles[0] = Role.USER
+        roles[3] = Role.USER
+        val cut = autoCompactCut(roles)
+        assertTrue("切点不该退到会话开头，实际 $cut", cut >= 30)
+    }
 }

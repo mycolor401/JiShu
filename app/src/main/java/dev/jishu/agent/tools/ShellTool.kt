@@ -2,6 +2,7 @@ package dev.jishu.agent.tools
 
 import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.TOOL_OUTPUT_SOFT_LIMIT
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
 import org.json.JSONObject
@@ -19,7 +20,7 @@ class ShellTool(private val prefs: Prefs) : Tool {
         description = """在 Android 设备的 Linux shell 中执行命令。
 适用：查看系统状态、操作文件、跑脚本、调用 toybox/pm/am/settings 等系统命令、装依赖。
 默认非 root 身份，只能访问本 App 私有目录与已授权共享存储；需要其他应用/系统目录、改系统设置、pm/am 操作时传 root=true。
-输出超过 12000 字会截断落盘并在返回里给路径，可用 read 分段查看；交互式命令（vim/top）会挂到超时，不要用。""",
+输出超过 ${TOOL_OUTPUT_SOFT_LIMIT} 字会截断落盘并在返回里给路径，可用 read 分段查看；交互式命令（vim/top）会挂到超时，不要用。""",
         schema = objectSchema(
             props = mapOf(
                 "command" to prop("string", "要执行的 shell 命令，可多行；支持管道与 &&"),

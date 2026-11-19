@@ -1,0 +1,17 @@
+pluginManagement {
+    repositories {
+        maven { url '/opt/maven-repo' }
+        google()
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        maven { url '/opt/maven-repo' }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "JiShu"
+include ':app'

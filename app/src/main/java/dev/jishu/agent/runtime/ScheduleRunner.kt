@@ -9,7 +9,9 @@ import android.content.Intent
 import android.os.Build
 import dev.jishu.agent.MainActivity
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.Schedule
+import dev.jishu.agent.core.safe
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -52,11 +54,14 @@ object ScheduleRunner {
                 timedOut = v.second
                 v.first
             }
-        }.getOrElse { "启动失败：${it.message}" }
+        }.getOrElse {
+            Safe.warn("schedule.runStart", it)
+            "启动失败：${it.message}"
+        }
 
         val cost = (System.currentTimeMillis() - started) / 1000
         appendLog(ctx, s, summarize(out, timedOut, cost))
-        runCatching { prefs.markScheduleRun(s.id) }
+        runCatching { prefs.markScheduleRun(s.id) }.onFailure { Safe.warn("schedule.markRun#${s.id}", it) }
         if (notifyUser) notify(ctx, s, out.trim(), cost, timedOut)
         return out
     }
@@ -95,10 +100,10 @@ object ScheduleRunner {
                         synchronized(buf) { buf.append(arr, 0, n) }
                     }
                 }
-            }
+            }.onFailure { Safe.warn("schedule.readStream", it) }
         }.apply { isDaemon = true; start() }
 
-        val finished = runCatching { p.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS) }.getOrDefault(false)
+        val finished = safe("schedule.waitFor", false) { p.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS) }
         if (!finished) runCatching { p.destroyForcibly() }
         runCatching { reader.join(1500) }
         val text = synchronized(buf) { buf.toString() }
@@ -112,18 +117,22 @@ object ScheduleRunner {
     fun readLog(ctx: Context, s: Schedule, maxLines: Int = 300): String {
         val f = logFile(ctx, s)
         if (!f.isFile) return ""
-        return runCatching {
+        return try {
             val lines = f.readLines()
             lines.takeLast(maxLines).joinToString("\n")
-        }.getOrDefault("")
+        } catch (e: Throwable) {
+            if (Safe.isCancellation(e)) throw e
+            Safe.warn("schedule.readLog#${s.id}", e)
+            ""
+        }
     }
 
     fun clearLog(ctx: Context, s: Schedule) {
-        runCatching { logFile(ctx, s).writeText("") }
+        safe("schedule.clearLog#${s.id}", Unit) { logFile(ctx, s).writeText("") }
     }
 
     private fun appendLog(ctx: Context, s: Schedule, text: String) {
-        runCatching {
+        safe("schedule.appendLog#${s.id}", Unit) {
             val f = logFile(ctx, s)
             // 日志限制在 64KB 左右，避免长期运行把磁盘写满
             if (f.isFile && f.length() > 64 * 1024) f.writeText("")
@@ -133,7 +142,8 @@ object ScheduleRunner {
     }
 
     private fun notify(ctx: Context, s: Schedule, output: String, cost: Long, timedOut: Boolean) {
-        runCatching {
+        // 通知失败不影响任务本身，但必须留痕：曾出现跑完了却没通知、用户以为没执行
+        safe("schedule.notify#${s.id}", Unit) {
             val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
             val ch = "jishu_schedule"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(ch) == null) {

@@ -2,8 +2,11 @@ package dev.jishu.agent.tools
 
 import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
@@ -113,11 +116,11 @@ start 返回 pid 与日志路径，命令经 /system/bin/sh 执行。任务随 A
         }
     }
 
-    private fun entries(reg: File): List<JSONObject> = runCatching {
+    private fun entries(reg: File): List<JSONObject> = safe("bg.entries:${reg.name}", emptyList<JSONObject>()) {
         reg.readLines().filter { it.isNotBlank() }.mapNotNull {
-            runCatching { JSONObject(it) }.getOrNull()
+            safeOrNull("bg.entry.parse:$it") { JSONObject(it) }
         }.takeLast(40)
-    }.getOrDefault(emptyList())
+    }
 
     private fun append(reg: File, o: JSONObject) {
         runCatching {
@@ -127,12 +130,12 @@ start 返回 pid 与日志路径，命令经 /system/bin/sh 执行。任务随 A
                 reg.writeText(keep.joinToString("\n") + "\n")
             }
             reg.appendText(o.toString() + "\n")
-        }
+        }.onFailure { Safe.warn("bg.registry.append", it) }
     }
 
     private fun alive(rt: ToolRuntime, pid: String, root: Boolean): Boolean {
         if (pid.isBlank()) return false
-        val out = runCatching { rt.shell("kill -0 $pid 2>/dev/null && echo Y || echo N", root, 10, null) }.getOrNull()
+        val out = safeOrNull("bg.alive:$pid") { rt.shell("kill -0 $pid 2>/dev/null && echo Y || echo N", root, 10, null) }
             ?: return false
         return out.stdout.contains("Y")
     }

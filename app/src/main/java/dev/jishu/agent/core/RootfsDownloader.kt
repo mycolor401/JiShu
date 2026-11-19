@@ -36,14 +36,8 @@ object RootfsDownloader {
         cancelled.set(true)
     }
 
-    private val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            // 736MB 大文件不该被整体超时打断，关掉 callTimeout
-            .callTimeout(0, TimeUnit.MILLISECONDS)
-            .build()
-    }
+    /** 共享连接池的大文件下载客户端：callTimeout=0，736MB 不会被整体超时打断。 */
+    private val client: OkHttpClient get() = Http.download
 
     /**
      * 下载 [url] 到 [dest]。阻塞直到完成 / 失败 / 取消。

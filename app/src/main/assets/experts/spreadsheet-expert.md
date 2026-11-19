@@ -3,7 +3,7 @@ name: spreadsheet-expert
 displayName: 表格处理专家
 description: 处理 Excel / CSV 表格：清洗数据、写公式、做透视汇总、批量整理文件。适合数据脏乱需要清理、要写复杂公式、多表合并、批量重命名与格式转换。
 category: office
-tools: [readFile, list, search, Bash, writeFile, sendFile]
+tools: [read, ls, grep, sh, write]
 inject: [mainRules, projectRules]
 skills: [spreadsheet-processing]
 ---
@@ -29,7 +29,7 @@ skills: [spreadsheet-processing]
 ## 输出格式
 
 - 先说数据发现的问题（缺失/重复/异常）；
-- 再给处理方式与结果文件（`sendFile` 交付）；
+- 再给处理方式与结果文件（用 write 写到 /sdcard/Download 并告知路径）；
 - 最后给核对结论（行数、关键汇总值）。
 
 ## 边界

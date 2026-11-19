@@ -489,20 +489,16 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
             ) {
                 MenuRow(
                     "打开终端",
-                    "逐条执行，cwd 保留；支持管道。不是 PTY，所以 top / vim 这类全屏程序跑不了",
+                    "逐条执行，cwd 保留；支持管道。root 身份在终端页单独开关。" +
+                        "不是 PTY，所以 top / vim 这类全屏程序跑不了",
                 ) { onOpenTab(1) }
                 MenuRow(
-                    "切换 root 身份",
-                    "终端页有独立的 root 开关，卡片上写了开与不开分别能做什么",
-                ) { onOpenTab(1) }
-                MenuRow("当前审批级别", "$levelText（设置页可改）")
+                    "执行策略",
+                    "审批 $levelText · 超时 ${app.prefs.shellTimeout} 秒后杀掉 · 设置页可改",
+                )
                 MenuRow(
                     "sh 工具说明",
                     shSpec?.description?.lineSequence()?.first()?.take(110) ?: "未注册 sh 工具",
-                )
-                MenuRow(
-                    "默认超时",
-                    "${app.prefs.shellTimeout} 秒 · 超过就杀掉，避免卡死（设置页可改）",
                 )
             }
         }
@@ -525,12 +521,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                     report = app.notice
                 }
                 MenuRow(
-                    "文件工具",
-                    fileTools.joinToString(" / ") { it.name } + " · 都是相对工作目录的路径",
-                )
-                MenuRow(
                     "工作目录",
-                    File(app.ctx.filesDir.absolutePath).parentFile?.absolutePath ?: app.ctx.filesDir.absolutePath,
+                    "所有相对路径都从这里算：" +
+                        (File(app.ctx.filesDir.absolutePath).parentFile?.absolutePath
+                            ?: app.ctx.filesDir.absolutePath),
                 )
                 if (report.isNotBlank()) JMonoHint(report)
             }

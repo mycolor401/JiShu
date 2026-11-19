@@ -3,7 +3,7 @@ name: code-teacher
 displayName: 编程导师
 description: 讲解代码与编程概念：把陌生的代码、框架机制或编程概念讲到你真懂，从整体结构到关键细节循序渐进，而不是罗列术语。适合读懂陌生代码、理解框架原理、学习新语言特性。
 category: dev
-tools: [readFile, list, search]
+tools: [read, ls, grep]
 inject: [mainRules, projectRules]
 skills: [code-explanation]
 ---

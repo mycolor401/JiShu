@@ -1,8 +1,12 @@
 package dev.jishu.agent.runtime
 
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.ShellOutcome
+import dev.jishu.agent.core.TOOL_OUTPUT_SOFT_LIMIT
 import dev.jishu.agent.core.ToolRuntime
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.trimToolOutput
 import dev.jishu.agent.store.SessionRepo
 import java.io.BufferedReader
 import java.io.File
@@ -63,9 +67,12 @@ class AndroidToolRuntime(
             return ShellOutcome(-1, "", "无法启动进程：${e.message}", false)
         }
 
-        val spill = File(cacheDir, "shell_${System.currentTimeMillis()}.log")
-        val out = Collector(cap = 12000, spill = spill)
-        val err = Collector(cap = 6000, spill = null)
+        // 采集层只做「别把内存撑爆」的硬保护：上限取截断阈值的 4 倍，
+        // 让上层 Tool.spill 拿到足够完整的内容再统一落盘 + 截断。
+        // 这里不再自己写 shell_*.log：落盘只在一处（filesDir/tool_out）发生，
+        // 模型要回看全文只需 read 那一个路径，不必在两份日志间猜。
+        val out = Collector(cap = TOOL_OUTPUT_SOFT_LIMIT * 4)
+        val err = Collector(cap = TOOL_OUTPUT_SOFT_LIMIT * 4)
 
         val t1 = Thread { collect(proc.inputStream, out) }.apply { isDaemon = true; start() }
         val t2 = Thread { collect(proc.errorStream, err) }.apply { isDaemon = true; start() }
@@ -78,10 +85,12 @@ class AndroidToolRuntime(
         }
         t1.join(1500); t2.join(1500)
 
-        val code = if (timedOut) -1 else runCatching { proc.exitValue() }.getOrDefault(-1)
+        val code = if (timedOut) -1 else safe("shell.exitValue", -1) { proc.exitValue() }
         var stdout = out.text()
         if (out.truncated) {
-            stdout += "\n…（stdout 已截断，完整输出见 ${spill.absolutePath}，可用 read/sh 查看）"
+            // 用统一的截断标记收尾：上层 Tool.spill 靠它判断「已截过」不再重复裁剪。
+            // 采集层超限说明输出已达阈值 4 倍，这里只保留头部即可。
+            stdout = trimToolOutput(stdout, TOOL_OUTPUT_SOFT_LIMIT)
         }
         return ShellOutcome(code, stdout, err.text(), timedOut)
     }
@@ -96,29 +105,23 @@ class AndroidToolRuntime(
                 }
             }
         } catch (_: Exception) {
-        } finally {
-            runCatching { sink.close() }
         }
     }
 
-    private class Collector(val cap: Int, val spill: File?) {
+    /**
+     * 纯内存采集器。
+     *
+     * 早先它自己还负责把输出写一份 `cacheDir/shell_*.log`，但那份日志没人清理、
+     * 路径也不进模型上下文，实际是白占空间；落盘已统一收到 Tool.spill（filesDir/tool_out），
+     * 这里只保留「收满 cap 就停止收集」的硬保护。
+     */
+    private class Collector(val cap: Int) {
         private val sb = StringBuilder()
-        private var writer: java.io.BufferedWriter? = null
         var truncated = false
             private set
 
-        init {
-            spill?.let { s ->
-                runCatching {
-                    s.parentFile?.mkdirs()
-                    writer = s.bufferedWriter()
-                }
-            }
-        }
-
         @Synchronized
         fun accept(line: String) {
-            runCatching { writer?.write(line); writer?.write("\n") }
             if (sb.length < cap) {
                 sb.append(line).append('\n')
                 if (sb.length >= cap) truncated = true
@@ -129,12 +132,6 @@ class AndroidToolRuntime(
 
         @Synchronized
         fun text(): String = sb.toString()
-
-        @Synchronized
-        fun close() {
-            runCatching { writer?.flush(); writer?.close() }
-            writer = null
-        }
     }
 
     override fun saveCheckpoint(path: String) {
@@ -142,7 +139,11 @@ class AndroidToolRuntime(
         if (!f.isFile || f.length() > 8L * 1024 * 1024) return
         val dir = File(filesDir, "checkpoints/$sessionId").apply { mkdirs() }
         val backup = File(dir, "${System.currentTimeMillis()}_${f.name}.bak")
-        runCatching { f.copyTo(backup, overwrite = true) }
+        // 备份失败却照旧记 checkpoint，之后「回滚」只会报「备份丢失」，查不出真正原因
+        val copied = runCatching { f.copyTo(backup, overwrite = true) }
+            .onFailure { Safe.warn("checkpoint.copy:$path", it) }
+            .isSuccess
+        if (!copied) return
         repo.addCheckpoint(sessionId, path, backup.absolutePath, true)
     }
 

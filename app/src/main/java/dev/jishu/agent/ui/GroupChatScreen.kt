@@ -134,6 +134,17 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
                 if (app.groupSpeaking) {
                     item { Text("思考中…", color = TextDim, fontSize = 12.sp) }
                 }
+                // 发言失败不再静默：显式兜一行红字，点一下消掉（不进历史，不污染下一轮 prompt）
+                app.groupError?.let { err ->
+                    item {
+                        Text(
+                            "⚠ $err（点此关闭）",
+                            color = Danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.fillMaxWidth().clickable { app.clearGroupError() }.padding(vertical = 4.dp),
+                        )
+                    }
+                }
             }
             // 输入框
             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {

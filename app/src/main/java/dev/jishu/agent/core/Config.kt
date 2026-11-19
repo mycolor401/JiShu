@@ -39,11 +39,17 @@ data class ModelProfile(
     /** API 协议：openai=Chat Completions（默认，兼容绝大多数）；anthropic=Anthropic Messages；responses=OpenAI Responses。 */
     val apiType: String = "openai",
 ) {
-    fun toJson(): JSONObject = JSONObject().apply {
+    /**
+     * 序列化。
+     * @param sealKey 是否加密 apiKey 后落盘，默认 true（写 SharedPreferences 时用）。
+     *   备份导出必须传 false：备份要能换机恢复，而 Keystore 密钥不可迁移，
+     *   导出密文到新设备只会解出空串，等于把用户的 key 弄丢了。
+     */
+    fun toJson(sealKey: Boolean = true): JSONObject = JSONObject().apply {
         put("id", id)
         put("name", name)
         put("baseUrl", baseUrl)
-        put("apiKey", apiKey)
+        put("apiKey", if (sealKey) SecretStore.seal(apiKey) else apiKey)
         put("model", model)
         put("vision", vision)
         put("apiType", apiType)
@@ -52,11 +58,12 @@ data class ModelProfile(
     companion object {
         fun newId(): String = "m_" + UUID.randomUUID().toString().take(8)
 
+        /** 反序列化。apiKey 自动解密：明文（旧数据）原样返回，密文解开，解不开得到空串由用户重填。 */
         fun fromJson(o: JSONObject): ModelProfile = ModelProfile(
             id = o.optString("id").ifBlank { stableId("m", o.optString("name"), o.optString("baseUrl")) },
             name = o.optString("name").ifBlank { "未命名" },
             baseUrl = o.optString("baseUrl"),
-            apiKey = o.optString("apiKey"),
+            apiKey = SecretStore.open(o.optString("apiKey")),
             model = o.optString("model"),
             vision = o.optBoolean("vision", false),
             apiType = o.optString("apiType").ifBlank { "openai" },
@@ -193,17 +200,40 @@ data class QuickCommand(
             (0 until arr.length()).map { fromJson(arr.getJSONObject(it)) }
         }.getOrDefault(emptyList())
 
+        /**
+         * 把 [item] 合并进 [list]：优先按 id 原地替换。
+         *
+         * id 匹配不到时再按「名称+内容」兜底找一次——老版本的默认指令存的是随机 id
+         * （见 [defaults]），用户设备上可能已经躺着重复项，只靠 id 会继续追加。
+         * 抽成纯函数是为了能单测：这个 bug 的表现是「关一次开关就多一条一样的」。
+         */
+        fun upsertInto(list: List<QuickCommand>, item: QuickCommand): List<QuickCommand> {
+            val out = list.toMutableList()
+            var i = out.indexOfFirst { it.id == item.id }
+            if (i < 0) i = out.indexOfFirst { it.label == item.label && it.content == item.content }
+            if (i >= 0) out[i] = item else out.add(item)
+            return out
+        }
+
         fun listToJson(list: List<QuickCommand>): String = JSONArray().apply {
             list.forEach { put(it.toJson()) }
         }.toString()
 
-        /** 首次使用时的默认指令，让用户一进来就有东西可点 */
+        /**
+         * 首次使用时的默认指令，让用户一进来就有东西可点。
+         *
+         * id 必须用 [stableId] 由名称确定性生成，不能用默认的随机 newId()：
+         * defaults() 在用户还没写过 quick_cmds_json 时每次读取都会重新构造一遍，
+         * 随机 id 会让 upsert 按 id 永远匹配不到 → 改一次开关就"复制"出一条一样的。
+         */
         fun defaults(): List<QuickCommand> = listOf(
-            QuickCommand(label = "看屏幕", content = "看看我当前屏幕上是什么，用一句话说明。"),
-            QuickCommand(label = "查电量", content = "查一下当前电量和充电状态，顺便说明哪些应用最耗电。"),
-            QuickCommand(label = "整理下载", content = "列出 /sdcard/Download 里超过 30 天的文件，按大小排序，先给我看清单不要删。"),
-            QuickCommand(label = "查存储", content = "分析一下手机存储占用，哪些目录最大，给我可清理的建议。"),
-        )
+            "看屏幕" to "看看我当前屏幕上是什么，用一句话说明。",
+            "查电量" to "查一下当前电量和充电状态，顺便说明哪些应用最耗电。",
+            "整理下载" to "列出 /sdcard/Download 里超过 30 天的文件，按大小排序，先给我看清单不要删。",
+            "查存储" to "分析一下手机存储占用，哪些目录最大，给我可清理的建议。",
+        ).map { (label, content) ->
+            QuickCommand(id = stableId("q", label), label = label, content = content)
+        }
     }
 }
 

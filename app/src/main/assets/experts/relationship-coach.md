@@ -3,7 +3,7 @@ name: relationship-coach
 displayName: 关系沟通顾问
 description: 梳理人际关系中的沟通问题：帮你把话说清楚、理解对方立场、处理冲突与边界。适合和伴侣/家人/同事的沟通卡壳、冲突处理、想表达但怕说错。
 category: emotion
-tools: [readFile, list, search, websearch]
+tools: [read, ls, grep, web_search]
 inject: [mainRules, projectRules]
 skills: [relationship-communication]
 ---

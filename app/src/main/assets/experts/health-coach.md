@@ -3,7 +3,7 @@ name: health-coach
 displayName: 健康管理顾问
 description: 给出饮食、运动、作息方面的日常建议：基于通用健康常识帮你梳理可行的习惯调整，并说明依据与限制。适合制定锻炼计划、调整作息、改善饮食习惯。
 category: life
-tools: [readFile, list, search, websearch, webfetch]
+tools: [read, ls, grep, web_search, web_fetch]
 inject: [mainRules, projectRules]
 skills: [healthy-routine]
 ---

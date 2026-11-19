@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.Schedule
 import java.util.Calendar
 
@@ -54,8 +55,10 @@ object Scheduler {
                 // 没有精确闹钟权限时退化为不精确唤醒：可能晚几分钟，但不会失败
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
             }
-        }.onFailure {
+        }.onFailure { primary ->
+            // 精确闹钟被系统拒绝是常态（国产 ROM 权限收紧），静默退化会让用户以为任务没排上
             runCatching { am.set(AlarmManager.RTC_WAKEUP, at, pi) }
+                .onFailure { Safe.warn("scheduler.apply#${s.id}", primary) }
         }
     }
 

@@ -242,7 +242,7 @@ fun SettingsScreen(app: AppState) {
         p.autoApproveLevel = autoLevel
         p.stepMode = stepMode
         p.autoHealA11y = autoHeal
-        p.maxIterations = maxIter.toIntOrNull()?.coerceIn(1, 100) ?: 24
+        p.maxIterations = maxIter.toIntOrNull()?.coerceIn(1, 200) ?: 24
         // 先定模型窗口上限，压缩阈值必须小于它，否则「超限才压缩」永远不成立
         p.contextLimit = ctxLimit.toIntOrNull()?.coerceIn(8000, 1000000) ?: 32000
         p.compactThreshold = compact.toIntOrNull()?.coerceIn(8000, p.contextLimit) ?: (p.contextLimit * 85 / 100)
@@ -470,7 +470,9 @@ fun SettingsScreen(app: AppState) {
                     JField("模型上下文上限", ctxLimit, { ctxLimit = it; persist() }, "32000", number = true, modifier = Modifier.weight(1f))
                 }
                 JHint(
-                    "按你用的模型窗口填（32k 模型填 32000）。留太大端点会直接 400，留太小会频繁压缩。"
+                    "左侧是最大工具轮次：单个任务最多跑多少轮工具，范围 1-200、默认 24，" +
+                        "编译或大规模改文件可调高，轮次越多越费 token。" +
+                        "右侧按模型窗口填上下文上限（32k 模型填 32000），留太大端点会直接 400，留太小会频繁压缩。"
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     JField("压缩阈值", compact, { compact = it; persist() }, "54400", number = true, modifier = Modifier.weight(1f))
@@ -791,6 +793,14 @@ fun SettingsScreen(app: AppState) {
                 JCard {
                     JCardTitle("会话备份") {}
                     JHint("导出会把全部会话、消息和模型配置打成一个 JSON 文件，可跨设备恢复。导入时已存在的会话会跳过，不会覆盖本地数据。注意这是整机数据搬家；代码改错了要退回去用能力页「多 Agent 团队与 Git」里的分支回退，两回事。")
+                    // 备份里的 apiKey 是明文（BackupManager 导出时 sealKey=false）：
+                    // 换来换机能直接恢复，代价是文件泄露即等于密钥公开，必须在按钮上方说清。
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "⚠ 备份文件里的模型 API Key 是明文：为了换机/重装能直接恢复，代价是文件一旦外泄密钥就等于公开。只存在自己的私有目录，别发群里、别传公开链接。",
+                        color = Warn, fontSize = 11.sp, lineHeight = 16.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         JButton("导出备份", small = true, kind = JBtn.Secondary, onClick = {
                             exportLauncher.launch("jishu-backup-" + System.currentTimeMillis() + ".json")
@@ -912,10 +922,9 @@ fun SettingsScreen(app: AppState) {
                         }
                     }
                     JHint(
-                        "分层内核 + 会话持久化 + 分级审批 + 上下文压缩 + 文件检查点 + 渐进式技能，" +
-                            "加上这台手机真正的手脚：root shell 与无障碍 GUI 自动化。"
+                        "一个跑在手机本地的智能体：能真的执行 shell（含 root）、读写文件、点屏幕、输入文字，" +
+                            "也能在机内直接编译 APK。会话、密钥、文件都在本机，除了你自己配的模型 API 和 MCP 服务器，不经过任何第三方。"
                     )
-                    JHint("数据都留在本机：会话在 SQLite，密钥在 SharedPreferences。除了你自己配的模型 API 和 MCP 服务器，不经过任何第三方。")
                 }
                 JHint("以上设置改完立即生效并自动保存，无需点保存。")
 

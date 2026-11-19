@@ -3,6 +3,7 @@ package dev.jishu.agent.tools
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
 import org.json.JSONObject
 import java.io.File
 
@@ -17,18 +18,39 @@ object Skills {
     fun list(rt: ToolRuntime): List<Triple<String, String, File>> =
         dir(rt).listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.mapNotNull { d ->
             val md = File(d, "SKILL.md").takeIf { it.isFile } ?: return@mapNotNull null
-            val head = runCatching {
-                md.useLines { lines ->
-                    val arr = lines.take(6).toList()
-                    val title = arr.firstOrNull { it.startsWith("# ") }?.removePrefix("# ")?.trim() ?: d.name
-                    val desc = arr.firstOrNull {
-                        it.isNotBlank() && !it.startsWith("#")
-                    }?.trim() ?: ""
-                    title to desc
-                }
-            }.getOrDefault(d.name to "")
+            val head = safe("skill.head:${d.name}", d.name to "") { parseHead(md, d.name) }
             Triple(d.name, head.second.ifBlank { head.first }, md)
         } ?: emptyList()
+
+    /**
+     * 取「标题 + 一句话描述」。
+     *
+     * frontmatter（--- … ---）必须先剥掉再找描述：那是 Claude Skills 生态的标准格式，
+     * 不剥的话第一行分隔线 `---` 会被当成「第一个非空非 # 行」，
+     * 技能索引里每个技能的描述就全显示成 `---`，等于没描述。
+     */
+    private fun parseHead(md: File, fallback: String): Pair<String, String> {
+        val lines = md.useLines { it.take(40).toList() }
+        var i = 0
+        while (i < lines.size && lines[i].isBlank()) i++
+        var fmDesc = ""
+        if (i < lines.size && lines[i].trim() == "---") {
+            i++
+            while (i < lines.size && lines[i].trim() != "---") {
+                if (lines[i].substringBefore(':').trim() == "description" && fmDesc.isBlank()) {
+                    fmDesc = lines[i].substringAfter(':').trim()
+                }
+                i++
+            }
+            if (i < lines.size) i++
+        }
+        val body = lines.drop(i)
+        val title = body.firstOrNull { it.startsWith("# ") }?.removePrefix("# ")?.trim() ?: fallback
+        val desc = body.firstOrNull {
+            it.isNotBlank() && !it.startsWith("#") && it.trim() != "---" && !it.startsWith("```")
+        }?.trim() ?: ""
+        return title to desc.ifBlank { fmDesc }
+    }
 
     /** 给 system prompt 用的紧凑索引 */
     fun indexForPrompt(rt: ToolRuntime): String {

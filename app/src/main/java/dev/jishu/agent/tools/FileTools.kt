@@ -5,6 +5,8 @@ import android.os.Environment
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.FileSystems
@@ -273,7 +275,7 @@ class GrepTool : Tool {
             if (hits >= 200) break
             if (incMatcher != null && !incMatcher.matches(f.name.let { java.nio.file.Paths.get(it) })) continue
             if (f.length() > 2L * 1024 * 1024) continue
-            val lines = runCatching { f.readLines() }.getOrNull() ?: continue
+            val lines = safeOrNull("file.grep.read:${f.absolutePath}") { f.readLines() } ?: continue
             lines.forEachIndexed { i, line ->
                 if (hits < 200 && re.containsMatchIn(line)) {
                     sb.append(f.absolutePath).append(':').append(i + 1).append(": ")
@@ -326,7 +328,7 @@ class DirectoryTreeTool : Tool {
 
         fun walk(d: java.io.File, depth: Int) {
             if (depth > maxDepth || truncated) return
-            val kids = runCatching { d.listFiles() }.getOrNull() ?: return
+            val kids = safeOrNull("dir.list:${d.absolutePath}") { d.listFiles() } ?: return
             val list = kids
                 .filter { showHidden || !it.name.startsWith(".") }
                 .sortedWith(compareByDescending<java.io.File> { it.isDirectory }.thenBy { it.name.lowercase() })
@@ -337,7 +339,7 @@ class DirectoryTreeTool : Tool {
                 sb.append(if (f.isDirectory) "📁 " else "📄 ")
                 sb.append(f.name)
                 if (f.isDirectory) {
-                    val n = runCatching { f.list()?.size ?: 0 }.getOrDefault(0)
+                    val n = safe("dir.count:${f.name}", 0) { f.list()?.size ?: 0 }
                     sb.append("/ (").append(n).append(')')
                 } else {
                     sb.append(" (").append(humanSize(f.length())).append(')')
@@ -387,7 +389,7 @@ class ReadMultipleTool : Tool {
         var okCount = 0
         for (i in 0 until arr.length()) {
             val raw = arr.optString(i)
-            val f = runCatching { resolvePath(rt, raw) }.getOrNull()
+            val f = safeOrNull("path.resolve:$raw") { resolvePath(rt, raw) }
             if (f == null) {
                 sb.append("===== $raw =====\n读取失败：路径无效\n\n")
                 continue
@@ -396,9 +398,8 @@ class ReadMultipleTool : Tool {
             if (!f.exists()) { sb.append(missingMsg(f)).append("\n\n"); continue }
             if (f.isDirectory) { sb.append("这是目录，用 ls 或 directory_tree\n\n"); continue }
             if (f.length() > 3_000_000) { sb.append("文件过大（${humanSize(f.length())}），请用 read + offset/limit 分段读\n\n"); continue }
-            val lines = runCatching { f.readLines() }.getOrElse { e ->
-                sb.append("读取失败：${e.message}\n\n"); null
-            } ?: continue
+            val lines = safe("read.lines:${f.absolutePath}", null as List<String>?) { f.readLines() }
+            if (lines == null) { sb.append("读取失败：见 engine.log 的 read.lines 记录\n\n"); continue }
             okCount++
             lines.take(maxLines).forEachIndexed { idx, line -> sb.append(idx + 1).append('\t').append(line).append('\n') }
             if (lines.size > maxLines) sb.append("…（共 ${lines.size} 行，已截断到 $maxLines 行）\n")

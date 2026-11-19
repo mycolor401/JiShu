@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.Safe
 
 /**
  * 定时任务到点 —— 优先交给前台服务 [RunnerService] 执行。
@@ -23,8 +24,12 @@ class ScheduleReceiver : BroadcastReceiver() {
 
         // 先排下一次：即使本次执行被系统杀掉，闹钟链也不会断
         runCatching { Scheduler.apply(app, s) }
+            .onFailure { Safe.warn("schedule.reapply#${s.id}", it) }
 
-        val started = runCatching { RunnerService.runSchedule(app, id) }.isSuccess
+        // 服务起不来是「任务从此再也不跑」的静默故障，必须留痕，否则用户只会觉得定时任务失灵
+        val started = runCatching { RunnerService.runSchedule(app, id) }
+            .onFailure { Safe.warn("schedule.startService#${s.id}", it) }
+            .isSuccess
         if (started) return
 
         val pending = goAsync()
@@ -48,5 +53,6 @@ class BootReceiver : BroadcastReceiver() {
             intent.action != "android.intent.action.QUICKBOOT_POWERON"
         ) return
         runCatching { Scheduler.rescheduleAll(context.applicationContext) }
+            .onFailure { Safe.warn("schedule.bootReschedule", it) }
     }
 }

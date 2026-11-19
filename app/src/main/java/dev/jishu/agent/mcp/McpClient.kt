@@ -1,5 +1,6 @@
 package dev.jishu.agent.mcp
 
+import dev.jishu.agent.core.Http
 import dev.jishu.agent.core.McpServerConfig
 import dev.jishu.agent.llm.safeStr
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,11 +30,8 @@ data class McpToolDef(
  */
 class McpClient(private val cfg: McpServerConfig) {
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+    /** 共享连接池；MCP 服务端可能跑长工具，读超时给到 90s。 */
+    private val http = Http.mcp
 
     private var sessionId: String? = null
     private var initialized = false

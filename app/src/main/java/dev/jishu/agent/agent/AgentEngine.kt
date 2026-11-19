@@ -17,8 +17,14 @@ import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.PromptAssets
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.Role
-import dev.jishu.agent.core.autoCompactCut
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import dev.jishu.agent.core.compactCutIndex
+import dev.jishu.agent.core.effectiveCompactThreshold
+import dev.jishu.agent.core.historyChars
+import dev.jishu.agent.core.isDigestHeadMessage
+import dev.jishu.agent.core.MIN_COMPACT_TARGET_CHARS
+import dev.jishu.agent.core.planCompact
 import dev.jishu.agent.core.estimateHistoryTokens
 import dev.jishu.agent.core.estimateTokens
 import dev.jishu.agent.core.ToolResult
@@ -145,7 +151,7 @@ class AgentEngine(
             } finally {
                 inSubAgent.decrementAndGet()
                 currentCharacterId = prevChar
-                runCatching { repo.deleteSession(session) }
+                safe("subagent.tmpSession.delete", Unit) { repo.deleteSession(session) }
             }
         }
 
@@ -252,10 +258,10 @@ class AgentEngine(
      */
     /** 可委派的专业角色(专家)：enabled 且 delegatable，返回 Pair(角色名, 简介) */
     private fun delegatableRoles(prefs: Prefs): List<Pair<String, String>> {
-        val arr = runCatching { org.json.JSONArray(prefs.charactersJson) }.getOrNull() ?: return emptyList()
+        val arr = safeOrNull("chars.arr") { org.json.JSONArray(prefs.charactersJson) } ?: return emptyList()
         val out = mutableListOf<Pair<String, String>>()
         for (i in 0 until arr.length()) {
-            val o = runCatching { org.json.JSONObject(arr.optString(i)) }.getOrNull() ?: continue
+            val o = safeOrNull("chars.item") { org.json.JSONObject(arr.optString(i)) } ?: continue
             if (!o.optBoolean("enabled", true)) continue
             if (!o.optBoolean("delegatable", false)) continue
             val name = o.optString("name").trim()
@@ -271,9 +277,9 @@ class AgentEngine(
         // 优先用当前会话绑定的角色（每会话独立，像 Eta）；没有则回退全局选用角色（旧行为）
         val id = currentCharacterId.ifBlank { prefs.activeCharacterId }
         if (id.isBlank()) return ""
-        val arr = runCatching { org.json.JSONArray(prefs.charactersJson) }.getOrNull() ?: return ""
+        val arr = safeOrNull("chars.arr") { org.json.JSONArray(prefs.charactersJson) } ?: return ""
         for (i in 0 until arr.length()) {
-            val o = runCatching { org.json.JSONObject(arr.optString(i)) }.getOrNull() ?: continue
+            val o = safeOrNull("chars.item") { org.json.JSONObject(arr.optString(i)) } ?: continue
             if (o.optString("id") != id) continue
             return buildString {
                 append("你现在扮演以下角色，请始终以该角色的身份、性格和说话方式回应：\n")
@@ -287,6 +293,21 @@ class AgentEngine(
                 if (book.isNotBlank()) append("世界书：\n$book\n")
                 val pm = o.optString("plot_memory"); if (pm.isNotBlank()) append("剧情记忆：\n$pm\n")
                 val phi = o.optString("post_history_instructions"); if (phi.isNotBlank()) append("对话后置指令：$phi\n")
+                // 角色专属技能：卡上 skills 字段声明的技能名要真正用起来，
+                // 否则专家卡上写了 skills: [xxx] 也只是个标签，模型永远不知道去读它。
+                val wanted = characterSkills(o)
+                if (wanted.isNotEmpty()) {
+                    val have = installedSkillNames()
+                    val hit = wanted.filter { it in have }
+                    val miss = wanted.filter { it !in have }
+                    if (hit.isNotEmpty()) {
+                        append("你的专属技能（遇到对应场景先用 skill_read 读手册，按里面的步骤做，不要凭记忆猜）：")
+                        append(hit.joinToString("、")).append('\n')
+                    }
+                    if (miss.isNotEmpty()) {
+                        append("（以下技能本机未安装，跳过：").append(miss.joinToString("、")).append("）\n")
+                    }
+                }
                 // 我的人设：启用了就告诉模型 user 是谁，角色好按身份回应
                 if (prefs.usePersona && prefs.persona.isNotBlank()) {
                     append("用户（user）的人设：${prefs.persona}\n")
@@ -294,6 +315,44 @@ class AgentEngine(
             }.trim()
         }
         return ""
+    }
+
+    /**
+     * 角色卡上声明的技能名。
+     * 优先读标准 skills 字段；早期专家卡把技能名塞进了 tags（因为当时没有 skills 字段），
+     * 这里用「本机已装技能名」做交集兜底，避免老数据丢配置。
+     */
+    private fun characterSkills(o: org.json.JSONObject): List<String> {
+        val out = LinkedHashSet<String>()
+        o.optJSONArray("skills")?.let { a ->
+            for (i in 0 until a.length()) a.optString(i).trim().takeIf { it.isNotBlank() }?.let { out.add(it) }
+        }
+        if (out.isEmpty()) {
+            val have = installedSkillNames()
+            o.optJSONArray("tags")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val t = a.optString(i).trim()
+                    if (t.isNotBlank() && t in have) out.add(t)
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /** 本机已安装的技能目录名（带 5 秒缓存：systemPrompt 里会被连调两次，别每次都翻目录）。 */
+    @Volatile private var skillNamesCache: Pair<Long, Set<String>> = 0L to emptySet()
+
+    private fun installedSkillNames(): Set<String> {
+        val now = System.currentTimeMillis()
+        val (ts, cached) = skillNamesCache
+        if (now - ts < 5_000L) return cached
+        val names = safe("skills.list", emptySet<String>()) {
+            File(filesDir, "skills").listFiles()
+                ?.filter { it.isDirectory && File(it, "SKILL.md").isFile }
+                ?.map { it.name }?.toSet() ?: emptySet()
+        }
+        skillNamesCache = now to names
+        return names
     }
 
     /**
@@ -315,9 +374,20 @@ class AgentEngine(
 
     // ---------------- 上下文压缩 ----------------
 
+    // 体积口径与切点策略已抽到 core/CompactPolicy.kt（纯函数，可单测）：
+    // msgChars / historyChars / isDigestHeadMessage / planCompact / pickCut。
+
+    /** 摘要头（未落库的 SYSTEM）判定：它不该被「归档」，而要续写进新摘要 */
+    private fun isDigestHead(m: ChatMessage): Boolean = isDigestHeadMessage(m)
+
     /**
-     * 提取式压缩：保留最近的完整轮次，把更早的内容压成摘要行。
-     * 关键是只能在 user 边界切分，否则 assistant.tool_calls 与 tool 消息会失配导致 API 报错。
+     * 提取式压缩：保留最近的完整轮次，把更早的内容压成摘要。
+     *
+     * 与旧实现最关键的区别：**不删任何原文**。这里只推进 sessions.compact_upto
+     * 这条「模型侧水位线」，被归档的消息仍然留在 messages 表里，界面与导出照常可见。
+     * 旧实现用 replaceMessages 整表重写，等于把历史物理删除，是静默毁数据。
+     *
+     * 切分仍然只能落在 user 边界，否则 assistant.tool_calls 与 tool 消息失配，API 直接 400。
      */
     private fun compactIfNeeded(
         sessionId: Long,
@@ -325,46 +395,31 @@ class AgentEngine(
         tokenBudget: Int = 0,
         realPromptTokens: Int = 0,
     ): MutableList<ChatMessage> {
-        val chars = history.sumOf { it.content.length + it.reasoning.length + it.toolCalls.sumOf { tc -> tc.arguments.length } }
-        // 两条触发线：
-        //  1) 字符阈值（老的用户可调口径，保持兼容）；
-        //  2) token 预算 —— 把「历史 + 系统提示 + 工具定义」粗估一遍，
-        //     超过上下文窗口的 85% 就先压缩，而不是让端点直接回 400 context_length_exceeded。
-        val tooManyChars = chars > prefs.compactThreshold
-        val estTokens = if (realPromptTokens > 0) {
-            realPromptTokens
-        } else {
-            estimateHistoryTokens(history) + estimateTokens(systemPrompt()) + toolSpecsTokens()
-        }
-        val overBudget = tokenBudget > 0 && estTokens > tokenBudget
-        if (!tooManyChars && !overBudget) {
-            EngineLog.log("compact", "skip chars=$chars thr=${prefs.compactThreshold} budget=$tokenBudget est=$estTokens real=$realPromptTokens")
+        // 策略全在 core/CompactPolicy.kt（纯函数，可单测）：这里只提供「固定开销」并负责落库。
+        // 固定开销 = 系统提示 + 工具定义，它们每轮都随请求发出去，必须算进预算，
+        // 否则预算线看起来没超、实际请求已经顶到端点上限。
+        val plan = planCompact(
+            history = history,
+            compactThreshold = prefs.compactThreshold,
+            tokenBudget = tokenBudget,
+            realPromptTokens = realPromptTokens,
+            fixedTokens = estimateTokens(systemPrompt()) + toolSpecsTokens(),
+        )
+        if (plan == null) {
+            EngineLog.log(
+                "compact",
+                "skip chars=${historyChars(history)} thr=${effectiveCompactThreshold(prefs.compactThreshold, MIN_COMPACT_TARGET_CHARS)}" +
+                    "(set=${prefs.compactThreshold}) budget=$tokenBudget real=$realPromptTokens",
+            )
             return history
         }
-
-        // 压到一半：留出余量，避免每轮都贴着上限反复压缩
-        val targetChars = if (overBudget) tokenBudget else prefs.compactThreshold / 2
-        var acc = 0
-        var cut = history.size
-        for (i in history.indices.reversed()) {
-            acc += history[i].content.length + 64
-            if (acc > targetChars) { cut = i + 1; break }
-        }
-        // 向前找到第一个 user 消息作为切点（保证 tool 配对完整）
-        while (cut < history.size && history[cut].role != Role.USER) cut++
-        // 找不到 USER 切点（压缩后的历史以 SYSTEM 摘要开头，之后可能连着全是
-        // assistant/tool 交互——模型自主干活时用户并不再说话）：
-        // 此时 compressAt 会因 cut >= size 原样返回，调用方却以为压过了，
-        // 下一轮同样的 overBudget 判定再次触发，陷入「每轮重算、每轮压不动」，
-        // 历史持续增长直到端点报 400。
-        // 交给 autoCompactCut 给一个「总能成立」的兜底切点（含配对校验）。
-        if (cut >= history.size) {
-            val fallback = autoCompactCut(history.map { it.role })
-            if (fallback < 0) return history // 历史太短，确实不该压
-            cut = fallback
-        }
-        EngineLog.log("compact", "FIRE chars=$chars tooManyChars=$tooManyChars overBudget=$overBudget est=$estTokens real=$realPromptTokens cut=$cut before=${history.size}")
-        return compressAt(sessionId, history, cut)
+        if (plan.cut <= 0 || plan.cut >= history.size) return history
+        EngineLog.log(
+            "compact",
+            "FIRE chars=${plan.chars} tooManyChars=${plan.tooManyChars} overBudget=${plan.overBudget} " +
+                "est=${plan.estTokens} real=$realPromptTokens cut=${plan.cut} before=${history.size} target=${plan.targetChars}",
+        )
+        return compressAt(sessionId, history, plan.cut)
     }
 
     /**
@@ -393,10 +448,13 @@ class AgentEngine(
 
     /**
      * 手动压缩上下文：不必等到阈值，直接把较早的消息折成摘要。
-     * 保留最近约 1/3（至少 6 条），返回净减少的消息条数或 [COMPACT_TOO_FEW] / [COMPACT_NO_SAFE_CUT]。
+     * 保留最近约 1/3（至少 6 条），返回模型侧净减少的消息条数或 [COMPACT_TOO_FEW] / [COMPACT_NO_SAFE_CUT]。
      */
     fun compactNow(sessionId: Long): Int {
-        val history = repo.loadMessages(sessionId)
+        // 必须在「模型可见上下文」上算切点：loadMessages 含早已归档的原文，
+        // 在它上面切会把归档水位算错，压出重复摘要
+        val (upto, digest) = repo.compactState(sessionId)
+        val history = repo.loadContextMessages(sessionId, upto, digest)
         val cut = compactCutIndex(history.map { it.role })
         if (cut < 0) return cut
         val before = history.size
@@ -404,42 +462,110 @@ class AgentEngine(
         return (before - compacted.size).coerceAtLeast(0)
     }
 
-    /** 把 [0, cut) 折成一条 SYSTEM 摘要并落盘；cut 越界时原样返回 */
+    /**
+     * 把 [0, cut) 归档成一段摘要。
+     *
+     * **不删任何原文**：只推进 sessions.compact_upto 水位线，被归档的消息仍在 messages 表里，
+     * 界面与导出照常可读。旧实现这里调 replaceMessages 整表重写 = 物理删除历史。
+     *
+     * 摘要与已有摘要**累积合并**：连续多次压缩时，先前压过的内容不能被覆盖掉，
+     * 否则模型对最早的需求彻底失忆（用户翻得到原文，模型却不知道）。
+     *
+     * @return 新的模型可见上下文（摘要头 + 切点之后的原文）；cut 越界时原样返回
+     */
     private fun compressAt(sessionId: Long, history: MutableList<ChatMessage>, cut: Int): MutableList<ChatMessage> {
         if (cut <= 0 || cut >= history.size) return history
         val dropped = history.subList(0, cut)
-        
-        // 改进：结构化提取，而非盲目截断
-        // 旧版只是把每条消息截断到 180 字拼在一起，丢失了工具参数、文件路径、操作结果等关键信息
-        // 新版按「用户需求 / 执行过的操作 / 关键结论」三段式提取，保留对后续对话最有价值的上下文
+        // 上一轮留下的摘要头（未落库，id=0）也在 dropped 里，要续写而不是丢掉
+        val prevDigest = dropped.firstOrNull { isDigestHead(it) }?.content?.trim().orEmpty()
+        val body = dropped.filterNot { isDigestHead(it) }
+        if (body.isEmpty()) return history
+
+        val digest = buildDigest(prevDigest, body)
+
+        // 水位线取这批里最大的已落库 id：摘要头 id=0 不会污染它
+        val upto = dropped.maxOf { it.id }
+        if (upto <= 0) return history // 一条都没落库，推水位没意义
+        repo.setCompactState(sessionId, upto, digest)
+
+        val kept = history.subList(cut, history.size).toMutableList()
+        val compacted = mutableListOf<ChatMessage>()
+        compacted += ChatMessage(Role.SYSTEM, digest)
+        compacted += kept
+        return compacted
+    }
+
+    /**
+     * 生成归档摘要：结构化提取「用户需求 / 执行过的操作 / 关键结论」，并与旧摘要合并。
+     *
+     * 旧版只是把每条消息截断到 180 字拼在一起，丢失了工具参数、文件路径、操作结果等关键信息，
+     * 模型压缩后常出现「忘了改过哪个文件、忘了构建为什么失败」而重复劳动。
+     */
+    private fun buildDigest(prevDigest: String, dropped: List<ChatMessage>): String {
         val digest = StringBuilder()
-        digest.append("（以下是早期对话的结构化摘要，原文已省略）\n\n")
-        
+        digest.append("（以下是早期对话的归档摘要。原文仍保存在本机会话记录里，用户可以在界面上翻看，")
+        digest.append("但你当前上下文只包含摘要与之后的对话。）\n\n")
+
         // 1. 用户意图（保留完整首句，最多 200 字）
         val userIntents = dropped.filter { it.role == Role.USER && it.content.isNotBlank() }
             .map { it.content.trim().take(200) }
         if (userIntents.isNotEmpty()) {
             digest.append("## 用户提过的需求\n")
-            userIntents.forEach { digest.append("- $it\n") }
+            userIntents.takeLast(40).forEach { digest.append("- $it\n") }
             digest.append("\n")
         }
-        
+
+        // 1.5 改过的文件清单（按路径聚合，只算真正落盘成功的）
+        // 压缩最伤的是「我到底改过哪些文件」：旧版按时间序记「调用 write(x.kt)」，
+        // 一旦被 takeLast(30) 截断，模型就会回头重读、甚至把同一处改动再做一遍。
+        // 按路径聚合后信息密度高得多，且重复改动次数本身就是「别再动了」的信号。
+        val okByCallId = HashMap<String, Boolean>()
+        for (m in dropped) {
+            if (m.role == Role.TOOL && m.toolCallId != null) okByCallId[m.toolCallId] = m.toolOk
+        }
+        val writeOk = LinkedHashMap<String, Int>()
+        val writeFail = LinkedHashMap<String, Int>()
+        for (m in dropped) {
+            for (tc in m.toolCalls) {
+                if (tc.name != "write" && tc.name != "edit") continue
+                val p = safeOrNull("digest.writePath") { JSONObject(tc.arguments).optString("path") }
+                    .orEmpty().trim()
+                if (p.isEmpty()) continue
+                val ok = okByCallId[tc.id]
+                val bucket = if (ok == false) writeFail else writeOk
+                bucket[p] = (bucket[p] ?: 0) + 1
+            }
+        }
+        if (writeOk.isNotEmpty()) {
+            digest.append("## 已改过的文件（改动已落盘，不要重复读改）\n")
+            writeOk.entries.toList().takeLast(30).forEach { (p, n) ->
+                digest.append("- ").append(p)
+                if (n > 1) digest.append("（改了 ").append(n).append(" 次）")
+                digest.append('\n')
+            }
+            val failedOnly = writeFail.keys.filter { it !in writeOk }
+            if (failedOnly.isNotEmpty()) {
+                digest.append("未成功的改动：").append(failedOnly.take(10).joinToString("、")).append('\n')
+            }
+            digest.append("\n")
+        }
+
         // 2. 工具调用与结果（保留关键参数和结果摘要）
         val toolOps = mutableListOf<String>()
         for (m in dropped) {
             if (m.role == Role.ASSISTANT && m.toolCalls.isNotEmpty()) {
                 m.toolCalls.forEach { tc ->
-                    val args = runCatching { JSONObject(tc.arguments) }.getOrNull()
+                    val args = safeOrNull("digest.toolArgs") { JSONObject(tc.arguments) }
                     val keyArg = args?.let { a ->
-                        a.optString("path").ifBlank { 
-                            a.optString("command").ifBlank { 
-                                a.optString("url").ifBlank { 
-                                    a.optString("text").ifBlank { "" } 
-                                } 
-                            } 
+                        a.optString("path").ifBlank {
+                            a.optString("command").ifBlank {
+                                a.optString("url").ifBlank {
+                                    a.optString("text").ifBlank { "" }
+                                }
+                            }
                         }
                     } ?: ""
-                    toolOps.add("调用 ${tc.name}${if (keyArg.isNotBlank()) "($keyArg)" else ""}")
+                    toolOps.add("调用 ${tc.name}${if (keyArg.isNotBlank()) "(" + keyArg.take(120) + ")" else ""}")
                 }
             } else if (m.role == Role.TOOL) {
                 val ok = if (m.toolOk) "成功" else "失败"
@@ -452,7 +578,7 @@ class AgentEngine(
             toolOps.takeLast(30).forEach { digest.append("$it\n") } // 只保留最近30条，避免摘要本身过长
             digest.append("\n")
         }
-        
+
         // 3. 助手结论（最后几条assistant的结论性内容）
         val conclusions = dropped.filter { it.role == Role.ASSISTANT && it.toolCalls.isEmpty() && it.content.isNotBlank() }
             .takeLast(3)
@@ -461,14 +587,21 @@ class AgentEngine(
             digest.append("## 关键结论\n")
             conclusions.forEach { digest.append("- $it\n") }
         }
-        
-        val kept = history.subList(cut, history.size).toMutableList()
-        val compacted = mutableListOf<ChatMessage>()
-        compacted += ChatMessage(Role.SYSTEM, digest.toString())
-        compacted += kept
-        repo.replaceMessages(sessionId, compacted)
-        return compacted
+
+        // 4. 续写上一轮摘要：老的在前，新的在后，模型对最早的需求不会彻底失忆
+        if (prevDigest.isNotBlank()) {
+            digest.append("\n## 更早的归档摘要（保留自上一轮压缩）\n")
+            digest.append(prevDigest.take(MAX_DIGEST_CHARS / 2))
+        }
+        // 摘要本身也要有上限，否则反复压缩会把摘要养成新的巨型消息
+        return if (digest.length > MAX_DIGEST_CHARS) digest.substring(0, MAX_DIGEST_CHARS) else digest.toString()
     }
+
+    private companion object {
+        /** 归档摘要的字符上限：约 4k token，足够容纳需求与操作脉络，又不至于反噬上下文预算 */
+        const val MAX_DIGEST_CHARS = 12_000
+    }
+
 
     // ---------------- 主循环 ----------------
 
@@ -514,7 +647,9 @@ class AgentEngine(
             emit(AgentEvent.Progress(iterations, prefs.maxIterations))
 
             // 预算 = 上下文窗口的 85%，留 15% 给回复、工具定义与估算误差
-            val rawHistory = repo.loadMessages(sessionId)
+            // 只装「水位线之后」的消息：已归档的原文仍在库里，但不再进模型上下文
+            val (upto, digest) = repo.compactState(sessionId)
+            val rawHistory = repo.loadContextMessages(sessionId, upto, digest)
             val history = compactIfNeeded(sessionId, rawHistory, prefs.contextLimit * 85 / 100, lastPromptTokens)
             EngineLog.log("run", "iter=$iterations history ${rawHistory.size}->${history.size}")
             val messages = mutableListOf(ChatMessage(Role.SYSTEM, systemPrompt()))
@@ -701,8 +836,12 @@ class AgentEngine(
                             // 而 registry.execute 是 suspend 的，塞不进去
                             gate.acquire()
                             try {
+                                // 同参连败闸门：并行分支也要拦，否则模型一轮吐 4 个同样的失败调用照样放行
+                                // 必须在 gate 内判定：否则同批并发调用会一起看到旧计数、一起放行
+                                gateRepeatedFailure(c.id, c.name, c.arguments)?.let { return@async it }
                                 val t0 = System.currentTimeMillis()
                                 val r = registry.execute(c.name, c.arguments, c.id, rt)
+                                noteStreak(c.name, c.arguments, r.ok)
                                 // 耗时随结果落库，重开会话时间线仍显示真实毫秒而不是 0.0s
                                 r.copy(ms = System.currentTimeMillis() - t0)
                             } finally {
@@ -724,9 +863,17 @@ class AgentEngine(
                     val call = calls[i]
                     EngineLog.log("tool", "iter=$iterations start ${call.name}")
                     emit(AgentEvent.ToolStarted(call.name, previewOf(call.arguments)))
-                    val t0 = System.currentTimeMillis()
-                    val result = registry.execute(call.name, call.arguments, call.id, rt)
-                        .copy(ms = System.currentTimeMillis() - t0)
+                    // 同参连败闸门：不执行、直接把拦截结果当本次结果回给模型
+                    val blocked = gateRepeatedFailure(call.id, call.name, call.arguments)
+                    val result = if (blocked != null) {
+                        EngineLog.log("tool", "iter=$iterations blocked ${call.name} (repeat-fail)")
+                        blocked
+                    } else {
+                        val t0 = System.currentTimeMillis()
+                        registry.execute(call.name, call.arguments, call.id, rt)
+                            .copy(ms = System.currentTimeMillis() - t0)
+                    }
+                    if (blocked == null) noteStreak(call.name, call.arguments, result.ok)
                     Usage.recordTool(prefs, result.ok)
                     repo.appendMessage(sessionId, result.toToolMessage())
                     executed += result
@@ -872,9 +1019,10 @@ class AgentEngine(
      */
     private fun writeDiffFor(name: String, argsJson: String, rt: dev.jishu.agent.core.ToolRuntime): String {
         if (name != "write" && name != "edit") return ""
-        val args = runCatching { JSONObject(argsJson) }.getOrNull() ?: return ""
+        val args = safeOrNull("diff.args") { JSONObject(argsJson) } ?: return ""
         val path = args.optString("path").ifBlank { return "" }
-        return runCatching {
+        // diff 只是审批框里的「附赠信息」：算不出来就不显示，不能因此挡住工具执行
+        return safeOrNull("diff.preview") {
             val f = dev.jishu.agent.tools.resolvePath(rt, path)
             if (!f.isFile || f.length() > 2_000_000) return ""
             val old = f.readText()
@@ -890,14 +1038,62 @@ class AgentEngine(
             }
             if (old == fresh) return ""
             DiffUtil.preview(old, fresh)
-        }.getOrDefault("")
+        } ?: ""
     }
 
     /** 这些工具即使只读也串行：它们通过共享状态回传图片或驱动界面。 */
-    private val SERIAL_ONLY = setOf("screenshot", "ui_dump", "ui_action", "ui_find", "ui_status", "ui_guide", "ask_user", "http_request")
+    private val SERIAL_ONLY = setOf("screenshot", "ui_dump", "ui_action", "ui_find", "ui_status", "ui_guide", "ask_user")
 
     /** 只读工具的一次并发上限（见并行执行段注释） */
-    private val MAX_PARALLEL_TOOLS = 4
+    private val MAX_PARALLEL_TOOLS = 12
+
+    /**
+     * 同工具 + 同关键参数「连续失败」几次后，直接拦下不再执行。
+     *
+     * 动机：模型被失败结果打回后最常见的坏行为是「原样重试」——同一条 command、
+     * 同一个 path、同一个 url 再来一遍，把轮次和上下文全耗在死循环上。
+     * Models.java 里给失败结果附加的 FAIL_HINT 只是软提示，模型经常无视；
+     * 这里补一层硬闸：第 3 次同参调用直接不执行，并把拦截原因做成失败结果回给模型，
+     * 逼它换参数/换路径/换工具，或者把卡点告诉用户。
+     */
+    private val FAIL_STREAK_LIMIT = 2
+
+    /** 同参失败计数：key = 工具名 + 关键参数指纹，值 = 连续失败次数。成功一次即清零。 */
+    private val failStreak = ConcurrentHashMap<String, Int>()
+
+    /** 拦截结果的固定前缀。UI/日志/监督器可据此把「没真跑」和「跑失败了」区分开。 */
+    private val BLOCK_MARK = "【机枢拦截】"
+
+    private fun streakKey(name: String, argsJson: String): String =
+        name + "\u0000" + keyArgOf(name, argsJson)
+
+    /**
+     * 执行前闸门：同工具 + 同关键参数已经连续失败到阈值，就不再真的跑一遍。
+     *
+     * 返回 null 表示放行；返回 ToolResult 表示拦下，调用方直接把它当作本次结果。
+     * 拦截结果本身标 ok=false，模型下一轮会看到「已拦截」和替代建议，
+     * 比让它第三次撞同一堵墙省一整轮往返与一轮上下文。
+     */
+    private fun gateRepeatedFailure(callId: String, name: String, argsJson: String): ToolResult? {
+        val n = failStreak[streakKey(name, argsJson)] ?: 0
+        if (n < FAIL_STREAK_LIMIT) return null
+        val key = keyArgOf(name, argsJson).take(120)
+        return ToolResult(
+            callId = callId,
+            name = name,
+            ok = false,
+            output = BLOCK_MARK + "$name 用同一参数已连续失败 $n 次，本次未执行。" +
+                "同参重试不会改变结果。请改用别的参数/路径/工具，或把当前卡点告诉用户。" +
+                if (key.isNotBlank()) "\n被拦参数：$key" else "",
+        )
+    }
+
+    /** 成功清零、失败累加。key 与闸门完全一致。 */
+    private fun noteStreak(name: String, argsJson: String, ok: Boolean) {
+        val key = streakKey(name, argsJson)
+        if (ok) failStreak.remove(key)
+        else failStreak[key] = (failStreak[key] ?: 0) + 1
+    }
 
     /** 单步暂停的最长等待：10 分钟没人理就当作放弃 */
     private val STEP_TIMEOUT_MS = 600_000L
@@ -907,7 +1103,7 @@ class AgentEngine(
      * 与压缩摘要里的 keyArg 口径一致：取 path/command/url/text 第一个非空。
      */
     private fun keyArgOf(name: String, argsJson: String): String {
-        val args = runCatching { JSONObject(argsJson) }.getOrNull() ?: return ""
+        val args = safeOrNull("diff.args") { JSONObject(argsJson) } ?: return ""
         return args.optString("path").ifBlank {
             args.optString("command").ifBlank {
                 args.optString("url").ifBlank {

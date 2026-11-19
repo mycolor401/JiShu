@@ -16,13 +16,53 @@ def ksFile = rootProject.file('keystore.properties')
 //   1. version.properties 里 code 是唯一真源，每次构建取 max(已有值+1, 计算值)；
 //   2. 计算值 = BASE + git 提交数；properties 缺失则 BASE 兜底；
 //   3. 无论哪条路径，得到的值都不小于已有值，只增不减。
+//
+// 【2026-11-18 补】原来第 2 条的「BASE 兜底」本身就是坑：properties 一丢，
+// 算出 1000，而线上已经 1048，降级直接装不上。现在兜底改为双真源取大：
+//   max(BASE + git 提交数, Download 里历史产物的最大 code + 1)
+// Download 产物名是「这台机器真实出过什么包」的客观记录，不受文件丢失影响。
 // ---------------------------------------------------------------------------
 def vpf = rootProject.file('version.properties')
-def vprops = new Properties()
-if (vpf.exists()) {
-    vpf.withInputStream { vprops.load(it) }
+def vpfBak = rootProject.file('version.properties.bak')
+def readProps = { File f ->
+    def p = new Properties()
+    if (f != null && f.exists()) {
+        f.withInputStream { p.load(it) }
+    }
+    return p
 }
-def prevCode = (vprops.getProperty('code') ?: '0').toInteger()
+def vprops = readProps(vpf)
+// 主文件与备份同时读、取较大值：单个文件被 clean / 误删也不至于回退版本号。
+def prevCode = 0
+[vpf, vpfBak].each { f ->
+    def raw = readProps(f).getProperty('code')
+    if (raw != null && raw.trim().isInteger()) {
+        prevCode = Math.max(prevCode, raw.trim().toInteger())
+    }
+}
+
+// version.properties 可能被误删、或 clean 时被清掉。此时不能回退成 BASE(1000)：
+// 线上早已到 1048，回退包会被系统以「降级」为由拒装，只能卸载重装、丢会话与设置。
+// 第二真源＝/sdcard/Download 里历次产物名 JiShu-v{name}({code}).apk 的最大 code，
+// 它是「这台机器实际出过什么包」的客观记录，不受文件丢失影响。
+def downloadMaxCode() {
+    def dir = new File('/sdcard/Download')
+    if (!dir.isDirectory()) return 0
+    def max = 0
+    def apks = dir.listFiles({ f ->
+        // 注意：=~ 返回 Matcher，非空对象在 Groovy 里恒为真，过滤器会失效；
+        // 这里必须用 ==~（整体匹配）拿到真正的 boolean。
+        f.isFile() && f.name ==~ /JiShu-v.+\(\d+\)\.apk/
+    } as FileFilter)
+    apks?.each { f ->
+        def m = (f.name =~ /\((\d+)\)\.apk$/)
+        if (m.find()) {
+            def n = m.group(1).toInteger()
+            if (n > max) max = n
+        }
+    }
+    return max
+}
 
 def gitCommitCount() {
     try {
@@ -41,7 +81,8 @@ def gitCommitCount() {
 
 // BASE 让版本号从 1000 起算：比历史任何一次 git 提交数都大，也不受时间戳污染。
 def BASE_VERSION_CODE = 1000
-def computedCode = BASE_VERSION_CODE + gitCommitCount()
+def fromDownload = downloadMaxCode()
+def computedCode = Math.max(BASE_VERSION_CODE + gitCommitCount(), fromDownload > 0 ? fromDownload + 1 : 0)
 
 // 只在真正出包时才消耗版本号：跑 test/tasks/clean 不该让 versionCode 白涨。
 // startParameter 在配置阶段就能拿到用户敲的任务名，据此判断即可。
@@ -55,6 +96,8 @@ if (isPackagingBuild) {
     vprops.setProperty('code', buildCode.toString())
     vprops.setProperty('appliedAt', new Date().format('yyyy-MM-dd HH:mm:ss'))
     vpf.withOutputStream { vprops.store(it, 'Auto-incremented by gradle build. Do not edit code by hand.') }
+    // 同步写一份备份，主文件被 clean 或误删时还能从 version.properties.bak 恢复。
+    vpfBak.withOutputStream { vprops.store(it, 'Mirror of version.properties. Auto-written, do not edit.') }
     println "[JiShu] versionCode=$buildCode (prev=$prevCode, computed=$computedCode)"
 } else {
     // 非出包任务用「文件里的值」且不回写：保证 versionCode 与上次真实出包一致，
@@ -118,8 +161,15 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled false
-            shrinkResources false
+            // R8：APK 24.4MB -> 10.3MB（dex 14.87MB/10个 -> 1.98MB/1个），
+            // 冷启动 1023ms -> 271ms。dex 是压缩后体积的 63.9%，是唯一值得压的部分；
+            // assets 里 rootfs-tools.bin/git-bin.tar/busybox 共 7.8MB 是功能性载荷。
+            minifyEnabled true
+            shrinkResources true
+            // 规则文件里每条都对应一个真实的字符串/反射访问点，不是全量保留，
+            // 详见 app/proguard-rules.pro 顶部注释。
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                          'proguard-rules.pro'
             signingConfig signingConfigs.release
         }
         debug {

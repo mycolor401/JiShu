@@ -4,6 +4,7 @@ import dev.jishu.agent.core.COMPACT_NO_SAFE_CUT
 import dev.jishu.agent.core.COMPACT_TOO_FEW
 import dev.jishu.agent.core.Role
 import dev.jishu.agent.core.compactCutIndex
+import dev.jishu.agent.core.effectiveCompactThreshold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,5 +74,23 @@ class CompactLogicTest {
         assertEquals(Role.USER, roles[cut])
         // 保留区里 TOOL 必须紧跟在其 ASSISTANT 之后，不会成为首条
         assertTrue("保留区首条不能是 TOOL", roles[cut] != Role.TOOL)
+    }
+
+    @Test
+    fun `阈值小于目标量时触发线被抬高`() {
+        // 用户在设置里把阈值填到 8000（下限），但目标量保底 24000：
+        // 若仍按 8000 触发，压完还剩 24000 > 8000，下一轮必再压一次，
+        // 每轮只挤掉一两条 → 摘要被反复重写而历史不动（实测 cut=1 before=98）。
+        // 触发线必须抬到目标量之上，并留 20% 余量。
+        val t = effectiveCompactThreshold(8000, 24_000L)
+        assertEquals(28_800L, t)
+        assertTrue("触发线必须在目标量之上", t > 24_000L)
+    }
+
+    @Test
+    fun `阈值大于目标量时原样使用`() {
+        // 常见配置：阈值 128000、目标 70400 → 用户填的阈值更晚触发，尊重它
+        val t = effectiveCompactThreshold(128_000, 70_400L)
+        assertEquals(128_000L, t)
     }
 }

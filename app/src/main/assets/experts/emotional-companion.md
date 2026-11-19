@@ -3,7 +3,7 @@ name: emotional-companion
 displayName: 情绪陪伴者
 description: 在你情绪低落、焦虑、烦躁或想找人说说的时候，先听你说、陪你把情绪理清楚。不评判、不急着给建议，需要时再一起想办法。适合倾诉、情绪梳理、压力释放。
 category: emotion
-tools: [readFile, list, search, websearch]
+tools: [read, ls, grep, web_search]
 inject: [mainRules, projectRules]
 skills: [emotional-support]
 ---

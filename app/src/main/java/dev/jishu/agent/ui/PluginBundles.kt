@@ -47,7 +47,7 @@ val PLUGIN_BUNDLES = listOf(
         skills = listOf(
             BundleSkill("python-run", "# Python 运行\n\n用 `python3 脚本.py` 跑脚本，`python3 -c \"代码\"` 跑单行。装包用 `pip3 install 包名`。注意本机 python3 是 3.9，numpy 2.0.2 已预装，scipy 不可用。"),
             BundleSkill("uv-env", "# uv 环境管理\n\n用 uv 管 Python 环境和依赖：`uv venv` 建虚拟环境，`uv pip install 包` 装包，`uv run 脚本.py` 在环境里跑。比 pip 快很多，适合快速搭 AI 实验环境。"),
-            BundleSkill("data-analysis", "# 数据分析\n\n用 pandas/numpy 做数据分析：读 CSV 用 `pd.read_csv`，分组聚合用 `groupby`，画图用 matplotlib。注意 scipy 不可用，统计检验要手写或换 scikit-learn。"),
+            BundleSkill("pandas-analysis", "# pandas 数据分析\n\n用 pandas/numpy 做数据分析：读 CSV 用 `pd.read_csv`，分组聚合用 `groupby`，画图用 matplotlib。注意 scipy 不可用，统计检验要手写或换 scikit-learn。详细分析流程见技能 `data-analysis`。"),
         ),
     ),
     PluginBundle(

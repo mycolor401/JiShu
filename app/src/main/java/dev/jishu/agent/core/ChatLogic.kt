@@ -71,17 +71,76 @@ const val COMPACT_NO_SAFE_CUT = -2
  */
 fun autoCompactCut(roles: List<Role>, keep: Int = 6): Int {
     if (roles.size <= keep) return -1
-    var cut = roles.size
     // 从尾部往前数 keep 条，作为退化切点的起点
-    cut = (roles.size - keep).coerceAtLeast(1)
-    // 优先找 USER：从退化点往前扫，找到第一个 USER 就用它（切得更早、摘要更完整）
-    for (i in cut downTo 0) {
+    var cut = (roles.size - keep).coerceAtLeast(1)
+    // 下限：一次压缩最多折掉 2/3，至少留 1/3 原文在模型上下文里。
+    // 无下限地往前扫 USER 会退化成「切到会话最早那条 USER」—— 一个 agent 会话往往只在
+    // 开头说过一句话，于是切点直接落到 index 1，一次把几十轮干活全部折成摘要；
+    // 实测日志里 `cut=120 before=121` 就是这么来的，模型下一轮对整个任务彻底失忆。
+    val floor = maxOf(1, roles.size / 3)
+    // 优先找 USER（摘要语义更整齐），但只在 [floor, 退化点] 之间找
+    for (i in cut downTo floor) {
         if (roles[i] == Role.USER) { cut = i; break }
     }
-    // 配对校验：切点不能紧跟在带 tool_calls 的 assistant 之后
-    // （roles 里看不出 tool_calls，用「前一条是 assistant 且后一条是 TOOL」近似判断）
-    while (cut in 1 until roles.size && roles[cut - 1] == Role.ASSISTANT && roles[cut] == Role.TOOL) cut--
-    return cut.coerceIn(1, roles.size - 1)
+    val snapped = snapCompactCut(roles, cut, minKeep = 1)
+    if (snapped < 0) return snapped
+    if (snapped >= floor) return snapped
+    // 配对校验把切点一路推到了 floor 之前（说明尾部全是 TOOL）：从 floor 之后重新找落点
+    val safe = snapCompactCut(roles, maxOf(floor, roles.size - keep), minKeep = 1)
+    return if (safe > 0) safe else snapped
+}
+
+/**
+ * 把「按体积算出来的切点」修正成 API 能接受的位置。
+ *
+ * 只有一条硬约束：**保留区首条不能是 TOOL**。
+ * TOOL 消息必须紧跟在带 tool_calls 的 assistant 之后，保留区以 TOOL 开头就是孤儿结果，
+ * 端点会直接 400；而归档段整体被摘要替换、不再发送，所以它末尾是什么都无所谓。
+ *
+ * 历史实现把「切点必须落在 USER 上」当成硬约束，遇到 agent 连续干活的会话
+ * （user 只在开头说过一句话，之后全是 assistant→tool 交替）时一路回退到 index 1，
+ * 再被摘要头挡住 → 每轮都打 FIRE 日志但 history 一条不减，压缩彻底失效，
+ * 历史涨到端点报 400 为止。现在只保配对、不苛求 USER。
+ *
+ * @param cut 期望切点（按体积算出来的）
+ * @param minKeep 尾部至少保留多少条，防止一次压空
+ * @return 可用切点；无法给出安全切点时返回 -1
+ */
+fun snapCompactCut(roles: List<Role>, cut: Int, minKeep: Int = 4): Int {
+    if (roles.isEmpty()) return -1
+    val maxCut = roles.size - minKeep.coerceAtLeast(1)
+    if (maxCut < 1) return -1
+    var c = cut.coerceIn(1, maxCut)
+    // 优先往前挪（多留几条原文）：保留区以 USER / ASSISTANT / SYSTEM 开头都合法
+    while (c >= 1 && roles[c] == Role.TOOL) c--
+    if (c >= 1) return c
+    // 前面全是 TOOL（会话一开头就是工具结果，极少见）：只能往后推
+    c = cut.coerceIn(1, maxCut)
+    while (c < maxCut && roles[c] == Role.TOOL) c++
+    return if (c in 1..maxCut && roles[c] != Role.TOOL) c else -1
+}
+
+/**
+ * 自动压缩的真实触发阈值。
+ *
+ * 为什么不能直接用用户填的「压缩阈值」触发：目标量有下限 [targetChars]（见
+ * MIN_COMPACT_TARGET_CHARS），压完要留够上下文，所以目标量可能**大于**阈值本身
+ * （用户把阈值填成 8000、上下文窗口却开到 256k 时必然如此）。
+ * 这种情况下「超阈值就压」会变成：压完还剩 24000 字 > 8000，下一轮又超，
+ * 于是每轮都压一次、每轮只挤掉一两条消息，摘要被反复重写，历史纹丝不动，
+ * 日志表现为连续几十行 `FIRE ... cut=1 before=98`。
+ *
+ * 修法是把触发线抬到「目标量 + 20% 余量」之上：阈值只决定**最早**什么时候开始压，
+ * 不能早到压完之后仍然越线。
+ *
+ * @param threshold 用户设置的字符阈值（设置页「压缩阈值」）
+ * @param targetChars 本次压缩的目标保留量（已含下限）
+ * @return 实际用于判定的阈值，恒 ≥ [threshold]
+ */
+fun effectiveCompactThreshold(threshold: Int, targetChars: Long): Long {
+    val floor = threshold.toLong()
+    val withMargin = targetChars + targetChars / 5
+    return if (floor > withMargin) floor else withMargin
 }
 
 /**

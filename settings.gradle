@@ -1,6 +1,14 @@
+// 仓库顺序：本地 /opt/maven-repo（离线预置）→ 阿里云国内镜像 → 官方源兜底。
+// 为什么不用 google()/mavenCentral() 打头：dl.google.com 在本机容器内频繁
+// "Temporary failure in name resolution" / Read timed out，AGP 那一大批 jar
+// 全部下载失败，构建在配置阶段就死了。阿里云镜像走 IPv4，实测稳定。
+// 官方源留在最后：镜像缺某个 artifact 时仍能兜住，不至于直接失败。
 pluginManagement {
     repositories {
         maven { url '/opt/maven-repo' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
         google()
         mavenCentral()
     }
@@ -9,6 +17,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         maven { url '/opt/maven-repo' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
         google()
         mavenCentral()
     }

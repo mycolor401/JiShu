@@ -1,6 +1,7 @@
 package dev.jishu.agent.llm
 
 import dev.jishu.agent.core.ChatMessage
+import dev.jishu.agent.core.Http
 import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.ToolCall
@@ -11,11 +12,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -171,61 +175,44 @@ class OpenAiClient(private val prefs: Prefs) {
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
     ): Flow<StreamEvent> = callbackFlow {
-        val body = JSONObject().apply {
-            put("model", prof.model)
-            put("stream", true)
-            put("messages", JSONArray().apply { dev.jishu.agent.core.sanitizeHistory(messages).forEach { put(it.toApiJson()) } })
-            if (tools.isNotEmpty()) {
-                put("tools", JSONArray().apply { tools.forEach { put(it.toApiJson()) } })
-                put("tool_choice", "auto")
+        // strict=true 时用「只保留纯文本」的历史重建请求体，仅在 400 自愈时使用。
+        fun buildReq(strict: Boolean): Request {
+            val history = if (strict) dev.jishu.agent.core.sanitizeHistoryStrict(messages)
+                          else dev.jishu.agent.core.sanitizeHistory(messages)
+            val body = JSONObject().apply {
+                put("model", prof.model)
+                put("stream", true)
+                put("messages", JSONArray().apply { history.forEach { put(it.toApiJson()) } })
+                if (tools.isNotEmpty()) {
+                    put("tools", JSONArray().apply { tools.forEach { put(it.toApiJson()) } })
+                    put("tool_choice", "auto")
+                }
+                put("temperature", 0.3)
+                // 思考等级：off 时完全不发（走端点默认），开启时按端点方言翻译
+                // 注意 JSONObject().apply{} 里的 this 就是 body，直接传给翻译函数即可
+                applyThinking(this, prefs.thinkingLevel, prof.baseUrl)
             }
-            put("temperature", 0.3)
-            // 思考等级：off 时完全不发（走端点默认），开启时按端点方言翻译
-            // 注意 JSONObject().apply{} 里的 this 就是 body，直接传给翻译函数即可
-            applyThinking(this, prefs.thinkingLevel, prof.baseUrl)
+            return Request.Builder()
+                .url(endpoint(prof.baseUrl))
+                .addHeader("Authorization", "Bearer ${prof.apiKey}")
+                .addHeader("Content-Type", "application/json")
+                .addHeader("Accept", "text/event-stream")
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
         }
 
-        val req = Request.Builder()
-            .url(endpoint(prof.baseUrl))
-            .addHeader("Authorization", "Bearer ${prof.apiKey}")
-            .addHeader("Content-Type", "application/json")
-            .addHeader("Accept", "text/event-stream")
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        // 建连阶段重试：429（限流）和 5xx（服务端抖动）值得再试几次，
-        // 直接抛给用户只会得到一条看不懂的报错。
-        var attempt = 0
-        var resp: okhttp3.Response? = null
-        var lastError = ""
-        while (attempt <= MAX_RETRY) {
-            val call = http.newCall(req)
-            try {
-                val r = call.execute()
-                if (r.isSuccessful) { resp = r; break }
-                val code = r.code
-                val errBody = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
-                val retryAfter = r.header("Retry-After")?.trim()?.toLongOrNull()
-                r.close()
-                lastError = friendlyHttpError(code, errBody)
-                if (!retryable(code) || attempt == MAX_RETRY) break
-                val waitMs = retryAfter?.let { Math.min(it, 30L) * 1000 } ?: backoffMs(attempt)
-                attempt++
-                trySend(StreamEvent.Retry("${httpLabel(code)}，${waitMs / 1000}s 后重试（第 $attempt 次）"))
-                delay(waitMs)
-            } catch (e: java.io.IOException) {
-                lastError = "网络请求失败：${e.message ?: e.javaClass.simpleName}"
-                if (attempt == MAX_RETRY) break
-                val waitMs = backoffMs(attempt)
-                attempt++
-                trySend(StreamEvent.Retry("连接失败，${waitMs / 1000}s 后重试（第 $attempt 次）"))
-                delay(waitMs)
-            }
-        }
-
-        val streamResp = resp
+        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连，
+        // 否则用户点「停止」后得等满 readTimeout(300s) 才真正退出。
+        var activeCall: okhttp3.Call? = null
+        val conn = executeWithRetry(
+            req = buildReq(false),
+            onCall = { activeCall = it },
+            onRetryHint = { trySend(StreamEvent.Retry(it)) },
+            rebuildOn400 = { buildReq(true) },
+        )
+        val streamResp = conn.response
         if (streamResp == null) {
-            trySend(StreamEvent.Failure(lastError.ifBlank { "网络请求失败" }))
+            trySend(StreamEvent.Failure(conn.error.ifBlank { "网络请求失败" }))
             close()
             return@callbackFlow
         }
@@ -246,7 +233,8 @@ class OpenAiClient(private val prefs: Prefs) {
                 if (line.isEmpty() || !line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
                 if (payload == "[DONE]") break
-                val obj = runCatching { JSONObject(payload) }.getOrNull()
+                // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
+                val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
 
                 obj.optJSONObject("usage")?.let { u ->
@@ -340,7 +328,11 @@ class OpenAiClient(private val prefs: Prefs) {
             )
         )
         close()
-        awaitClose { runCatching { streamResp.close() } }
+        awaitClose {
+            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
+            runCatching { activeCall?.cancel() }
+            runCatching { streamResp.close() }
+        }
     }.flowOn(Dispatchers.IO)
 
     private fun streamAnthropic(
@@ -348,7 +340,10 @@ class OpenAiClient(private val prefs: Prefs) {
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
     ): Flow<StreamEvent> = callbackFlow {
-        val clean = dev.jishu.agent.core.sanitizeHistory(messages)
+        // 把「构建 messages 数组 + 请求体」封成函数：400 自愈时能用纯文本历史重建一份再发。
+        fun buildReq(strict: Boolean): Request {
+        val clean = if (strict) dev.jishu.agent.core.sanitizeHistoryStrict(messages)
+                    else dev.jishu.agent.core.sanitizeHistory(messages)
         val systemBuf = StringBuilder()
         val outMsgs = JSONArray()
         val toolResultBuf = ArrayList<JSONObject>()
@@ -413,7 +408,7 @@ class OpenAiClient(private val prefs: Prefs) {
             }
         }
 
-        val req = Request.Builder()
+        return Request.Builder()
             .url(anthropicEndpoint(prof.baseUrl))
             .addHeader("x-api-key", prof.apiKey)
             .addHeader("anthropic-version", "2023-06-01")
@@ -421,36 +416,19 @@ class OpenAiClient(private val prefs: Prefs) {
             .addHeader("Accept", "text/event-stream")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-
-        var attempt = 0
-        var resp: okhttp3.Response? = null
-        var lastError = ""
-        while (attempt <= MAX_RETRY) {
-            try {
-                val r = http.newCall(req).execute()
-                if (r.isSuccessful) { resp = r; break }
-                val code = r.code
-                val errBody = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
-                r.close()
-                lastError = friendlyHttpError(code, errBody)
-                if (!retryable(code) || attempt == MAX_RETRY) break
-                val waitMs = backoffMs(attempt)
-                attempt++
-                trySend(StreamEvent.Retry("${httpLabel(code)}，${waitMs / 1000}s 后重试（第 $attempt 次）"))
-                delay(waitMs)
-            } catch (e: java.io.IOException) {
-                lastError = "网络请求失败：${e.message ?: e.javaClass.simpleName}"
-                if (attempt == MAX_RETRY) break
-                val waitMs = backoffMs(attempt)
-                attempt++
-                trySend(StreamEvent.Retry("连接失败，${waitMs / 1000}s 后重试（第 $attempt 次）"))
-                delay(waitMs)
-            }
         }
 
-        val streamResp = resp
+        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
+        var activeCall: okhttp3.Call? = null
+        val conn = executeWithRetry(
+            req = buildReq(false),
+            onCall = { activeCall = it },
+            onRetryHint = { trySend(StreamEvent.Retry(it)) },
+            rebuildOn400 = { buildReq(true) },
+        )
+        val streamResp = conn.response
         if (streamResp == null) {
-            trySend(StreamEvent.Failure(lastError.ifBlank { "网络请求失败" }))
+            trySend(StreamEvent.Failure(conn.error.ifBlank { "网络请求失败" }))
             close()
             return@callbackFlow
         }
@@ -473,7 +451,8 @@ class OpenAiClient(private val prefs: Prefs) {
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
                 if (payload == "[DONE]") break
-                val obj = runCatching { JSONObject(payload) }.getOrNull()
+                // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
+                val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
 
                 when (curEvent) {
@@ -551,7 +530,11 @@ class OpenAiClient(private val prefs: Prefs) {
             truncated = interrupted || reason == "length",
         ))
         close()
-        awaitClose { runCatching { streamResp.close() } }
+        awaitClose {
+            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
+            runCatching { activeCall?.cancel() }
+            runCatching { streamResp.close() }
+        }
     }.flowOn(Dispatchers.IO)
 
     /**
@@ -564,7 +547,10 @@ class OpenAiClient(private val prefs: Prefs) {
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
     ): Flow<StreamEvent> = callbackFlow {
-        val clean = dev.jishu.agent.core.sanitizeHistory(messages)
+        // 400 自愈时可重建：strict=true 时丢弃工具调用与结果，只保留纯文本历史。
+        fun buildReq(strict: Boolean): Request {
+        val clean = if (strict) dev.jishu.agent.core.sanitizeHistoryStrict(messages)
+                    else dev.jishu.agent.core.sanitizeHistory(messages)
         val instructions = StringBuilder()
         val input = JSONArray()
 
@@ -619,43 +605,26 @@ class OpenAiClient(private val prefs: Prefs) {
             }
         }
 
-        val req = Request.Builder()
+        return Request.Builder()
             .url(responsesEndpoint(prof.baseUrl))
             .addHeader("Authorization", "Bearer ${prof.apiKey}")
             .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "text/event-stream")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-
-        var attempt = 0
-        var resp: okhttp3.Response? = null
-        var lastError = ""
-        while (attempt <= MAX_RETRY) {
-            try {
-                val r = http.newCall(req).execute()
-                if (r.isSuccessful) { resp = r; break }
-                val code = r.code
-                val errBody = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
-                r.close()
-                lastError = friendlyHttpError(code, errBody)
-                if (!retryable(code) || attempt == MAX_RETRY) break
-                val waitMs = backoffMs(attempt)
-                attempt++
-                trySend(StreamEvent.Retry("${httpLabel(code)}，${waitMs / 1000}s 后重试（第 $attempt 次）"))
-                delay(waitMs)
-            } catch (e: java.io.IOException) {
-                lastError = "网络请求失败：${e.message ?: e.javaClass.simpleName}"
-                if (attempt == MAX_RETRY) break
-                val waitMs = backoffMs(attempt)
-                attempt++
-                trySend(StreamEvent.Retry("连接失败，${waitMs / 1000}s 后重试（第 $attempt 次）"))
-                delay(waitMs)
-            }
         }
 
-        val streamResp = resp
+        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
+        var activeCall: okhttp3.Call? = null
+        val conn = executeWithRetry(
+            req = buildReq(false),
+            onCall = { activeCall = it },
+            onRetryHint = { trySend(StreamEvent.Retry(it)) },
+            rebuildOn400 = { buildReq(true) },
+        )
+        val streamResp = conn.response
         if (streamResp == null) {
-            trySend(StreamEvent.Failure(lastError.ifBlank { "网络请求失败" }))
+            trySend(StreamEvent.Failure(conn.error.ifBlank { "网络请求失败" }))
             close()
             return@callbackFlow
         }
@@ -676,7 +645,8 @@ class OpenAiClient(private val prefs: Prefs) {
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
                 if (payload == "[DONE]") break
-                val obj = runCatching { JSONObject(payload) }.getOrNull()
+                // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
+                val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
                 val type = obj.safeStr("type")
 
@@ -753,8 +723,72 @@ class OpenAiClient(private val prefs: Prefs) {
             truncated = interrupted || reason == "length",
         ))
         close()
-        awaitClose { runCatching { streamResp.close() } }
+        awaitClose {
+            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
+            runCatching { activeCall?.cancel() }
+            runCatching { streamResp.close() }
+        }
     }.flowOn(Dispatchers.IO)
+
+    /** 建连结果：成功时给 response，失败时给用户能看懂的原因。 */
+    private class Conn(val response: okhttp3.Response?, val error: String)
+
+    /**
+     * 建连阶段的重试：429（限流）和 5xx（服务端抖动）值得再试几次，
+     * 直接抛给用户只会得到一条看不懂的报错。
+     *
+     * 三处流式协议（chat/completions、anthropic/messages、responses）原本各抄了一份循环，
+     * 结果只有第一份处理 Retry-After、其余两份漏了，改一处还得记着改另外两处。
+     * 统一到这里，公共行为只写一遍。
+     *
+     * @param onCall 每次真正发起请求前回调，调用方拿它存 cancel 句柄，用户点「停止」时能立刻掐断。
+     * @param onRetryHint 每次重试前回调一句进度文案。
+     * @param rebuildOn400 400 自愈：历史里有孤立的 tool_call / tool_result 时服务端直接拒收，
+     *   这里给调用方一次机会用「降级历史」重建请求再发一次。只做一次，避免死循环。
+     */
+    private suspend fun executeWithRetry(
+        req: Request,
+        onCall: (okhttp3.Call) -> Unit = {},
+        onRetryHint: (String) -> Unit = {},
+        rebuildOn400: (() -> Request)? = null,
+    ): Conn {
+        var attempt = 0
+        var curReq = req
+        var healed = false
+        while (true) {
+            val call = http.newCall(curReq)
+            onCall(call)
+            try {
+                val r = call.execute()
+                if (r.isSuccessful) return Conn(r, "")
+                val code = r.code
+                val errBody = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
+                val retryAfter = r.header("Retry-After")?.trim()?.toLongOrNull()
+                r.close()
+                val error = friendlyHttpError(code, errBody)
+                // 400 且带降级重建器：用「丢弃工具调用」的纯文本历史再试一次。
+                if (code == 400 && !healed && rebuildOn400 != null) {
+                    healed = true
+                    onRetryHint("历史结构与服务端不兼容，已降级上下文重试")
+                    curReq = rebuildOn400()
+                    continue
+                }
+                if (!retryable(code) || attempt == MAX_RETRY) return Conn(null, error)
+                // 服务端给了 Retry-After 就听它的（封顶 30s），没给才用指数退避。
+                val waitMs = retryAfter?.let { minOf(it, 30L) * 1000 } ?: backoffMs(attempt)
+                attempt++
+                onRetryHint("${httpLabel(code)}，${waitMs / 1000}s 后重试（第 $attempt 次）")
+                delay(waitMs)
+            } catch (e: java.io.IOException) {
+                val error = "网络请求失败：${e.message ?: e.javaClass.simpleName}"
+                if (attempt == MAX_RETRY) return Conn(null, error)
+                val waitMs = backoffMs(attempt)
+                attempt++
+                onRetryHint("连接失败，${waitMs / 1000}s 后重试（第 $attempt 次）")
+                delay(waitMs)
+            }
+        }
+    }
 
     private companion object {
         /**
@@ -764,14 +798,7 @@ class OpenAiClient(private val prefs: Prefs) {
          * 90 秒太短会把正常的长时间思考误判断线。
          * lazy 保证只在第一次真正用到时才建，且线程安全。
          */
-        val sharedHttp: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(300, TimeUnit.SECONDS)
-                .writeTimeout(60, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .build()
-        }
+        val sharedHttp: OkHttpClient get() = Http.llm
 
         /** 建连阶段最多重试次数（不含首次请求）。 */
         const val MAX_RETRY = 3

@@ -1,6 +1,12 @@
+// 仓库与本仓库的 settings.gradle 保持一致：本地离线仓 → 阿里云镜像 → 官方兜底。
+// buildscript 的 classpath（AGP / Kotlin 插件）在配置阶段就要解析，
+// 这里若还写 google() 打头，dl.google.com 解析失败会让整个构建起不来。
 buildscript {
     repositories {
         maven { url '/opt/maven-repo' }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
         google()
         mavenCentral()
     }

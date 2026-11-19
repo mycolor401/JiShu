@@ -6,8 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import dev.jishu.agent.gui.A11yService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -94,10 +97,10 @@ class UiActionTool : Tool {
         }
         val autoSnap = args.optBoolean("auto_snapshot", true)
         if (!autoSnap) return result
-        val snap = runCatching {
+        val snap = safeOrNull("ui.snapshot") {
             kotlinx.coroutines.delay(350)
             svc.dumpTree(60)
-        }.getOrNull()
+        }
         if (snap.isNullOrBlank()) return result
         return result + "\n\n【操作后界面快照，已自动读取】\n" + snap
     }
@@ -131,23 +134,23 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
         // 只留最近 12 张，截图会很快把磁盘占满
         runCatching {
             dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(12)?.forEach { it.delete() }
-        }
+        }.onFailure { Safe.warn("shot.cleanup", it) }
         val f = File(dir, "shot_${System.currentTimeMillis()}.png")
         var how = "无障碍截图"
-        var ok = runCatching { A11yService.instance?.captureScreen(f) == true }.getOrDefault(false)
+        var ok = safe("shot.a11y", false) { A11yService.instance?.captureScreen(f) == true }
 
         if (!ok) {
             how = "screencap(root)"
-            val out = runCatching {
+            val out = safeOrNull("shot.screencapRoot") {
                 rt.shell("screencap -p ${f.absolutePath} && chmod 666 ${f.absolutePath}", true, 25, null)
-            }.getOrNull()
+            }
             ok = out != null && out.code == 0 && f.length() > 0L
         }
         if (!ok) {
             how = "screencap(app)"
-            val out = runCatching {
+            val out = safeOrNull("shot.screencapApp") {
                 rt.shell("screencap -p ${f.absolutePath} && chmod 666 ${f.absolutePath}", false, 25, null)
-            }.getOrNull()
+            }
             ok = out != null && out.code == 0 && f.length() > 0L
         }
         if (!ok) {
@@ -164,7 +167,7 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
         var target = f
         var gridNote = ""
         if (args.optBoolean("grid", true)) {
-            val g = runCatching { withGrid(f, screenW, screenH) }.getOrNull()
+            val g = safeOrNull("shot.grid") { withGrid(f, screenW, screenH) }
             if (g != null) {
                 target = g
                 gridNote = "已叠加 ${GRID_STEP}px 网格（网格数字=屏幕坐标，可直接用于 click_xy）。\n"
@@ -177,7 +180,7 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
 
         val sb = StringBuilder("已截屏（$how，${screenW}x${screenH}）。${gridNote}画面已作为图片附在下一轮消息中。\n文件：${target.absolutePath}")
         if (args.optBoolean("with_nodes", false)) {
-            val nodes = runCatching { A11yService.instance?.dumpTree(60) }.getOrNull()
+            val nodes = safeOrNull("shot.nodes") { A11yService.instance?.dumpTree(60) }
             if (!nodes.isNullOrBlank()) sb.append("\n\n控件树摘要：\n").append(nodes.take(3000))
         }
         if (list.size >= 3) sb.append("\n（本轮截图已达 3 张上限，后续截图不再附图，请先用 ui_dump 缩小范围。）")
@@ -242,7 +245,7 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
         val dst = File(src.parentFile, src.nameWithoutExtension + "_grid.jpg")
         val ok = runCatching {
             dst.outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-        }.isSuccess
+        }.onFailure { Safe.warn("ui.grid.save:${dst.name}", it) }.isSuccess
         out.recycle()
         return if (ok && dst.length() > 0) dst else null
     }
@@ -318,7 +321,7 @@ class UiStatusTool : Tool {
         sb.append("无障碍服务已连接：").append(if (svc != null) "是" else "否").append('\n')
         if (svc != null) {
             sb.append("当前窗口包名：").append(svc.currentWindowPackage()).append('\n')
-            val n = runCatching { svc.findNodes("", "", "", 1) }.getOrNull()
+            val n = safeOrNull("ui.status.probe") { svc.findNodes("", "", "", 1) }
             sb.append("可读取窗口内容：").append(if (n != null) "是" else "否（自绘界面可改用 screenshot）").append('\n')
         }
         if (!enabled) {
@@ -346,12 +349,12 @@ class UiGuideTool : Tool {
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val ctx = rt.appCtx
-        val ok = runCatching {
+        val ok = safe("ui.guide.start", false) {
             val i = android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
             i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             ctx.startActivity(i)
             true
-        }.getOrDefault(false)
+        }
         if (!ok) {
             return "无法自动跳转设置页（系统限制）。请用户手动打开：设置 → 无障碍 → 已下载的应用 → 机枢 → 开启。"
         }

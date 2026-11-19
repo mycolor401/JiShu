@@ -4,6 +4,7 @@ import android.content.Context
 import dev.jishu.agent.core.AgentEvent
 import dev.jishu.agent.core.MemoryStore
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.safe
 import dev.jishu.agent.tools.ToolRegistry
 import dev.jishu.agent.store.SessionRepo
 import dev.jishu.agent.store.TeamRepo
@@ -91,7 +92,7 @@ class TeamRunner(
             sb.append("\n[子任务异常] ${e.javaClass.simpleName}：${e.message}")
         } finally {
             // 临时会话只是任务的跑腿壳：结论已收进 TeamTask.result，产出在 worktree 里，壳可以删
-            runCatching { repo.deleteSession(session) }
+            safe("team.tmpSession.delete", Unit) { repo.deleteSession(session) }
         }
         return TaskOutcome(ok, sb.toString().trim().ifBlank { if (ok) "(子 Agent 未给出文字结论)" else "(子 Agent 未产出)" })
     }

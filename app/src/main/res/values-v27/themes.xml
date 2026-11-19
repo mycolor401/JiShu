@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- API 27+ 才能把导航栏图标改成深色，与浅色导航栏背景配套 -->
+    <style name="Theme.JiShu" parent="Base.Theme.JiShu">
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

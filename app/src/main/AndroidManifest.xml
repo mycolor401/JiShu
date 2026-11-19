@@ -7,10 +7,19 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- 应用使用统计（context_usage）；signature 级，靠用户在设置里手动授权 -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!--
+      机枢的 app_list / app_launch 需要枚举全机应用，<queries> 无法穷举，
+      故保留 QUERY_ALL_PACKAGES；Google Play 上架需单独申请，侧载无此限制。
+    -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- 无障碍服务才能跨 App 操作界面 -->
-    <uses-permission android:name="android.permission.BIND_ACCESSIBILITY_SERVICE" />
+    <!--
+      无障碍服务才能跨 App 操作界面。
+      BIND_ACCESSIBILITY_SERVICE 是 signature 级权限，应用侧申请无效也拿不到，
+      真正的绑定声明在下面 A11yService 的 android:permission 上，这里不重复申请。
+    -->
     <!-- 长任务保活：任务执行期间前台服务 + 短 wakelock -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />

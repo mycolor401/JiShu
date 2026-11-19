@@ -1,8 +1,12 @@
 package dev.jishu.agent.tools
 
+import dev.jishu.agent.core.Http
 import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -23,13 +27,7 @@ import java.util.concurrent.TimeUnit
  */
 class WebFetchTool : Tool {
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val http = Http.web
 
     override val spec = ToolSpec(
         name = "web_fetch",
@@ -164,13 +162,7 @@ class WebFetchTool : Tool {
  */
 class HttpRequestTool : Tool {
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val http = Http.web
 
     override val spec = ToolSpec(
         name = "http_request",
@@ -191,6 +183,15 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
         Risk.MEDIUM,
     )
 
+    /**
+     * 只读的 GET 不改变任何远端状态，可以和同批只读工具一轮并发（模型常一次抓多个网址）。
+     * 写方法仍按 spec 的 MEDIUM 串行，避免「先创建再查询」这类调用被打乱顺序。
+     */
+    override fun riskFor(args: JSONObject): Risk {
+        val m = args.optString("method", "GET").trim().uppercase()
+        return if (m == "GET") Risk.LOW else Risk.MEDIUM
+    }
+
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
         val url = args.optString("url").trim()
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
@@ -203,30 +204,47 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
         val bodyStr = args.optString("body")
         val hasBody = method in setOf("POST", "PUT", "PATCH", "DELETE") && args.has("body")
 
-        val contentType = runCatching {
+        val contentType = safeOrNull("http.contentType") {
             args.optJSONObject("headers")?.optString("Content-Type")?.takeIf { it.isNotBlank() }
                 ?: args.optJSONObject("headers")?.optString("content-type")?.takeIf { it.isNotBlank() }
-        }.getOrNull()
+        }
 
         val reqBody: okhttp3.RequestBody? = if (!hasBody) null else {
-            val mt = runCatching { (contentType ?: "application/json; charset=utf-8").toMediaType() }
-                .getOrElse { "text/plain; charset=utf-8".toMediaType() }
+            // 自定义 Content-Type 写错时退回 text/plain，但必须留痕，否则请求体格式诡异时无从排查
+            val mt = safe("http.mediaType:$contentType", "text/plain; charset=utf-8".toMediaType()) {
+                (contentType ?: "application/json; charset=utf-8").toMediaType()
+            }
             bodyStr.toRequestBody(mt)
         }
 
         val builder = Request.Builder().url(url).method(method, reqBody)
-        runCatching {
-            val hs = args.optJSONObject("headers") ?: return@runCatching
+        // 请求头写不进去必须报错：悄悄丢掉 Header 会让模型误以为「已经带上 Authorization」，
+        // 然后对着 401 反复猜密钥，实际是本地就没把它发出去。
+        val badHeaders = mutableListOf<String>()
+        args.optJSONObject("headers")?.let { hs ->
             hs.keys().forEach { k ->
                 val v = hs.optString(k)
-                if (k.isNotBlank()) runCatching { builder.header(k, v) }
+                if (k.isBlank()) return@forEach
+                try {
+                    builder.header(k, v)
+                } catch (e: IllegalArgumentException) {
+                    Safe.warn("http.header:$k", e)
+                    badHeaders += "$k（${e.message}）"
+                }
             }
         }
+        if (badHeaders.isNotEmpty()) {
+            throw ToolError(
+                "以下请求头格式非法，未发送：" + badHeaders.joinToString("；") +
+                    "。常见原因是值里混入了换行、制表符或中文，改正后重试。"
+            )
+        }
+        // 下面两个是我们自己拼的常量头，不可能非法，不需要包 runCatching
         if (reqBody != null && contentType == null) {
-            runCatching { builder.header("Content-Type", "application/json; charset=utf-8") }
+            builder.header("Content-Type", "application/json; charset=utf-8")
         }
         if (reqBody == null && !args.has("headers")) {
-            runCatching { builder.header("User-Agent", "JiShu/0.7 (Android)") }
+            builder.header("User-Agent", "JiShu/0.7 (Android)")
         }
 
         val client = http.newBuilder()
@@ -240,7 +258,7 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
         val ms = System.currentTimeMillis() - t0
 
         resp.use { r ->
-            val raw = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
+            val raw = safe("http.body", "") { r.body?.string().orEmpty() }
             val sb = StringBuilder()
             sb.append(method).append(' ').append(url).append('\n')
             sb.append("状态：HTTP ").append(r.code).append(' ').append(r.message).append("（${ms}ms）\n")
@@ -272,13 +290,7 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
  */
 class WebSearchTool : Tool {
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .callTimeout(45, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val http = Http.web
 
     override val spec = ToolSpec(
         name = "web_search",
@@ -370,7 +382,7 @@ class WebSearchTool : Tool {
             val m = UDDG.find(h)
             if (m != null) {
                 val enc = m.groupValues[1]
-                return runCatching { java.net.URLDecoder.decode(enc, "UTF-8") }.getOrDefault(enc)
+                return safe("url.decode", enc) { java.net.URLDecoder.decode(enc, "UTF-8") }
             }
             if (h.startsWith("http")) return h
             if (h.startsWith("//")) return "https:$h"

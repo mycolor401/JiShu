@@ -39,7 +39,9 @@ object BackupManager {
             })
         }
         val profiles = JSONArray()
-        prefs.profiles.forEach { profiles.put(it.toJson()) }
+        // 备份导出必须写明文 apiKey：Keystore 密钥不能跨设备/跨恢复，导出密文等于丢 key。
+        // 代价是备份文件本身含明文密钥，属于「用户自己有权知道」的取舍，UI 导出时已提示妥善保管。
+        prefs.profiles.forEach { profiles.put(it.toJson(sealKey = false)) }
         val root = JSONObject().apply {
             put("version", VERSION)
             put("app", "jishu")

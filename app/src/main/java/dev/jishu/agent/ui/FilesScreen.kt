@@ -289,7 +289,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     /* ---------- 文本预览 ---------- */
     preview?.let { f ->
         val text = remember(f) {
-            runCatching { f.inputStream().buffered().use { it.readNBytes(64 * 1024).toString(Charsets.UTF_8) } }
+            runCatching { f.readTextLimited() }
                 .getOrElse { "读取失败：${it.message}" }
         }
         AlertDialog(

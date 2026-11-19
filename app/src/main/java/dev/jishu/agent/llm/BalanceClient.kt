@@ -1,5 +1,6 @@
 package dev.jishu.agent.llm
 
+import dev.jishu.agent.core.Http
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -40,12 +41,8 @@ object BalanceClient {
         }
     }
 
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .callTimeout(20, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    /** 共享连接池；余额是短查询，快点失败比一直转圈有用。 */
+    private val http = Http.shortCall
 
     /** 当前厂商是否支持余额查询（目前只认 DeepSeek） */
     fun supports(baseUrl: String): Boolean = baseUrl.contains("deepseek", ignoreCase = true)

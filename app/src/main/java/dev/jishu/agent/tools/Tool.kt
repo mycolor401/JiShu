@@ -5,6 +5,8 @@ import dev.jishu.agent.core.ToolResult
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
 import dev.jishu.agent.core.TOOL_OUTPUT_SOFT_LIMIT
+import dev.jishu.agent.core.safe
+import dev.jishu.agent.core.safeOrNull
 import dev.jishu.agent.core.trimToolOutput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -108,9 +110,11 @@ class ToolRegistry(tools: List<Tool>) {
     /** 结合参数的动态风险，用于分级审批。 */
     fun effectiveRisk(name: String, argsJson: String): Risk {
         val tool = map[name] ?: return Risk.HIGH
-        val args = runCatching { if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson) }
-            .getOrDefault(JSONObject())
-        return runCatching { tool.riskFor(args) }.getOrDefault(tool.spec.risk)
+        // 参数解析失败只影响风险分级（退化为 spec 声明风险），但必须留痕，否则审批级别被悄悄降级也无从发现
+        val args = safe("tool.riskArgs:$name", JSONObject()) {
+            if (argsJson.isBlank()) JSONObject() else JSONObject(argsJson)
+        }
+        return safe("tool.risk:$name", tool.spec.risk) { tool.riskFor(args) }
     }
 
     fun has(name: String): Boolean = map.containsKey(name)
@@ -149,8 +153,8 @@ class ToolRegistry(tools: List<Tool>) {
      * 而且等到发送层 trimToolOutput 截断时，中段细节已经丢得没法回看 —— 想查也查不到。
      *
      * 现在统一在这里收口：超过阈值先落盘，落盘后再截断，模型随时能用 read 读回全文。
-     * 阈值取 6000（与发送层 TOOL_OUTPUT_SOFT_LIMIT 一致）：低于这个数的输出本来就不会被截断，
-     * 落盘只是白占空间。
+     * 阈值直接用发送层的 TOOL_OUTPUT_SOFT_LIMIT：全项目只有一个数，
+     * 低于它的输出本来就不会被截断，落盘只是白占空间。
      */
     private suspend fun spill(
         callId: String,
@@ -161,13 +165,13 @@ class ToolRegistry(tools: List<Tool>) {
     ): ToolResult {
         if (text.length <= TOOL_OUTPUT_SOFT_LIMIT) return ToolResult(callId, name, ok, text)
         val path = withContext(Dispatchers.IO) {
-            runCatching {
+            safeOrNull("tool.spill:$name") {
                 val dir = java.io.File(rt.filesDir, "tool_out").apply { mkdirs() }
                 val safeName = name.replace(Regex("[^A-Za-z0-9_]"), "_")
                 val f = java.io.File(dir, "${System.currentTimeMillis()}_${safeName}_${callId.takeLast(6)}.txt")
                 f.writeText(text)
                 f.absolutePath
-            }.getOrNull()
+            }
         }
         if (path == null) {
             // 落盘失败也不能让模型拿到未截断的巨量文本，退回纯截断

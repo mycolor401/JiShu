@@ -5,3 +5,6 @@ keystore/
 build/
 app/build/
 *.apk
+.gradle-tmp/
+version.properties.bak
+app/src/main/assets/skills.bak/

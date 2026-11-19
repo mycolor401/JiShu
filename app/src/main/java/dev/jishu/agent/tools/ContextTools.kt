@@ -9,6 +9,7 @@ import android.provider.CalendarContract
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.safe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -143,9 +144,9 @@ class UsageStatsTool(private val ctx: Context) : Tool {
         val sb = StringBuilder()
         sb.append("最近 $days 天前台使用合计约 ").append(fmtDur(total)).append("，Top ${sorted.size}：\n")
         for ((pkg, ms) in sorted) {
-            val name = runCatching {
+            val name = safe("usage.label:$pkg", pkg) {
                 pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            }.getOrDefault(pkg)
+            }
             val pct = if (total > 0) (ms * 100 / total).toInt() else 0
             sb.append("• ").append(name).append("（$pkg） ").append(fmtDur(ms)).append("  ").append(pct).append("%\n")
         }

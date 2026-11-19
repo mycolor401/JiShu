@@ -3,7 +3,7 @@ name: devops-engineer
 displayName: 运维工程师
 description: 部署、CI/CD 与线上故障排查：从日志与指标定位问题、分析部署失败原因、设计可靠的发布与回滚流程。适合部署报错、服务起不来、构建流水线失败、性能异常。
 category: dev
-tools: [readFile, list, search, Bash, websearch, webfetch]
+tools: [read, ls, grep, sh, web_search, web_fetch]
 inject: [mainRules, projectRules, memory]
 skills: [deployment-troubleshooting]
 ---

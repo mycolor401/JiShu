@@ -1,5 +1,7 @@
 package dev.jishu.agent.script
 
+import dev.jishu.agent.core.Safe
+import dev.jishu.agent.core.safe
 import dev.jishu.agent.gui.A11yService
 import kotlinx.coroutines.delay
 import java.io.File
@@ -38,7 +40,15 @@ class A11yScriptActions(private val svc: A11yService?) : ScriptActions {
 
     private fun wrap(block: (A11yService) -> String): ActResult {
         val s = svc ?: return ActResult(false, "无障碍服务未开启")
-        val msg = runCatching { block(s) }.getOrElse { "动作异常：${it.message}" }
+        // 不能用 runCatching：它会把协程取消当成普通失败吞掉，脚本在取消后还会继续往下跑
+        val msg = try {
+            block(s)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Safe.warn("script.action", e)
+            "动作异常：${e.message}"
+        }
         return ActResult(msg.startsWith("已"), msg)
     }
 
@@ -54,17 +64,17 @@ class A11yScriptActions(private val svc: A11yService?) : ScriptActions {
     override fun launchApp(pkg: String) = wrap { it.launchApp(pkg) }
 
     override fun findText(t: String): Boolean =
-        runCatching { svc?.findNodes(t, "", "", 1)?.isNotEmpty() == true }.getOrDefault(false)
+        safe("script.findText", false) { svc?.findNodes(t, "", "", 1)?.isNotEmpty() == true }
 
     override fun findId(id: String): Boolean =
-        runCatching { svc?.findNodes("", id, "", 1)?.isNotEmpty() == true }.getOrDefault(false)
+        safe("script.findId", false) { svc?.findNodes("", id, "", 1)?.isNotEmpty() == true }
 
     override fun findDesc(d: String): Boolean =
-        runCatching { svc?.findNodes("", "", d, 1)?.isNotEmpty() == true }.getOrDefault(false)
+        safe("script.findDesc", false) { svc?.findNodes("", "", d, 1)?.isNotEmpty() == true }
 
     override fun currentPackage(): String = svc?.currentPkg() ?: ""
     override fun captureScreen(file: File): Boolean =
-        runCatching { svc?.captureScreen(file) == true }.getOrDefault(false)
+        safe("script.captureScreen", false) { svc?.captureScreen(file) == true }
 }
 
 private class GotoSignal(val name: String) : Exception()

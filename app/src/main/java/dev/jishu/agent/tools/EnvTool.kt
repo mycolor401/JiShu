@@ -53,25 +53,49 @@ apt_mirror：对当前选中的 Ubuntu/Debian/Kali 环境一键换源到国内�
         }
     }
 
-    private fun status(rt: ToolRuntime): String {
-        val cmd = buildString {
-            append("ND=").append(ProotEnv.sq(nativeLibDir)).append("; ")
-            append("RF=").append(ProotEnv.sq(ProotEnv.ROOTFS)).append("; ")
-            append("echo '[proot 二进制]'; ")
-            append("for f in libproot.so libloader.so libtalloc.so; do ")
-            append("[ -f \$ND/\$f ] && echo \"OK \$f \$(stat -c%s \$ND/\$f) bytes\" || echo \"缺失 \$f\"; done; ")
-            append("echo '[rootfs 关键组件]'; ")
-            append("MISS=''; ")
-            append("for f in bin/bash usr/lib/jvm/java-21-openjdk/bin/java opt/gradle/bin/gradle ")
-            append("opt/android-sdk/build-tools/34.0.0/aapt2 opt/maven-repo; do ")
-            append("[ -e \"\$RF/\$f\" ] && echo \"OK \$f\" || { echo \"缺失 \$f\"; MISS=\"\$MISS \$f\"; }; done; ")
-            append("[ -z \"\$MISS\" ] && echo 'STATUS_READY' || echo \"STATUS_MISSING:\$MISS\"; ")
-            append("echo \"[环境版本] \$(cat \$RF/.env-version 2>/dev/null || echo 无标记)\"; ")
-            append("echo '[体积]'; du -sh \$RF 2>/dev/null || echo 'rootfs 不存在'")
+    /**
+     * 探活结果缓存。
+     *
+     * status 的探活脚本里有 `du -sh` 扫 2 万多个文件、1.2GB 的 rootfs，
+     * 模型排查构建问题时常常连着调好几次 status，每次都重跑一遍纯属浪费。
+     * 缓存按 [probeKey] 失效：rootfs 目录 mtime 变（装完/删掉/新解压）或环境版本变就自动重探；
+     * 再加 30s TTL 兜底，避免安装过程改了内部文件而目录 mtime 没动的情况。
+     */
+    private data class ProbeCache(val key: String, val at: Long, val stdout: String, val ready: Boolean)
+
+    /** 探活缓存有效期：即便 key 没变，超过这个时间也重探一次兜底。 */
+    private val PROBE_TTL_MS = 30_000L
+
+    @Volatile
+    private var probeCache: ProbeCache? = null
+
+    /** 探活缓存 key：环境版本 + proot 落地路径 + rootfs 目录 mtime + .env-version 标记文件的 mtime/size。 */
+    private fun probeKey(): String {
+        val rf = java.io.File(ProotEnv.ROOTFS)
+        val marker = java.io.File(rf, ".env-version")
+        return buildString {
+            append(ProotEnv.ENV_VERSION).append('|')
+            append(nativeLibDir).append('|')
+            append(rf.lastModified()).append('|')
+            append(marker.lastModified()).append(':').append(marker.length())
         }
-        val r = rt.shell(cmd, useRoot = false, timeoutSec = 120, workdir = null)
-        val out = r.stdout
-        val ready = out.contains("STATUS_READY")
+    }
+
+    private fun status(rt: ToolRuntime): String {
+        val key = probeKey()
+        val cached = probeCache?.takeIf { it.key == key && System.currentTimeMillis() - it.at < PROBE_TTL_MS }
+        // 安装进行中一律实时探测：此时 rootfs 每几秒都在变，缓存只会让进度滞后
+        val out: String
+        val ready: Boolean
+        if (cached != null && !EnvInstallState.running) {
+            out = cached.stdout
+            ready = cached.ready
+        } else {
+            val r = rt.shell(probeCmd(), useRoot = false, timeoutSec = 120, workdir = null)
+            out = r.stdout
+            ready = out.contains("STATUS_READY")
+            probeCache = ProbeCache(key, System.currentTimeMillis(), out, ready)
+        }
         val missingLine = out.lineSequence().firstOrNull { it.startsWith("STATUS_MISSING:") }
         val head = buildString {
             append("proot 内置：").append(if (ProotEnv.prootReady(nativeLibDir)) "✅ 就位" else "❌ 缺失")
@@ -92,6 +116,30 @@ apt_mirror：对当前选中的 Ubuntu/Debian/Kali 环境一键换源到国内�
             append('\n')
         }
         return head + "\n" + out.trim()
+    }
+
+    /** 探活脚本本身。独立出来是为了让 status 能整体缓存/复用，也方便单点调试。 */
+    private fun probeCmd(): String = buildString {
+        append("ND=").append(ProotEnv.sq(nativeLibDir)).append("; ")
+        append("RF=").append(ProotEnv.sq(ProotEnv.ROOTFS)).append("; ")
+        append("echo '[proot 二进制]'; ")
+        append("for f in libproot.so libloader.so libtalloc.so; do ")
+        append("[ -f \$ND/\$f ] && echo \"OK \$f \$(stat -c%s \$ND/\$f) bytes\" || echo \"缺失 \$f\"; done; ")
+        append("echo '[rootfs 关键组件]'; ")
+        append("MISS=''; ")
+        append("for f in bin/bash usr/lib/jvm/java-21-openjdk/bin/java opt/gradle/bin/gradle ")
+        append("opt/android-sdk/build-tools/34.0.0/aapt2 opt/maven-repo; do ")
+        append("[ -e \"\$RF/\$f\" ] && echo \"OK \$f\" || { echo \"缺失 \$f\"; MISS=\"\$MISS \$f\"; }; done; ")
+        append("[ -z \"\$MISS\" ] && echo 'STATUS_READY' || echo \"STATUS_MISSING:\$MISS\"; ")
+        append("echo \"[环境版本] \$(cat \$RF/.env-version 2>/dev/null || echo 无标记)\"; ")
+        // 注意：不能写成 `du ... || echo 不存在`。App 身份读不了 rootfs 里部分 root 属主的目录
+        // （如 root/.gradle），du 会边报错边正常输出体积，但退出码是 1，导致误报「rootfs 不存在」。
+        // 所以体积是否存在只看目录是否存在、以及 du 有没有输出，不看退出码。
+        append("echo '[体积]'; ")
+        append("if [ -d \$RF ]; then ")
+        append("S=\$(du -sh \$RF 2>/dev/null | tail -n1 | cut -f1); ")
+        append("[ -n \"\$S\" ] && echo \"\$S　(部分目录无读权限，未计入)\" || echo '体积未知（du 无输出）'; ")
+        append("else echo 'rootfs 不存在'; fi")
     }
 
     private fun prepare(rt: ToolRuntime): String {

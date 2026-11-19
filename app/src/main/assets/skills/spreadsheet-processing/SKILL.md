@@ -1,9 +1,5 @@
----
-name: spreadsheet-processing
-description: Excel / CSV 表格的清洗、汇总与批量处理流程。数据脏乱、要写公式、多表合并、批量转换时使用：先勘察数据，用脚本批量处理，结果核对后交付。
----
-
 # 表格处理流程
+Excel / CSV 表格的清洗、汇总与批量处理流程。数据脏乱、要写公式、多表合并、批量转换时使用：先勘察数据，用脚本批量处理，结果核对后交付。
 
 ## 何时使用
 
@@ -14,22 +10,20 @@ description: Excel / CSV 表格的清洗、汇总与批量处理流程。数据�
 
 ## 步骤
 
-1. **先勘察，别急着算**：
-   ```python
-   import pandas as pd
-   df = pd.read_csv("data.csv")
-   print(df.shape)          # 行数列数
-   print(df.dtypes)         # 类型
-   print(df.head())         # 长什么样
-   print(df.isna().sum())   # 缺失情况
-   print(df.duplicated().sum())  # 重复行
+1. **先勘察，别急着算**：本机**默认没有 python3 / node**，只有 `sh`（toybox，含 awk/sed/sort/grep/cut）。先用 `sh` 看结构：
+   ```sh
+   wc -l data.csv                 # 行数
+   head -3 data.csv               # 表头与样例
+   awk -F, '{print NF}' data.csv | sort -u   # 每行列数是否一致
+   awk -F, 'NR>1{print $1}' data.csv | sort | uniq -d   # 疑似重复
    ```
    发现问题（缺失、重复、类型混乱、明显错误值）**先报告**，不要直接往下算。
+   - 需要 pandas/openpyxl 处理真正的 .xlsx 时，先确认容器环境（`build_env` status），装好再跑，别假设库已存在。
 
 2. **明确目标与产出**：清洗？汇总？合并？转换格式？产出的表应该长什么样、给谁用？
 
-3. **写脚本批量处理**（手工处理上百行必然出错）：
-   - CSV/Excel 用 Python + pandas；
+3. **批量处理**（手工处理上百行必然出错）：
+   - CSV 用 `sh` + `awk` 即可完成筛选、求和、分组、去重、字段重排；
    - 合并多表：先确认**关联键**，检查键是否唯一、不匹配的记录怎么处理；
    - 统一格式：日期、金额、大小写、去空格——一次定义好规则再全量应用。
 

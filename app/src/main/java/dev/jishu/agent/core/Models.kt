@@ -37,6 +37,17 @@ data class ChatMessage(
      * 会让时间线卡片在重开会话后显示互相矛盾的数字。所以单独开一列。
      */
     val reasoningMs: Long = 0,
+    /**
+     * messages 表主键。0 表示这条消息没有落库（运行时注入的摘要头、临时拼的续写指令）。
+     *
+     * 为什么需要：上下文压缩改成「按水位线归档」之后，需要一个跨轮次稳定、且不受
+     * 头部裁剪影响的锚点。条数下标不行——[dev.jishu.agent.store.SessionRepo] 会在会话
+     * 超过 600 条时删掉最老的几条，下标整体前移，水位线就会指向错的消息。
+     * 自增主键只增不减，删头部也不影响它标识「哪些消息已归档」。
+     *
+     * 不参与 [toApiJson]：id 是本地存储概念，发给模型只会浪费 token。
+     */
+    val id: Long = 0,
 ) {
     fun toApiJson(): JSONObject = JSONObject().apply {
         put("role", role.name.lowercase())
@@ -143,29 +154,15 @@ data class ToolResult(
  * 开头是摘要/表头，结尾是报错、退出状态、统计行，中间才是可省略的明细。
  * 砍中间对模型判断「这一步成没成」影响最小。
  *
- * 8000 字符约 5000 token，对单个工具结果足够；确实需要全文时，
- * 模型可以自己用 sh 重定向到文件再 read，不会丢信息。
+ * 阈值与发送层共用 TOOL_OUTPUT_SOFT_LIMIT（见下方 trimToolOutput），
+ * 不再单独维护一套常量 —— 两套阈值不一致会让同一段文本被反复裁剪。
  */
-private const val TOOL_RESULT_MAX_CHARS = 8000
+fun capToolOutput(text: String): String = trimToolOutput(text)
 
 /** 工具失败(ok=false)时统一附加的换路硬引导，见 ToolResult.toToolMessage */
 private const val FAIL_HINT =
     "\n\n（此路不通：换参数 / 换目录 / 换工具，别重复刚才同样的操作；" +
         "连续失败就先总结现状——缺什么、试过什么、建议怎么走——问用户，别死磕无限重试。）"
-
-fun capToolOutput(text: String): String {
-    if (text.length <= TOOL_RESULT_MAX_CHARS) return text
-    val head = TOOL_RESULT_MAX_CHARS * 2 / 3
-    val tail = TOOL_RESULT_MAX_CHARS - head
-    val dropped = text.length - TOOL_RESULT_MAX_CHARS
-    return buildString {
-        append(text, 0, head)
-        append("\n…（中间省略 ")
-        append(dropped)
-        append(" 字。需要全文就用 sh 重定向到文件，再 read 指定行范围）\n")
-        append(text.substring(text.length - tail))
-    }
-}
 
 /** Agent 向外抛的事件流，UI 只消费这个。 */
 sealed class AgentEvent {
@@ -294,6 +291,33 @@ fun sanitizeHistory(msgs: List<ChatMessage>): List<ChatMessage> {
 }
 
 /**
+ * 严格模式清洗：只保留纯文本对话，把所有工具调用痕迹全部剥掉。
+ *
+ * 为什么还需要在 [sanitizeHistory] 之后再补一层：上面那层只修「孤立」的 tool_calls /
+ * tool 消息，但各兼容端点对工具序列的额外约束并不统一（重复 call_id、并行调用与结果的
+ * 顺序不符、把 tool 结果紧跟到 user 消息之后……），照样可能整段 400。而这类的要命之处
+ * 在于：残缺记录会被持久化进会话，之后每次请求都撞同一个 400，整段会话直接报废。
+ *
+ * 所以这是最后一根救命稻草 —— 宁可让模型暂时看不到工具结果，也不能让会话打不开：
+ *  - assistant 的 toolCalls 全部丢弃，文本保留；文本为空时补一句占位说明，避免空 content；
+ *  - 所有 role=TOOL 的消息丢弃；
+ *  - 调用方需自行向模型说明「工具结果被省略」，否则模型会以为工具没跑过而反复重试。
+ */
+fun sanitizeHistoryStrict(msgs: List<ChatMessage>): List<ChatMessage> {
+    val out = ArrayList<ChatMessage>(msgs.size)
+    for (m in sanitizeHistory(msgs)) {
+        when (m.role) {
+            Role.TOOL -> Unit
+            Role.ASSISTANT ->
+                if (m.toolCalls.isEmpty()) out.add(m)
+                else out.add(m.copy(content = m.content.ifBlank { "（此步曾调用工具，结果已被省略）" }, toolCalls = emptyList()))
+            else -> out.add(m)
+        }
+    }
+    return out
+}
+
+/**
  * 单条工具结果进入模型上下文的字符上限。
  *
  * 为什么要截断：一次 `ui_dump` 整屏节点、`dumpsys`、`ls -lR` 的输出动辄上万字符，
@@ -302,19 +326,31 @@ fun sanitizeHistory(msgs: List<ChatMessage>): List<ChatMessage> {
  *
  * 落库的原文不截断（用户回看卡片要看全），只在「发送给模型」这一层收口。
  */
-const val TOOL_OUTPUT_SOFT_LIMIT = 6000
+const val TOOL_OUTPUT_SOFT_LIMIT = 8000
+
+/**
+ * 截断提示的固定前缀。
+ *
+ * 截断会经过多层（运行时采集 → 工具落盘 → 发送前清洗），各层阈值若不一致，
+ * 同一段文本会被反复裁剪、叠加多条省略提示，既浪费 token 又让模型误判「内容不全」。
+ * 现在所有层共用一个阈值，并用这个标记做幂等判断：已经截过的文本不再截第二次。
+ */
+const val TRUNC_NOTICE_MARK = "…（已截断"
 
 /**
  * 超长文本按「头 6 : 尾 4」保留，中段省略并注明省略量与总长度。
  * 保留尾部很重要：报错信息、命令汇总、计数结果几乎都在末尾，
  * 只保留头部会让模型看到一堆中间过程却拿不到结论。
+ *
+ * 幂等：文本里已带 TRUNC_NOTICE_MARK 说明上游截过，直接原样返回。
  */
 fun trimToolOutput(text: String, limit: Int = TOOL_OUTPUT_SOFT_LIMIT): String {
-    if (limit <= 0 || text.length <= limit) return text
+    if (limit <= 0 || text.length <= limit || text.contains(TRUNC_NOTICE_MARK)) return text
     val head = (limit * 6) / 10
     val tail = limit - head
     val omitted = text.length - head - tail
-    val notice = "\n…（中间省略 $omitted 字符，原文共 ${text.length} 字符；需要细节请用 read 或把查询范围缩小）…\n"
+    val notice = "\n$TRUNC_NOTICE_MARK，中段省略 $omitted 字符，原文共 ${text.length} 字符；" +
+        "需要细节请用 read 或把查询范围缩小）…\n"
     return text.substring(0, head) + notice + text.substring(text.length - tail)
 }
 

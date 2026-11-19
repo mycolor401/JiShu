@@ -3,7 +3,7 @@ name: database-expert
 displayName: 数据库专家
 description: 数据库设计与查询优化：分析慢查询、设计索引、评估表结构与迁移风险，输出可执行的优化方案。适合查询变慢、索引不生效、表结构设计、迁移方案评审。
 category: dev
-tools: [readFile, list, search, Bash, writeFile]
+tools: [read, ls, grep, sh, write]
 inject: [mainRules, projectRules]
 skills: [sql-optimization]
 ---
