@@ -754,12 +754,23 @@ class SessionRepo(context: Context) {
         return if (count * t.length * 5 >= head.length) head.replace(t, "") else head
     }
 
-    fun loadMessages(sessionId: Long): MutableList<ChatMessage> {
+    fun loadMessages(sessionId: Long): MutableList<ChatMessage> = loadMessagesAfter(sessionId, 0L)
+
+    /**
+     * 只读 id > [afterId] 的消息（[afterId]=0 即全量）。
+     *
+     * 为什么要有：压缩只推进「模型侧水位线」，原文一行不删，所以历史只增不减。
+     * 旧实现每轮 `SELECT * WHERE session_id=?` 全量捞再在内存里 filter，
+     * 一个跑了几百轮的会话每轮都要把全部消息读出来、逐条 JSONArray.parse(tool_calls)，
+     * 然后丢掉其中绝大部分。索引 `idx_msg_session(session_id, id)` 正好覆盖
+     * `session_id=? AND id>?` 这个条件，过滤放到 SQL 层，读多少就用多少。
+     */
+    fun loadMessagesAfter(sessionId: Long, afterId: Long): MutableList<ChatMessage> {
         val out = mutableListOf<ChatMessage>()
         db.readableDatabase.rawQuery(
             """SELECT id, $MESSAGE_BODY_COLUMNS
-               FROM messages WHERE session_id=? ORDER BY id ASC""",
-            arrayOf(sessionId.toString())
+               FROM messages WHERE session_id=? AND id>? ORDER BY id ASC""",
+            arrayOf(sessionId.toString(), afterId.toString())
         ).use { c ->
             // 下标口径：0=id，其后严格对应 MESSAGE_BODY_COLUMNS 的 11 列
             while (c.moveToNext()) {
@@ -822,8 +833,9 @@ class SessionRepo(context: Context) {
      * @param digest 归档部分的结构化摘要，非空时作为上下文第一条 SYSTEM 注入。
      */
     fun loadContextMessages(sessionId: Long, upto: Long, digest: String): MutableList<ChatMessage> {
-        val all = loadMessages(sessionId)
-        val kept = if (upto <= 0) all else all.filter { it.id > upto }.toMutableList()
+        // 水位线以下的原文不进模型上下文，直接在 SQL 层用 id>upto 过滤掉，
+        // 不再「全量读 + 内存 filter」（长会话下这一步决定每轮开头要等多久）。
+        val kept = if (upto <= 0) loadMessages(sessionId) else loadMessagesAfter(sessionId, upto)
         if (digest.isBlank()) return kept
         // 摘要头没有 id（不落库），所以它不会被当成水位线锚点
         return (mutableListOf(ChatMessage(Role.SYSTEM, digest)) + kept).toMutableList()

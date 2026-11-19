@@ -320,10 +320,15 @@ internal fun MessageList(
             item(key = "running-tool-card") { RunningToolRow(state) }
         }
         // 流式气泡：判据只用 state.busy，绝不在这里读 state.streamingText。
-        // 只要 LazyColumn 的 content lambda 里出现一次 streamingText 读取，每来一批增量（60ms）
+        // 只要 LazyColumn 的 content lambda 里出现一次 streamingText 读取，每来一批增量（40ms）
         // 整段 DSL 就失效重跑：重新遍历全部消息、重建每个 item 的 lambda。
-        // 「显示气泡还是显示等待条」的判断下推进 StreamingRow，content lambda 就不再被流式刷新打动。
-        if (state.busy) item { StreamingRow(state) }
+        //
+        // 进一步：内容交给 LiveStreamSlot，由它自己读 streamingText。
+        // 原来的 StreamingRow(state) 虽然也让 content lambda 不读流式状态，
+        // 但它自己直接在 item 作用域里读——失效范围仍会覆盖这个 item 的完整内容树，
+        // 长对话里每 40ms 重建一次流式气泡的开销依然可观。现在读状态的位置下沉了一层，
+        // 失效范围收窄到 LiveStreamSlot 内部，item 骨架（key、size）保持不变。
+        if (state.busy) item(key = "live-stream") { LiveStreamSlot(state) }
 
         // 上一轮结束时模型想继续说但被轮次上限截断：给一个明确的「继续」入口，
         // 而不是只在提示条里让用户自己去想该说什么。
@@ -367,6 +372,48 @@ internal fun BusyRowElapsed(state: AppState) {
         state.progressMax,
         elapsedMs = elapsed,
         onCancel = { state.showStopConfirm = true },
+    )
+}
+
+/**
+ * 流式气泡：**只读流式相关的那几个状态**。
+ *
+ * 为什么单独抽成一个重组域：原来它是 MessageList 里的一句 `StreamingRow(state)`，
+ * 而 StreamingRow 读 streamingText —— Compose 的失效范围是「读取状态的那个重组作用域」，
+ * 于是每 40ms 刷一次流式文本，整个 MessageList（含全部历史气泡的 item lambda）跟着失效重建。
+ *
+ * 现在 LazyColumn 的 item 内容只会调用 LiveStreamSlot，它内部再读 streamingText：
+ * 失效范围收缩到这一个槽位，历史消息的 item 不动。
+ */
+@Composable
+private fun LiveStreamSlot(state: AppState) {
+    val text = state.streamingText
+    val reasoning = state.streamingReasoning
+    val runningTool = state.runningTool
+    val tick = state.clockTick
+    val startedAt = state.turnStartedAt
+    val progressIteration = state.progressIteration
+    val progressMax = state.progressMax
+    val theme = state.themeConfig
+    if (text.isEmpty() && reasoning.isEmpty()) {
+        val elapsed = if (startedAt > 0) (tick - startedAt).coerceAtLeast(0L) else 0L
+        BusyRow(
+            runningTool,
+            progressIteration,
+            progressMax,
+            elapsedMs = elapsed,
+            onCancel = { state.showStopConfirm = true },
+        )
+        return
+    }
+    MessageRow(
+        UiMessage(
+            Role.ASSISTANT,
+            text.ifEmpty { "（推理中…）" },
+            reasoning = reasoning,
+        ),
+        streaming = true,
+        cfg = theme,
     )
 }
 

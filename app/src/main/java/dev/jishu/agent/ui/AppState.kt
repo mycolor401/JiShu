@@ -155,8 +155,15 @@ private data class Loaded(
 /**
  * 全局状态：手写 ViewModel（离线无 lifecycle-viewmodel-compose）。
  */
-/** 流式文本的批量刷新间隔：60ms ≈ 每 3~4 帧刷一次，既跟得上手感又不至于每 token 重排 */
-private const val STREAM_FLUSH_MS = 60L
+/**
+ * 流式文本的批量刷新间隔。
+ *
+ * 60ms → 40ms 的取舍：60ms 是「每 3~4 帧刷一次」，在 90Hz 设备上肉眼能看出跳字；
+ * 40ms 对齐 120Hz 的 5 帧 / 60Hz 的 2.4 帧，既更连贯，又仍然远低于「每 token 刷一次」
+ * （那会让长回答每帧做 O(n) 的 Text measure）。
+ * 真正的流畅度靠下面的「流式气泡独立成独立重组域」，不是靠调这个数字。
+ */
+private const val STREAM_FLUSH_MS = 40L
 
 class AppState(val ctx: Context) {
     // 后台协程作用域。声明必须早于 init：冷启动懒加载(见下)要在 init 里 launch，
@@ -167,6 +174,29 @@ class AppState(val ctx: Context) {
     // 后面一堆 by mutableStateOf 的初始值要从 prefs 读，异步不了。
     val prefs = Prefs(ctx)
     val repo = SessionRepo(ctx)
+
+    /**
+     * 余额领域（重构第 4 层第 1 步，见 BalanceState.kt）。
+     *
+     * 为什么是显式转发而不是构造签名里的接口委托：Kotlin 的构造委托目标必须在
+     * 构造参数处可解析，而它依赖的 prefs/scope 是类体属性，顺序上办不到。
+     * 转发写法调用点完全一样（state.balance / state.refreshBalance()），
+     * 且 State 对象本身可以在别处独立构造、单测。
+     */
+    private val balanceState = BalanceState(prefs, scope)
+
+    var balance: BalanceClient.Balance?
+        get() = balanceState.balance
+        set(v) { balanceState.balance = v }
+    var balanceLoading: Boolean
+        get() = balanceState.balanceLoading
+        set(v) { balanceState.balanceLoading = v }
+    var balanceError: String
+        get() = balanceState.balanceError
+        set(v) { balanceState.balanceError = v }
+    val balanceAt: Long get() = balanceState.balanceAt
+    fun balanceSupported(): Boolean = balanceState.balanceSupported()
+    fun refreshBalance(force: Boolean = false) = balanceState.refreshBalance(force)
 
     // 冷启动懒加载：ProotEnv/EngineLog/角色 seed 全是重活(解压 busybox、翻 assets、
     // 写文件)，原先同步跑在构造里，首帧被拖住几百毫秒。全部挪 IO 协程：
@@ -1762,12 +1792,8 @@ class AppState(val ctx: Context) {
      */
     var a11yEnabled by mutableStateOf(false)
 
-    /* ---------------- 账户余额（仅 DeepSeek 这类有公开余额接口的厂商） ---------------- */
-    var balance by mutableStateOf<BalanceClient.Balance?>(null)
-    var balanceLoading by mutableStateOf(false)
-    var balanceError by mutableStateOf("")
-    var balanceAt by mutableStateOf(0L)
-        private set
+    /* ---------------- 账户余额 ---------------- */
+    // 已抽到 BalanceState.kt（BalanceFields 接口委托）：字段读写路径不变，实现在那边。
 
     val mcp = McpManager(prefs)
     var mcpStatuses by mutableStateOf<List<McpStatus>>(emptyList())
@@ -2053,31 +2079,7 @@ class AppState(val ctx: Context) {
     }
 
     /** 当前模型能不能查余额（大多数厂商没有这个接口，那就干脆不显示） */
-    fun balanceSupported(): Boolean = BalanceClient.supports(prefs.activeProfile.baseUrl)
-
-    /**
-     * 刷新余额。默认 30 秒内不重复请求，避免进页面就刷、每轮对话又刷把接口打爆。
-     * 失败不清空已有数值，只把原因放到 balanceError 里让界面提示。
-     */
-    fun refreshBalance(force: Boolean = false) {
-        val prof = prefs.activeProfile
-        if (!BalanceClient.supports(prof.baseUrl)) {
-            balance = null; balanceError = ""; return
-        }
-        if (prof.apiKey.isBlank()) {
-            balance = null; balanceError = "未填写 API Key"; return
-        }
-        if (balanceLoading) return
-        if (!force && balance != null && System.currentTimeMillis() - balanceAt < 30_000L) return
-        balanceLoading = true
-        balanceError = ""
-        scope.launch {
-            val r = BalanceClient.fetch(prof.baseUrl, prof.apiKey)
-            r.onSuccess { balance = it; balanceAt = System.currentTimeMillis(); balanceError = "" }
-                .onFailure { balanceError = it.message?.take(80) ?: "查询失败" }
-            balanceLoading = false
-        }
-    }
+    // balanceSupported() / refreshBalance() 已随字段一起搬到 BalanceState.kt
 
     fun runtime(): AndroidToolRuntime = AndroidToolRuntime(
         File(ctx.filesDir.absolutePath), File(ctx.cacheDir.absolutePath), sessionId, ctx, prefs, repo

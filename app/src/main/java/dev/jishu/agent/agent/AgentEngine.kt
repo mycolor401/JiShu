@@ -101,10 +101,38 @@ class AgentEngine(
     private val client = OpenAiClient(prefs)
 
     /**
+     * 系统提示词缓存。
+     *
+     * 为什么需要：systemPrompt() 在一次迭代里被调用 6 次（建消息、算 token×3、日志、专家判断），
+     * 每次都要读 9 个 assets 文件 + 解析 memory.json 全量 JSON + 翻技能目录 + 拼角色表。
+     * 一轮 8 次迭代的对话里，这段固定前缀会被重算 48 次。
+     *
+     * 失效策略：promptEpoch 是「提示词依赖的东西变了吗」的版本号。切角色、改设置、
+     * 记忆写入、技能增删时 +1，缓存随之失效；同一轮内多次调用直接命中。
+     * 不用 by lazy 是因为它不是一次性初始化——角色和设置随时能变。
+     */
+    private val promptEpoch = java.util.concurrent.atomic.AtomicLong(0)
+    private val promptCache = java.util.concurrent.atomic.AtomicReference<Pair<Long, String>?>(null)
+
+    /** 让系统提示词缓存失效。角色/设置/记忆/技能变化后调用。 */
+    fun invalidatePromptCache() {
+        promptEpoch.incrementAndGet()
+        promptCache.set(null)
+    }
+
+    /**
      * 当前会话绑定的角色 id（模块四·角色独立对话，像 Eta）。
      * AppState 切会话/新建角色会话时设置；空则回退到全局 prefs.activeCharacterId（旧行为兼容）。
+     *
+     * setter 里清缓存：same 会话内换角色必须重拼提示词，否则模型还按上一个角色说话。
      */
     var currentCharacterId: String = ""
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidatePromptCache()
+            }
+        }
 
     /**
      * 多 Agent 团队·子执行 Agent 的任务书（非空即团队模式）。
@@ -112,9 +140,21 @@ class AgentEngine(
      * 禁止再派遣别人。主对话引擎保持空。
      */
     var teamTaskBrief: String = ""
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidatePromptCache()
+            }
+        }
 
     /** 多 Agent 团队·子执行 Agent 禁用的工具（防递归：子 Agent 不许再派遣团队/委派角色）。 */
     var bannedTools: Set<String> = emptySet()
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidatePromptCache()
+            }
+        }
 
     /** 专家防递归标记：runSubAgent 期间为 true，delegate_task 据此拒绝再委派 */
     private val inSubAgent = java.util.concurrent.atomic.AtomicInteger(0)
@@ -182,6 +222,14 @@ class AgentEngine(
         AndroidToolRuntime(filesDir, cacheDir, sessionId, ctx, prefs, repo)
 
     fun systemPrompt(): String {
+        val epoch = promptEpoch.get()
+        promptCache.get()?.let { (cachedEpoch, text) -> if (cachedEpoch == epoch) return text }
+        val built = buildSystemPrompt()
+        promptCache.set(epoch to built)
+        return built
+    }
+
+    private fun buildSystemPrompt(): String {
         val sb = StringBuilder()
         val roleBlock = activeCharacterBlock(prefs)
         val roleMode = currentCharacterId.isNotBlank() && roleBlock.isNotBlank()

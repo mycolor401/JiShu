@@ -79,6 +79,30 @@ class MemoryStore(dir: File) {
 
     /** 注入系统提示的摘要；为空则不注入。 */
     fun promptDigest(maxChars: Int = 1000, maxItems: Int = 30): String {
+        // 缓存键带上文件 mtime + 长度：记忆是文件型存储，写入必改 mtime，
+        // 所以「没变就直接返回上次的摘要」是安全的。systemPrompt() 一轮会调 6 次，
+        // 每次重新 read() + JSONArray.parse 是纯浪费。
+        val stamp = runCatching {
+            if (file.exists()) file.lastModified() to file.length() else 0L to 0L
+        }.getOrDefault(0L to 0L)
+        synchronized(digestLock) {
+            digestCache?.let { (cachedStamp, cachedChars, cachedItems, cachedText) ->
+                if (cachedStamp == stamp && cachedChars == maxChars && cachedItems == maxItems) return cachedText
+            }
+        }
+        val text = buildDigest(maxChars, maxItems)
+        synchronized(digestLock) {
+            digestCache = Quad(stamp, maxChars, maxItems, text)
+        }
+        return text
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    @Volatile private var digestCache: Quad<Pair<Long, Long>, Int, Int, String>? = null
+    private val digestLock = Any()
+
+    private fun buildDigest(maxChars: Int, maxItems: Int): String {
         val list = all()
         if (list.isEmpty()) return ""
         val sb = StringBuilder()
