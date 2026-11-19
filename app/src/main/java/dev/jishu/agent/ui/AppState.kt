@@ -232,7 +232,7 @@ class AppState(val ctx: Context) {
                 SkillPresets.seed(ctx)
                 // seed 落盘后刷新内存态，否则角色页/群聊成员看到的是空库
                 scope.launch(Dispatchers.Main) {
-                    characters = CharacterCard.listFromJson(prefs.charactersJson)
+                    chars.replaceCharacters(CharacterCard.listFromJson(prefs.charactersJson))
                 }
             }
             // 上次脚本运行日志：扫 scripts/ 逐个解析，属于纯磁盘活，放 IO 协程补加载
@@ -530,66 +530,16 @@ class AppState(val ctx: Context) {
 
     /* ---------------- 角色卡（模块四） ---------------- */
 
-    var characters by mutableStateOf(CharacterCard.listFromJson(prefs.charactersJson))
-        private set
-    var activeCharacterId by mutableStateOf(prefs.activeCharacterId)
-        private set
-
-    fun saveCharacter(card: CharacterCard) {
-        val list = characters.toMutableList()
-        val idx = list.indexOfFirst { it.id == card.id }
-        if (idx >= 0) list[idx] = card else list.add(card)
-        characters = list
-        prefs.charactersJson = CharacterCard.listToJson(list)
-    }
-
-    fun deleteCharacter(id: String) {
-        characters = characters.filter { it.id != id }
-        prefs.charactersJson = CharacterCard.listToJson(characters)
-        if (activeCharacterId == id) { activeCharacterId = ""; prefs.activeCharacterId = "" }
-        // 群聊里引用了这个角色的一并剔除：成员被删后群里还在按旧 id 调度，
-        // 会出现空名字气泡；成员删光的群直接整组删掉，免得留下一个聊不通的空群。
-        val affected = groups.filter { id in it.characterIds }
-        if (affected.isNotEmpty()) {
-            val pruned = affected.associate { g -> g.id to g.copy(characterIds = g.characterIds - id) }
-            val empties = pruned.values.filter { it.characterIds.isEmpty() }.map { it.id }.toSet()
-            groups = groups.filter { it.id !in empties }.map { pruned[it.id] ?: it }
-            prefs.groupsJson = GroupChat.listToJson(groups)
-            empties.forEach { prefs.setGroupMsg(groupMsgKey(it), "[]") }
-            if (activeGroupId in empties) { activeGroupId = ""; groupMessages = emptyList() }
-        }
-    }
-
-    fun setActiveCharacter(id: String) {
-        activeCharacterId = id
-        prefs.activeCharacterId = id
-    }
-
-    /**
-     * 导入角色库 JSON。返回 (新增数, 覆盖数)。
-     *
-     * 为什么要分开报：按 id 相同的条目会被覆盖，只报「新增」的话，
-     * 「导入一份和现有 id 完全相同的备份」会显示 0，看起来像导入失败，
-     * 实际数据已经换新了。两个数都报，用户才知道到底发生了什么。
-     */
-    fun importCharacters(json: String): Pair<Int, Int> {
-        val imported = CharacterCard.listFromJson(json)
-        if (imported.isEmpty()) return 0 to 0
-        val list = characters.toMutableList()
-        var added = 0
-        var updated = 0
-        imported.forEach { c ->
-            val idx = list.indexOfFirst { it.id == c.id }
-            if (idx >= 0) { list[idx] = c; updated++ } else { list.add(c); added++ }
-        }
-        characters = list
-        prefs.charactersJson = CharacterCard.listToJson(list)
-        return added to updated
-    }
-
-    fun exportCharacters(): String = CharacterCard.listToJson(characters)
-
-    fun activeCharacter(): CharacterCard? = characters.firstOrNull { it.id == activeCharacterId }
+    /** 角色与群聊领域（重构第 10 块，见 CharacterState.kt）。 */
+    val chars = CharacterState(prefs)
+    val characters: List<CharacterCard> get() = chars.characters
+    val activeCharacterId: String get() = chars.activeCharacterId
+    fun saveCharacter(card: CharacterCard) = chars.saveCharacter(card)
+    fun deleteCharacter(id: String) = chars.deleteCharacter(id)
+    fun setActiveCharacter(id: String) = chars.setActiveCharacter(id)
+    fun importCharacters(json: String): Pair<Int, Int> = chars.importCharacters(json)
+    fun exportCharacters(): String = chars.exportCharacters()
+    fun activeCharacter(): CharacterCard? = chars.activeCharacter()
 
     /**
      * 旧内置预设合并迁移：把早期 6 个硬编码预设换成对应的专家条目。
@@ -637,26 +587,21 @@ class AppState(val ctx: Context) {
         }
 
         if (changed) {
-            characters = list
-            prefs.charactersJson = CharacterCard.listToJson(list)
-            activeCharacterId = prefs.activeCharacterId
+            chars.replaceCharacters(list)
+            chars.rebindActiveCharacter(prefs.activeCharacterId)
         }
     }
 
     /* ---------------- 我的人设（user persona） ---------------- */
 
-    var persona by mutableStateOf(prefs.persona)
-        private set
-    var usePersona by mutableStateOf(prefs.usePersona)
-        private set
-
-    fun savePersona(s: String) { persona = s; prefs.persona = s }
-    fun setPersonaEnabled(b: Boolean) { usePersona = b; prefs.usePersona = b }
+    val persona: String get() = chars.persona
+    val usePersona: Boolean get() = chars.usePersona
+    fun savePersona(s: String) = chars.savePersona(s)
+    fun setPersonaEnabled(b: Boolean) = chars.setPersonaEnabled(b)
 
     /** 自动委派总开关：开启后主 Agent 可把子任务派发给"可委派"的专业角色(专家)执行 */
-    var autoDelegate by mutableStateOf(prefs.autoDelegate)
-        private set
-    fun setAutoDelegateEnabled(b: Boolean) { autoDelegate = b; prefs.autoDelegate = b }
+    val autoDelegate: Boolean get() = chars.autoDelegate
+    fun setAutoDelegateEnabled(b: Boolean) = chars.setAutoDelegateEnabled(b)
 
     /** 导入单张角色卡：PNG 字节（SillyTavern 标准 tEXt chara 块） */
     fun importCardBytes(bytes: ByteArray): CharacterCard? {
@@ -752,77 +697,24 @@ class AppState(val ctx: Context) {
 
     /* ---------------- 群聊（模块五） ---------------- */
 
-    var groups by mutableStateOf(GroupChat.listFromJson(prefs.groupsJson))
-        private set
-    var activeGroupId by mutableStateOf("")
-        private set
-    var groupMessages by mutableStateOf<List<GroupMsg>>(emptyList())
-        private set
-    var groupSpeaking by mutableStateOf(false)
-        private set
+    val groups: List<GroupChat> get() = chars.groups
+    val activeGroupId: String get() = chars.activeGroupId
+    val groupMessages: List<GroupMsg> get() = chars.groupMessages
+    var groupSpeaking: Boolean
+        get() = chars.groupSpeaking
+        set(v) = chars.updateGroupSpeaking(v)
     /** 群聊最近一次发言失败的提示；不写进 groupMessages，避免污染下一轮 history。 */
-    var groupError by mutableStateOf<String?>(null)
-        private set
+    val groupError: String? get() = chars.groupError
 
-    fun clearGroupError() {
-        groupError = null
-    }
-
-    fun activeGroup(): GroupChat? = groups.firstOrNull { it.id == activeGroupId }
-
-    fun openGroup(id: String) {
-        activeGroupId = id
-        groupMessages = loadGroupMessages(id)
-    }
-
-    fun closeGroup() {
-        activeGroupId = ""
-        groupMessages = emptyList()
-    }
-
-    /** 群聊消息持久化：之前退群就清空，用户回看不了记录。按群 id 分键存，限最近 50 条控体积 */
-    private fun groupMsgKey(groupId: String) = "group_msgs_$groupId"
-
-    private fun loadGroupMessages(groupId: String): List<GroupMsg> {
-        if (groupId.isBlank()) return emptyList()
-        // 旧版本把群聊记录塞在主 prefs(jishu.xml) 里。读到旧 key 就搬到独立文件，
-        // 并把这个 key 从主文件删掉（用主文件的接口删，不是新文件的），之后不再重复搬。
-        val legacy = prefs.kv(groupMsgKey(groupId), "")
-        val raw = if (legacy.isNotBlank()) {
-            prefs.setGroupMsg(groupMsgKey(groupId), legacy)   // 写进 jishu_group_msgs.xml
-            prefs.removeKv(groupMsgKey(groupId))              // 从 jishu.xml 移除
-            legacy
-        } else {
-            prefs.groupMsg(groupMsgKey(groupId), "[]")
-        }
-        return GroupChatLogic.parseMessages(raw)
-    }
-
-    private fun persistGroupMessages(groupId: String) {
-        if (groupId.isBlank()) return
-        prefs.setGroupMsg(groupMsgKey(groupId), GroupChatLogic.messagesToJson(groupMessages.takeLast(50)))
-    }
-
-    fun createGroup(name: String, characterIds: List<String>, mode: String = "round", scenario: String = "") {
-        val g = GroupChat(id = java.util.UUID.randomUUID().toString(), name = name, characterIds = characterIds, mode = mode, scenario = scenario.trim())
-        groups = groups + g
-        prefs.groupsJson = GroupChat.listToJson(groups)
-        activeGroupId = g.id
-        groupMessages = emptyList()
-    }
-
-    fun deleteGroup(id: String) {
-        groups = groups.filter { it.id != id }
-        prefs.groupsJson = GroupChat.listToJson(groups)
-        prefs.setGroupMsg(groupMsgKey(id), "[]")
-        if (activeGroupId == id) { activeGroupId = ""; groupMessages = emptyList() }
-    }
-
-    fun setGroupMode(mode: String) {
-        val g = activeGroup() ?: return
-        groups = groups.map { if (it.id == g.id) g.copy(mode = mode) else it }
-        prefs.groupsJson = GroupChat.listToJson(groups)
-    }
+    private fun persistGroupMessages(groupId: String) = chars.persistGroupMessages(groupId)
+    fun clearGroupError() = chars.clearGroupError()
+    fun activeGroup(): GroupChat? = chars.activeGroup()
+    fun openGroup(id: String) = chars.openGroup(id)
+    fun closeGroup() = chars.closeGroup()
+    fun createGroup(name: String, characterIds: List<String>, mode: String = "round", scenario: String = "") =
+        chars.createGroup(name, characterIds, mode, scenario)
+    fun deleteGroup(id: String) = chars.deleteGroup(id)
+    fun setGroupMode(mode: String) = chars.setGroupMode(mode)
 
     /**
      * 群聊发言：用户说一句，多个角色依次接话（连发言）。
@@ -835,16 +727,16 @@ class AppState(val ctx: Context) {
     fun groupSpeak(userText: String) {
         val g = activeGroup() ?: return
         if (groupSpeaking || userText.isBlank()) return
-        val chars = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
-        if (chars.isEmpty()) return
-        groupMessages = groupMessages + GroupMsg(true, "我", "🧑", userText)
+        val members = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
+        if (members.isEmpty()) return
+        chars.updateGroupMessages(groupMessages + GroupMsg(true, "我", "🧑", userText))
         persistGroupMessages(g.id)
-        groupSpeaking = true
-        groupError = null
+        chars.updateGroupSpeaking(true)
+        chars.updateGroupError(null)
         scope.launch(Dispatchers.IO) {
             // 选人失败也不能静默：直接告诉用户这一轮为什么没人说话
             var queueErr: String? = null
-            val queue = runCatching { buildSpeakQueue(g, chars, userText) }.getOrElse { e ->
+            val queue = runCatching { buildSpeakQueue(g, members, userText) }.getOrElse { e ->
                 Log.e("GroupChat", "buildSpeakQueue failed", e)
                 dev.jishu.agent.core.Safe.warn("group-queue", e)
                 queueErr = "选人失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim()
@@ -852,19 +744,19 @@ class AppState(val ctx: Context) {
             }
             if (queue.isEmpty()) {
                 scope.launch(Dispatchers.Main) {
-                    groupError = queueErr ?: "本轮没有角色接话（可尝试 @某位角色，或换个说法）"
-                    groupSpeaking = false
+                    chars.updateGroupError(queueErr ?: "本轮没有角色接话（可尝试 @某位角色，或换个说法）")
+                    chars.updateGroupSpeaking(false)
                 }
                 return@launch
             }
             Log.i("GroupChat", "speak start, queue=" + queue.map { it.name })
             var lastErr: String? = null
             for (speaker in queue) {
-                speakOnce(g, chars, speaker)?.let { lastErr = it }
+                speakOnce(g, members, speaker)?.let { lastErr = it }
             }
             scope.launch(Dispatchers.Main) {
-                groupError = lastErr
-                groupSpeaking = false
+                chars.updateGroupError(lastErr)
+                chars.updateGroupSpeaking(false)
             }
         }
     }
@@ -877,16 +769,16 @@ class AppState(val ctx: Context) {
         val g = activeGroup() ?: return
         if (groupSpeaking || userText.isBlank()) return
         val speaker = characters.firstOrNull { it.id == characterId } ?: return
-        val chars = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
-        groupMessages = groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText")
+        val members = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
+        chars.updateGroupMessages(groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText"))
         persistGroupMessages(g.id)
-        groupSpeaking = true
-        groupError = null
+        chars.updateGroupSpeaking(true)
+        chars.updateGroupError(null)
         scope.launch(Dispatchers.IO) {
-            val err = speakOnce(g, chars, speaker)
+            val err = speakOnce(g, members, speaker)
             scope.launch(Dispatchers.Main) {
-                groupError = err
-                groupSpeaking = false
+                chars.updateGroupError(err)
+                chars.updateGroupSpeaking(false)
             }
         }
     }
@@ -917,7 +809,7 @@ class AppState(val ctx: Context) {
             val msg = GroupMsg(false, speaker.name, speaker.avatar, reply, speaker.id)
             // join() 等主线程把消息落地，下一位的 history 才能读到这句
             scope.launch(Dispatchers.Main) {
-                groupMessages = groupMessages + msg
+                this@AppState.chars.updateGroupMessages(groupMessages + msg)
                 persistGroupMessages(g.id)
             }.join()
         } else if (fail == null) {
