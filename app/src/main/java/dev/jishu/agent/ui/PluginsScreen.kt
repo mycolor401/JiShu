@@ -31,8 +31,8 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
             Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
             Text("插件套件", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
         }
-        if (app.pluginMsg.isNotBlank()) {
-            Text(app.pluginMsg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        if (app.plugin.pluginMsg.isNotBlank()) {
+            Text(app.plugin.pluginMsg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
 
         LazyColumn(
@@ -41,7 +41,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
         ) {
             items(PLUGIN_BUNDLES, key = { it.id }) { b ->
                 val done = b.skills.count { it.name in installed }
-                val busy = app.pluginBusy == b.id
+                val busy = app.plugin.pluginBusy == b.id
                 JCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(b.icon, fontSize = 26.sp)
@@ -83,7 +83,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         },
                         small = true,
                         kind = JBtn.Primary,
-                        enabled = app.pluginBusy == null,
+                        enabled = app.plugin.pluginBusy == null,
                         onClick = { app.installBundle(b) },
                     )
                 }

@@ -245,8 +245,7 @@ class AppState(val ctx: Context) {
      * 这两项不进会话历史，但界面和下一轮请求要立刻生效，
      * 递增计数让 Compose 重组，比抽一整套 Flow 简单。
      */
-    var configVersion by mutableStateOf(0)
-        private set
+    val configVersion: Int get() = shell.configVersion
 
     /** 主题配置（模块六·自由配色）：明暗/主色/圆角/字号，改一下全局实时生效并持久化 */
     var themeConfig by mutableStateOf(
@@ -680,11 +679,10 @@ class AppState(val ctx: Context) {
 
     /* ---------------- 插件套件（模块三） ---------------- */
 
-    /** 正在安装的 bundle id（null=空闲） */
-    var pluginBusy by mutableStateOf<String?>(null)
-        private set
-    var pluginMsg by mutableStateOf("")
-        private set
+    /** 插件套件状态（重构第 6 块，见 PluginState.kt）。 */
+    val plugin = PluginState()
+    private val pluginBusy: String? get() = plugin.pluginBusy
+    val pluginMsg: String get() = plugin.pluginMsg
 
     /** 已安装的技能名集合 */
     fun installedSkillNames(): Set<String> =
@@ -692,9 +690,8 @@ class AppState(val ctx: Context) {
 
     /** 一键装配件（安装事务：批量 create 技能，统计新增/已存在/失败） */
     fun installBundle(bundle: PluginBundle) {
-        if (pluginBusy != null) return
-        pluginBusy = bundle.id
-        pluginMsg = ""
+        if (plugin.pluginBusy != null) return
+        plugin.beginInstall(bundle.id)
         scope.launch(Dispatchers.IO) {
             var ok = 0; var skip = 0; var fail = 0
             bundle.skills.forEach { sk ->
@@ -734,7 +731,7 @@ class AppState(val ctx: Context) {
                 }
             }
             scope.launch(Dispatchers.Main) {
-                pluginBusy = null
+                plugin.setBusyNull()
                 val toolPart = if (envOk + envFail > 0) {
                     if (envFail > 0) "环境工具 成功 $envOk · 失败 $envFail（${envFailMsgs.joinToString("；")}）"
                     else "环境工具 $envOk 项已装好"
@@ -748,7 +745,7 @@ class AppState(val ctx: Context) {
                     toolPart.isNotEmpty() -> " · $toolPart"
                     else -> " · 环境工具已触发（结果见设置页环境状态）"
                 }
-                pluginMsg = "「${bundle.name}」装配完成：技能 新增/更新 $ok · 已存在 $skip · 失败 $fail$envPart"
+                plugin.finishInstall("「${bundle.name}」装配完成：技能 新增/更新 $ok · 已存在 $skip · 失败 $fail$envPart")
             }
         }
     }
@@ -1003,7 +1000,7 @@ class AppState(val ctx: Context) {
         prefs.touchRecentProfile(id)
         if (sessionId > 0) runCatching { repo.setSessionModel(sessionId, id) }
         sessionModelId = id
-        configVersion++
+        shell.bumpConfigVersion()
     }
 
     /**
@@ -1032,7 +1029,7 @@ class AppState(val ctx: Context) {
     fun setThinkingLevel(level: String) {
         if (level == prefs.thinkingLevel) return
         prefs.thinkingLevel = level
-        configVersion++
+        shell.bumpConfigVersion()
     }
 
     /** 拉某个端点的模型清单（设置页用：地址与 key 可以是还没保存的输入） */
@@ -1458,8 +1455,14 @@ class AppState(val ctx: Context) {
     val chatList = LazyListState()
     // 设置页/能力页/机枢环境卡的展开分区：提升到 AppState，切 tab 再回来
     // 不再重置成折叠(原来 remember 在页内，页 Composable 销毁即丢，切走再回全收了)
-    var settingsOpen by mutableStateOf("")
-    var toolsExpanded by mutableStateOf<String?>(null)
+    /** 界面壳状态（重构第 8 块，见 UiShellState.kt）。 */
+    val shell = UiShellState()
+    var settingsOpen: String
+        get() = shell.settingsOpen
+        set(v) { shell.settingsOpen = v }
+    var toolsExpanded: String?
+        get() = shell.toolsExpanded
+        set(v) { shell.toolsExpanded = v }
     var envOpenEnv by mutableStateOf(false)
     var envOpenLinux by mutableStateOf(false)
     var envOpenApt by mutableStateOf(false)
@@ -1504,11 +1507,17 @@ class AppState(val ctx: Context) {
     /** 会话列表刷新任务：同上，丢弃过期结果 */
     private var sessionsJob: Job? = null
 
-    var approval by mutableStateOf<ApprovalRequest?>(null)
-
-    /** 模型中途提问（ask_user 工具）。非 null 时界面上必须弹出提问框，否则工具会一直挂起。 */
-    var ask by mutableStateOf<AskBus.Ask?>(null)
-    var askCustom by mutableStateOf("")
+    /** 审批与追问领域（重构第 7 块，见 ApprovalState.kt）。 */
+    val approvalState = ApprovalState(scope)
+    var approval: ApprovalRequest?
+        get() = approvalState.approval
+        set(v) { approvalState.approval = v }
+    var ask: AskBus.Ask?
+        get() = approvalState.ask
+        set(v) { approvalState.applyAsk(v) }
+    var askCustom: String
+        get() = approvalState.askCustom
+        set(v) { approvalState.askCustom = v }
 
     /* ---------------- 系统分享接收 ---------------- */
 
@@ -1523,7 +1532,9 @@ class AppState(val ctx: Context) {
     val shareTicket: Int get() = composer.shareTicket
 
     /** 切页请求：-1 表示无请求。分享进来时要跳到对话页，那个状态在 JiShuApp 内部 */
-    var tabRequest by mutableStateOf(-1)
+    var tabRequest: Int
+        get() = shell.tabRequest
+        set(v) { shell.tabRequest = v }
 
     fun acceptShare(text: String, uris: List<android.net.Uri>) {
         if (text.isBlank() && uris.isEmpty()) return
@@ -1542,13 +1553,12 @@ class AppState(val ctx: Context) {
      */
     val scripts = dev.jishu.agent.script.ScriptStore(ctx.filesDir)
 
-    /** 列表版本号：File 变化不会触发重组，靠它手动刷新 */
-    var scriptsVersion by mutableStateOf(0)
-        private set
-
-    /** 正在跑的脚本名；非 null 时页面上显示运行中并禁掉别的运行入口 */
-    var runningScript by mutableStateOf<String?>(null)
-        private set
+    /** 脚本库状态（重构第 6 块，见 PluginState.kt 的 ScriptState）。 */
+    val script = ScriptState()
+    val scriptsVersion: Int get() = script.scriptsVersion
+    var runningScript: String?
+        get() = script.runningScript
+        set(v) { script.runningScript = v }
 
     /**
      * 脚本逐步日志（实时追加），跑完替换成完整报告。
@@ -1558,8 +1568,7 @@ class AppState(val ctx: Context) {
      * 全量扫一遍 scripts/，跑在 AppState 构造里就是主线程磁盘 IO，
      * 脚本攒到几十个时首帧会明显发顿。日志晚几十毫秒出现毫无影响。
      */
-    var scriptLog by mutableStateOf("")
-        private set
+    val scriptLog: String get() = script.scriptLog
 
     /**
      * 冷启动恢复上次运行日志。
@@ -1579,7 +1588,7 @@ class AppState(val ctx: Context) {
             if (restored.isNotBlank()) {
                 scope.launch(Dispatchers.Main) {
                     // 别覆盖用户已经看到的新内容：只有还空着才填
-                    if (scriptLog.isBlank()) scriptLog = restored
+                    if (script.scriptLog.isBlank()) script.replaceLog(restored)
                 }
             }
         }
@@ -1593,20 +1602,20 @@ class AppState(val ctx: Context) {
     private var scriptJob: Job? = null
 
     fun refreshScripts() {
-        scriptsVersion++
+        script.bumpVersion()
     }
 
     /** 从界面手动运行：和模型的 script_run 走同一个解释器，行为一致 */
-    fun runScript(script: dev.jishu.agent.script.Script) {
-        if (runningScript != null) return
-        runningScript = script.name
+    fun runScript(cfg: dev.jishu.agent.script.Script) {
+        if (script.runningScript != null) return
+        script.runningScript = cfg.name
         val svc = A11yService.instance
         if (svc == null) {
-            scriptLog = "✗ 无障碍服务未连接。请到「能力 → 界面操作」里开启后再跑脚本。"
-            runningScript = null
+            script.replaceLog("✗ 无障碍服务未连接。请到「能力 → 界面操作」里开启后再跑脚本。")
+            script.runningScript = null
             return
         }
-        scriptLog = "开始执行「${script.name}」…"
+        script.replaceLog("开始执行「${cfg.name}」…")
         scriptJob = scope.launch {
             // 日志用 StringBuilder 累积 + 定时回主线程刷新。
             //
@@ -1616,11 +1625,11 @@ class AppState(val ctx: Context) {
             // ③ 每一行都触发一次 Compose 重组，日志面板边滚边卡。
             // 改成「解释器线程只管 append，每 80ms 最多回主线程刷一次」，
             // 拼接是摊还 O(1)，主线程唤醒次数与行数解耦，重组次数也跟着降一个量级。
-            val logBuf = StringBuilder(scriptLog)
+            val logBuf = StringBuilder(script.scriptLog)
             val logDirty = java.util.concurrent.atomic.AtomicBoolean(false)
             fun flushLog() {
                 if (!logDirty.getAndSet(false)) return
-                scriptLog = synchronized(logBuf) { logBuf.toString() }
+                script.replaceLog(synchronized(logBuf) { logBuf.toString() })
             }
             val flusher = scope.launch(Dispatchers.Main) {
                 while (isActive) {
@@ -1636,37 +1645,38 @@ class AppState(val ctx: Context) {
                     logDirty.set(true)
                 },
             )
-            val result = withContext(Dispatchers.IO) { runner.run(script.body) }
+            val result = withContext(Dispatchers.IO) { runner.run(cfg.body) }
             withContext(Dispatchers.IO) {
                 scripts.recordRun(
-                    script.id,
+                    cfg.id,
                     result.startsWith("✓"),
                     result.lines().firstOrNull() ?: "",
                     log = result,
                 )
             }
             flusher.cancel()
-            scriptLog = result
-            runningScript = null
+            script.replaceLog(result)
+            script.finishRun()
             refreshScripts()
         }
     }
 
     fun clearScriptLog() {
-        scriptLog = ""
+        script.replaceLog("")
     }
 
     fun stopScript() {
         scriptJob?.cancel()
         scriptJob = null
-        runningScript = null
-        scriptLog = scriptLog + "\n（已手动停止）"
+        script.finishRun()
+        script.appendLog("（已手动停止）")
     }
 
-    /** 审批倒计时（秒）。无人应答时归零自动拒绝，避免任务永久挂起。 */
-    var approvalRemainSec by mutableStateOf(0)
-    private var approvalTimer: Job? = null
-    var notice by mutableStateOf("")
+    /** 审批倒计时（秒），已迁到 ApprovalState。 */
+    val approvalRemainSec: Int get() = approvalState.approvalRemainSec
+    var notice: String
+        get() = shell.notice
+        set(v) { shell.notice = v }
     /** 版本控制领域（重构第 4 块，见 GitState.kt）。 */
     val git = GitState()
 
@@ -1679,14 +1689,20 @@ class AppState(val ctx: Context) {
      * 各有一个，位置都贴着常用点击区，误触代价很高。实测日志里出现过「跑 17 轮后被停」
      * 却没有任何后续操作的情况，用户自己都没意识到点了停止。
      */
-    var showStopConfirm by mutableStateOf(false)
+    var showStopConfirm: Boolean
+        get() = shell.showStopConfirm
+        set(v) { shell.showStopConfirm = v }
 
     /**
      * 正在撤回上一条提问：DB 删除是异步的，这期间发送会让新消息落在
      * 「id >= 锚点」区间里被一起删掉，所以必须挡住发送。
      */
-    var rollingBack by mutableStateOf(false)
-    var a11yReady by mutableStateOf(false)
+    var rollingBack: Boolean
+        get() = shell.rollingBack
+        set(v) { shell.rollingBack = v }
+    var a11yReady: Boolean
+        get() = shell.a11yReady
+        set(v) { shell.a11yReady = v }
 
     /**
      * 系统「设置 → 无障碍」里是否已勾选本服务。
@@ -1694,7 +1710,9 @@ class AppState(val ctx: Context) {
      * 与 [a11yReady] 分开记：勾上了但服务进程还没连上（刚覆盖安装、进程被杀）
      * 时界面类工具其实调不通，这时不能对用户说「已就绪」。
      */
-    var a11yEnabled by mutableStateOf(false)
+    var a11yEnabled: Boolean
+        get() = shell.a11yEnabled
+        set(v) { shell.a11yEnabled = v }
 
     /* ---------------- 账户余额 ---------------- */
     // 已抽到 BalanceState.kt（BalanceFields 接口委托）：字段读写路径不变，实现在那边。
@@ -2886,39 +2904,19 @@ class AppState(val ctx: Context) {
 
     /** 收到审批请求：显示弹窗并开始倒计时；超时按拒绝处理，避免任务永久挂起。 */
     private fun showApproval(req: ApprovalRequest) {
-        approvalTimer?.cancel()
-        val token = req.token
-        approval = req
-        approvalRemainSec = APPROVAL_TIMEOUT_SEC
-        approvalTimer = scope.launch {
-            while (approvalRemainSec > 0) {
-                delay(1000)
-                if (approval?.token != token) return@launch
-                approvalRemainSec--
-            }
-            if (approval?.token == token) {
-                // 这里不走 answerApproval：它会把当前倒计时协程一起取消掉
-                engine.resolveApproval(token, ApprovalDecision.DENY)
-                approval = null
-                approvalTimer = null
-                approvalRemainSec = 0
-                notice = "审批超时，已自动拒绝「" + req.toolName + "」"
-            }
+        // 倒计时 Job 与字段一起交给 ApprovalState 管理；超时后的业务动作留在这里。
+        approvalState.show(req, APPROVAL_TIMEOUT_SEC) { expired ->
+            engine.resolveApproval(expired.token, ApprovalDecision.DENY)
+            notice = "审批超时，已自动拒绝「" + expired.toolName + "」"
         }
     }
 
     /** 关闭弹窗并停掉倒计时。 */
-    private fun clearApproval() {
-        approvalTimer?.cancel()
-        approvalTimer = null
-        approval = null
-        approvalRemainSec = 0
-    }
+    private fun clearApproval() = approvalState.clear()
 
     fun answerApproval(decision: ApprovalDecision) {
-        val a = approval ?: return
+        val a = approvalState.take() ?: return
         engine.resolveApproval(a.token, decision)
-        clearApproval()
         if (decision == ApprovalDecision.ALLOW_ALWAYS) {
             notice = "已永久允许「${a.toolName}」（${a.risk}）；可在设置里清除"
         }
