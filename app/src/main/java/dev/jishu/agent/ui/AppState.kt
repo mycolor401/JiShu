@@ -1412,10 +1412,11 @@ class AppState(val ctx: Context) {
         refreshTeamTasks()
     }
 
-    var sessionId by mutableStateOf(0L)
-        private set
+    /** 会话内容领域（重构第 9 块，见 SessionState.kt）。 */
+    val session = SessionState()
 
-    var messages = mutableStateListOf<UiMessage>()
+    val sessionId: Long get() = session.sessionId
+    val messages: androidx.compose.runtime.snapshots.SnapshotStateList<UiMessage> get() = session.messages
 
     /**
      * 当前会话的归档摘要（模型侧只看得到它 + 之后的消息，原文仍在 messages 里）。
@@ -1424,16 +1425,16 @@ class AppState(val ctx: Context) {
      * 一条 SYSTEM 消息（那样会跟真实消息混在一起、还要参与排序和下标计算）。
      * 它只是 sessions 表上的一个字段，界面读出来画成顶部一张卡片即可。
      */
-    var compactDigest by mutableStateOf("")
+    val compactDigest: String get() = session.compactDigest
 
     /** 已归档的最后一条消息 id；0 表示这条会话从未压缩过。界面用它标出「摘要分界线」 */
-    var compactUpto by mutableStateOf(0L)
+    val compactUpto: Long get() = session.compactUpto
 
     /** 已归档的消息条数（仅用于摘要卡上显示「前 N 条已归档」） */
-    var compactArchivedCount by mutableStateOf(0)
+    val compactArchivedCount: Int get() = session.compactArchivedCount
 
     /** 当前会话的任务清单（按创建顺序）。模型用 task_plan 建、task_update 改，这里只负责显示 */
-    var tasks = mutableStateListOf<TaskItem>()
+    val tasks: androidx.compose.runtime.snapshots.SnapshotStateList<TaskItem> get() = session.tasks
 
     /**
      * 「重新编辑」的一次性投递：把被撤回的用户消息送回输入框。
@@ -1831,7 +1832,7 @@ class AppState(val ctx: Context) {
                 // 查库这几毫秒里用户可能已经点了「新建会话」或切了会话，
                 // 这时绝不能拿旧的启动结果把他的选择盖掉。
                 if (sessionId != 0L) return@withContext
-                sessionId = b.first
+                session.open(b.first)
                 // 恢复会话也要把绑定的角色同步给引擎：否则从启动/重启恢复进来的会话
                 // currentCharacterId 是空的，角色人设拼不进系统提示，机枢用默认身份回。
                 engine.currentCharacterId = b.second
@@ -2039,11 +2040,8 @@ class AppState(val ctx: Context) {
             }
             withContext(Dispatchers.Main) {
                 if (sessionId != target) return@withContext
-                messages.clear()
-                messages.addAll(loaded.ui)
-                compactUpto = loaded.upto
-                compactDigest = loaded.digest
-                compactArchivedCount = loaded.archived
+                session.replaceMessages(loaded.ui)
+                session.setCompact(loaded.upto, loaded.digest, loaded.archived)
                 loading = false
                 afterLoad?.invoke()
             }
@@ -2156,13 +2154,13 @@ class AppState(val ctx: Context) {
         // 不打断旧会话：回合照旧跑完并落库，只是界面不再显示它的实时事件。
         // 排队队列按会话隔离（syncClearPending 只清当前会话），也不会串台。
         val newId = repo.createSession("新会话")
-        sessionId = newId
+        session.open(newId)
         // 角色与模型档案一次读出：原来 sessionCharacter + refreshSessionModel 各查一趟库
         val binds = repo.sessionBindings(newId)
         engine.currentCharacterId = binds.characterId
         sessionModelId = binds.modelProfile
         syncSessionCharacterName()
-        messages.clear()
+        session.replaceMessages(emptyList())
         // 新会话确实是空的，该显示空会话引导。若沿用上一次的 loading=true，
         // 界面会停在「既没消息也不显示引导」的空白状态。
         loading = false
@@ -2178,7 +2176,7 @@ class AppState(val ctx: Context) {
         // 关键修复：切会话不再 cancel 正在跑的回合。
         // 引擎的落库都带 sessionId，各会话互不干扰；界面事件由 launchTurn 里
         // 「sid == sessionId」过滤，后台会话跑完切回来 reload 就能看到。
-        sessionId = id
+        session.open(id)
         // 切过去后界面该显示那个会话自己的忙闲状态（它可能也在跑）
         syncBusy()
         // 角色独立对话：切会话时把该会话绑定的角色同步给引擎（系统提示按角色拼人设/世界书/剧情记忆）
@@ -2191,7 +2189,7 @@ class AppState(val ctx: Context) {
         engine.resetSessionAllowances()
         // 先清空再异步加载。reload() 内部的清空发生在查库返回之后，
         // 不在这里补一刀，旧会话的消息会一直挂在屏幕上，等新会话加载完才被替换——看起来像内容串台。
-        messages.clear()
+        session.replaceMessages(emptyList())
         loading = true
         reload()
         // 切会话会改动 updated_at，列表顺序随之变化，顺手刷新缓存
@@ -2211,13 +2209,13 @@ class AppState(val ctx: Context) {
                 "与 ${characters.firstOrNull { it.id == roleId }?.name ?: "角色"} 的对话",
                 characterId = roleId,
             )
-        sessionId = sid
+        session.open(sid)
         syncBusy()
         engine.currentCharacterId = roleId
         syncSessionCharacterName()
         engine.resetSessionAllowances()
         refreshSessionModel()
-        messages.clear()
+        session.replaceMessages(emptyList())
         loading = true
         reload()
         refreshSessions()
