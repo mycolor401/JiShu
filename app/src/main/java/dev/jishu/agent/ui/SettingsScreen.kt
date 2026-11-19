@@ -1795,14 +1795,14 @@ private fun BuildEnvSection(app: AppState) {
                 )
                 if (result != null) JHint((if (resultOk) "上次安装成功：" else "上次安装失败：") + result!!.take(300))
                 // 基础工具(setupBuildEnv)就地进度：装 JDK/Gradle/SDK 约十几分钟，实时显示下载%/解压第 n/5 步
-                if (ready == true && (app.buildEnvBusy || app.buildEnvStep.isNotBlank() || app.buildEnvMsg != null)) {
+                if (ready == true && (app.envUi.buildEnvBusy || app.envUi.buildEnvStep.isNotBlank() || app.envUi.buildEnvMsg != null)) {
                     Spacer(Modifier.height(8.dp))
-                    if (app.buildEnvBusy && app.buildEnvStep.isNotBlank()) {
-                        Text(app.buildEnvStep, color = AccentDeep, fontSize = 12.5.sp)
+                    if (app.envUi.buildEnvBusy && app.envUi.buildEnvStep.isNotBlank()) {
+                        Text(app.envUi.buildEnvStep, color = AccentDeep, fontSize = 12.5.sp)
                     }
-                    if (app.buildEnvMsg != null) {
+                    if (app.envUi.buildEnvMsg != null) {
                         Spacer(Modifier.height(4.dp))
-                        JHint(app.buildEnvMsg!!.take(300))
+                        JHint(app.envUi.buildEnvMsg!!.take(300))
                     }
                 }
             }
@@ -2064,11 +2064,11 @@ private fun EnvSection(app: AppState) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 JRawLabel("环境自检")
-                if (app.envStatus.isBlank()) {
+                if (app.envUi.envStatus.isBlank()) {
                     JHint("点右侧按钮跑一次 root 自检，确认 proot 与 rootfs 关键组件是否就位。")
                 } else {
                     Text(
-                        app.envStatus,
+                        app.envUi.envStatus,
                         color = TextSub,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
@@ -2077,11 +2077,11 @@ private fun EnvSection(app: AppState) {
                 }
             }
             JButton(
-                if (app.envBusy) "自检中…" else "自检",
+                if (app.envUi.envBusy) "自检中…" else "自检",
                 small = true,
                 kind = JBtn.Secondary,
-                enabled = !app.envBusy,
-                onClick = { app.refreshEnvStatus() },
+                enabled = !app.envUi.envBusy,
+                onClick = { app.envUi.refreshEnvStatus() },
             )
         }
         // 可选工具一键装
@@ -2093,7 +2093,7 @@ private fun EnvSection(app: AppState) {
                 Column(Modifier.weight(1f)) {
                     Text(tool.name, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     JHint(tool.desc)
-                    Text(app.envToolStatus(tool.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(app.envUi.envToolStatus(tool.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
                 JButton("检测", small = true, kind = JBtn.Ghost, onClick = { app.checkEnvTool(tool) })
                 Spacer(Modifier.width(6.dp))
@@ -2109,7 +2109,7 @@ private fun EnvSection(app: AppState) {
                 Column(Modifier.weight(1f)) {
                     Text(sc.name, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     JHint(sc.desc)
-                    Text(app.envToolStatus(sc.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(app.envUi.envToolStatus(sc.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
                 JButton("检测", small = true, kind = JBtn.Ghost, onClick = { app.checkEnvTool(sc) })
                 Spacer(Modifier.width(6.dp))

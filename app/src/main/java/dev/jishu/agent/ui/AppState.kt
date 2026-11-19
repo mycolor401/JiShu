@@ -269,16 +269,15 @@ class AppState(val ctx: Context) {
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
 
-    /** 环境自检文本（root shell 跑一次，展示 proot/rootfs/版本/体积） */
-    var envStatus by mutableStateOf("")
-        private set
-    var envBusy by mutableStateOf(false)
-        private set
+    /**
+     * Linux 环境领域（重构第 3 块，见 EnvState.kt）。
+     *
+     * 探测动作留在 AppState（需要 runtime() 与 nativeLibraryDir），
+     * EnvState 只持有状态并负责防重入。
+     */
+    val env = EnvState(scope) { probeEnvStatus() }
 
-    fun refreshEnvStatus() {
-        if (envBusy) return
-        envBusy = true
-        scope.launch(Dispatchers.IO) {
+    private suspend fun probeEnvStatus(): String = withContext(Dispatchers.IO) {
             val nd = ctx.applicationInfo.nativeLibraryDir
             val rf = dev.jishu.agent.core.ProotEnv.ROOTFS
             val cmd = buildString {
@@ -298,23 +297,23 @@ class AppState(val ctx: Context) {
                 append(out.stdout.trim())
                 if (out.stderr.isNotBlank()) append("\n[stderr] ").append(out.stderr.trim())
             }
-            scope.launch(Dispatchers.Main) { envStatus = txt; envBusy = false }
-        }
+            txt
     }
 
     /* ---------------- 可选工具一键装（模块二） ---------------- */
 
-    /** 每个工具的运行时状态文本：未检测 / …检测中 / …安装中 / ✅已装 / ❌失败 / ⬜未装 */
-    var envToolState by mutableStateOf<Map<String, String>>(emptyMap())
-        private set
+    /** 每个工具的运行时状态，已迁到 EnvState；这里转发以保持既有读写写法。 */
+    private val envToolState: Map<String, String> get() = env.envToolState
 
-    fun envToolStatus(id: String): String = envToolState[id] ?: "未检测"
+    fun envToolStatus(id: String): String = env.envToolStatus(id)
+
+    /** 环境域只读快照，供 UI 直接读取（不与 AppState 内部同名的私有转发冲突） */
+    val envUi: EnvState get() = env
 
     fun checkEnvTool(tool: EnvToolItem) = runEnvToolCmd(tool, tool.checkCmd, install = false)
 
     fun installEnvTool(tool: EnvToolItem) {
-        val env = linuxEnvById(prefs.selectedEnvId)
-        val cmd = if (env.hasApt && tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd
+        val cmd = if (tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd
         runEnvToolCmd(tool, cmd, install = true)
     }
 
@@ -323,8 +322,8 @@ class AppState(val ctx: Context) {
      * 供插件套件装配用——等真实结果，而不是"触发即返回"的假安装。
      */
     private suspend fun installEnvToolSync(tool: EnvToolItem): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val env = linuxEnvById(prefs.selectedEnvId)
-        val cmd = if (env.hasApt && tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd
+        val linuxEnv = linuxEnvById(prefs.selectedEnvId)
+        val cmd = if (tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd
         val nd = ctx.applicationInfo.nativeLibraryDir
         val wrapped = dev.jishu.agent.core.ProotEnv.wrap(nd, cmd)
         val out = runtime().shell(wrapped, useRoot = false, timeoutSec = 600, workdir = null)
@@ -335,19 +334,19 @@ class AppState(val ctx: Context) {
             val err = out.stderr.ifBlank { out.stdout }.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(70) ?: "exit=${out.code}"
             false to ("❌ 失败：$err")
         }
-        withContext(Dispatchers.Main) { envToolState = envToolState + (tool.id to pair.second) }
+        withContext(Dispatchers.Main) { env.markEnvTool(tool.id, pair.second) }
         pair
     }
 
     /* ---------------- 在线搭建构建工具（全在线：apt JDK + 下 Gradle/SDK + 内置 arm64 工具覆盖） ---------------- */
 
-    var buildEnvBusy by mutableStateOf(false)
-        private set
-    var buildEnvMsg by mutableStateOf<String?>(null)
+    private val buildEnvBusy: Boolean get() = env.buildEnvBusy
+    var buildEnvMsg: String?
+        get() = env.buildEnvMsg
+        set(v) { env.buildEnvMsg = v }
 
-    /** 在线搭建构建工具的实时步骤(轮询 guest 命令写的进度文件)，如"第 2/6 步：apt 安装 JDK21" */
-    var buildEnvStep by mutableStateOf("")
-        private set
+    /** 在线搭建构建工具的实时步骤，已迁到 EnvState。 */
+    private val buildEnvStep: String get() = env.buildEnvStep
 
     /**
      * 在线搭建构建工具：apt 装 JDK21、下载 Gradle8.5 + Google build-tools/platform、
@@ -361,7 +360,7 @@ class AppState(val ctx: Context) {
             buildEnvMsg = "请先在上面「Linux 环境」卡安装基础环境(构建工具要装进容器里)"
             return
         }
-        buildEnvBusy = true
+        env.beginBuildEnv()
         buildEnvMsg = "开始搭建构建工具(下载 JDK/Gradle/SDK 国内镜像 + busybox 解压，全程不装 dpkg，绕开 SELinux)…"
         scope.launch(Dispatchers.IO) {
             val rootfsDir = java.io.File(dev.jishu.agent.core.ProotEnv.ROOTFS)
@@ -378,7 +377,7 @@ class AppState(val ctx: Context) {
                 true
             }.getOrElse { false }
             var lastErr = if (!toolsOk) "内置 busybox/工具包拷贝失败" else ""
-            fun setStep(s: String) { scope.launch(Dispatchers.Main) { buildEnvStep = s } }
+            fun setStep(s: String) { scope.launch(Dispatchers.Main) { env.updateBuildEnvStep(s) } }
             val client = dev.jishu.agent.core.Http.download
             // 单源下载一次（被 dl 的多源循环调用）；use 内用局部返回，成败用 ok 传出
             fun downloadOnce(name: String, url: String, dst: java.io.File, minBytes: Long): Boolean {
@@ -445,7 +444,7 @@ class AppState(val ctx: Context) {
                 ), 10L * 1024 * 1024)
             if (!okDl) {
                 scope.launch(Dispatchers.Main) {
-                    buildEnvBusy = false; buildEnvStep = ""
+                    env.finishBuildEnv(null)
                     buildEnvMsg = "❌ " + lastErr.ifBlank { "下载失败(检查网络/镜像源)" }
                 }
                 return@launch
@@ -471,8 +470,7 @@ class AppState(val ctx: Context) {
             }
             val done = failedStep.isEmpty() && lastOut.contains("SETUP_DONE")
             scope.launch(Dispatchers.Main) {
-                buildEnvBusy = false
-                buildEnvStep = ""
+                env.finishBuildEnv(null)
                 val msg = when {
                     !toolsOk -> "❌ 内置 busybox/arm64 工具包读取失败"
                     done -> "✅ 构建工具搭建完成(全程无 dpkg，绕开 SELinux)：JDK21/Gradle8.5/Android SDK(arm64 aapt2) 已就位"
@@ -488,7 +486,7 @@ class AppState(val ctx: Context) {
     private fun runEnvToolCmd(tool: EnvToolItem, guestCmd: String, install: Boolean) {
         val cur = envToolState[tool.id] ?: ""
         if (cur.startsWith("…")) return
-        envToolState = envToolState + (tool.id to "…${if (install) "安装" else "检测"}中")
+        env.markEnvTool(tool.id, "…${if (install) "安装" else "检测"}中")
         scope.launch(Dispatchers.IO) {
             val nd = ctx.applicationInfo.nativeLibraryDir
             val wrapped = dev.jishu.agent.core.ProotEnv.wrap(nd, guestCmd)
@@ -501,21 +499,20 @@ class AppState(val ctx: Context) {
             } else {
                 "⬜ 未装"
             }
-            scope.launch(Dispatchers.Main) { envToolState = envToolState + (tool.id to res) }
+            scope.launch(Dispatchers.Main) { env.markEnvTool(tool.id, res) }
         }
     }
 
     /* ---------------- apt 一键换源（Ubuntu/Debian/Kali） ---------------- */
 
-    var aptBusy by mutableStateOf(false)
-        private set
-    var aptResult by mutableStateOf<String?>(null)
-        private set
+    private val aptBusy: Boolean get() = env.aptBusy
+    private val aptResult: String?
+        get() = env.aptResult
 
     /** 把当前选中的 Ubuntu/Debian/Kali 环境的 apt 源一键换成国内镜像并 apt update。 */
     fun aptMirror(mirrorId: String) {
         if (aptBusy) return
-        aptBusy = true
+        env.beginApt()
         scope.launch(Dispatchers.IO) {
             val res = try {
                 val nd = ctx.applicationInfo.nativeLibraryDir
@@ -528,7 +525,7 @@ class AppState(val ctx: Context) {
             } catch (e: Exception) {
                 "❌ 换源失败：${e.message}"
             }
-            scope.launch(Dispatchers.Main) { aptResult = res; aptBusy = false }
+            scope.launch(Dispatchers.Main) { env.finishApt(res) }
         }
     }
 
@@ -1445,15 +1442,8 @@ class AppState(val ctx: Context) {
      * 「重新编辑」的一次性投递：把被撤回的用户消息送回输入框。
      * 输入框状态在 ChatScreen 内部，这里用一次性事件桥接，避免把草稿提升成全局状态。
      */
-    var draftRequest by mutableStateOf("")
-    /** 对话页输入框文字：提升到 AppState，切页面/切 tab 不再丢。 */
-    var chatInput by mutableStateOf("")
-    /**
-     * 待发附件：同 chatInput 提升到 AppState。原来 remember 在 ChatScreen 里，
-     * 切 tab(页 Composable 销毁)/回桌面进程被 ROM 回收后重进，选好的图片文件全丢，
-     * 用户得重新选一遍。提升后只要 Activity 还活着就在，发送时清空。
-     */
-    var pendingAtts by mutableStateOf<List<Attachment>>(emptyList())
+    /** 输入区领域（重构第 5 块，见 ComposerState.kt）：草稿、附件、分享。 */
+    val composer = ComposerState()
     // 各页主滚动 state：提升到 AppState，切 tab / 页内返回(如角色详情返回列表)时
     // 页 Composable 销毁重建，用同一个 state 实例就能恢复滚动位置，不再回顶/跳一下
     // (原来 remember 在页内，销毁即丢)。只放"页面主滚动"；对话框/思考块/限高块内的
@@ -1528,29 +1518,21 @@ class AppState(val ctx: Context) {
      * 为什么不用全局草稿：用户分享过来往往只想补一句「总结这个」再发，
      * 所以东西只放到输入框里、绝不自动发送——自动发等于替用户做了决定。
      */
-    var shareText by mutableStateOf("")
-        private set
-    var shareUris by mutableStateOf<List<android.net.Uri>>(emptyList())
-        private set
-    /** 一次性信号：递增让对话页知道有新分享，避免重组时重复消费 */
-    var shareTicket by mutableStateOf(0)
-        private set
+    val shareText: String get() = composer.shareText
+    val shareUris: List<android.net.Uri> get() = composer.shareUris
+    val shareTicket: Int get() = composer.shareTicket
 
     /** 切页请求：-1 表示无请求。分享进来时要跳到对话页，那个状态在 JiShuApp 内部 */
     var tabRequest by mutableStateOf(-1)
 
     fun acceptShare(text: String, uris: List<android.net.Uri>) {
         if (text.isBlank() && uris.isEmpty()) return
-        shareText = text
-        shareUris = uris
-        shareTicket += 1
+        composer.acceptShare(text, uris)
+        // 分享进来要跳到对话页：那是 JiShuApp 内部的状态，所以留在这里协调
         tabRequest = 0
     }
 
-    fun consumeShare() {
-        shareText = ""
-        shareUris = emptyList()
-    }
+    fun consumeShare() = composer.consumeShare()
 
     /* ---------------- 脚本库 ---------------- */
 
@@ -1685,10 +1667,8 @@ class AppState(val ctx: Context) {
     var approvalRemainSec by mutableStateOf(0)
     private var approvalTimer: Job? = null
     var notice by mutableStateOf("")
-    var currentBranch by mutableStateOf("main")
-    var gitDirty by mutableStateOf(false)
-    var gitBusy by mutableStateOf(false)
-    var showRollback by mutableStateOf(false)
+    /** 版本控制领域（重构第 4 块，见 GitState.kt）。 */
+    val git = GitState()
 
 
     /**
@@ -1793,7 +1773,7 @@ class AppState(val ctx: Context) {
     fun recallPending(index: Int) {
         val m = _pendingUi.getOrNull(index) ?: return
         removePending(index)
-        draftRequest = m.text
+        composer.draftRequest = m.text
         notice = "已取回待发消息，可继续编辑"
     }
 
@@ -2333,10 +2313,10 @@ class AppState(val ctx: Context) {
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first?.ifBlank { "main" } ?: "main"
         val workdir = bw?.second ?: ""
-        currentBranch = branch
-        if (branch == "main" || workdir.isBlank()) { gitDirty = false; return }
+        git.currentBranch = branch
+        if (branch == "main" || workdir.isBlank()) { git.gitDirty = false; return }
         scope.launch(Dispatchers.IO) {
-            gitDirty = gitRepo.status(runtime(), workdir).isNotBlank()
+            git.gitDirty = gitRepo.status(runtime(), workdir).isNotBlank()
         }
     }
 
@@ -2363,8 +2343,8 @@ class AppState(val ctx: Context) {
         if (branch.isBlank() || branch == "main" || project.isBlank()) {
             notice = "只有项目对话能合并回主对话（main）"; return
         }
-        if (gitBusy) { notice = "另一个 git 操作正在进行"; return }
-        gitBusy = true
+        if (git.gitBusy) { notice = "另一个 git 操作正在进行"; return }
+        git.gitBusy = true
         scope.launch(Dispatchers.IO) {
             try {
                 val rt = runtime()
@@ -2381,7 +2361,7 @@ class AppState(val ctx: Context) {
             } catch (e: Exception) {
                 notice = "合并出错：" + e.message
             } finally {
-                gitBusy = false
+                git.gitBusy = false
                 refreshGitStatus()
             }
         }
@@ -2391,8 +2371,8 @@ class AppState(val ctx: Context) {
     fun rollbackTo(commit: String) {
         val id = sessionId
         val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return
-        if (gitBusy) { notice = "另一个 git 操作正在进行"; return }
-        gitBusy = true
+        if (git.gitBusy) { notice = "另一个 git 操作正在进行"; return }
+        git.gitBusy = true
         scope.launch(Dispatchers.IO) {
             try {
                 val r = gitRepo.reset(runtime(), workdir, commit)
@@ -2400,7 +2380,7 @@ class AppState(val ctx: Context) {
             } catch (e: Exception) {
                 notice = "回退出错：" + e.message
             } finally {
-                gitBusy = false
+                git.gitBusy = false
                 refreshGitStatus()
             }
         }
@@ -2963,7 +2943,7 @@ class AppState(val ctx: Context) {
             // 删除失败也必须解锁，否则发送会被永久挡住
             runCatching { withContext(Dispatchers.IO) { repo.deleteFromUserAt(sessionId, ordinal) } }
             rollingBack = false
-            draftRequest = m.text
+            composer.draftRequest = m.text
             notice = "已撤回，可修改后重新发送"
         }
     }

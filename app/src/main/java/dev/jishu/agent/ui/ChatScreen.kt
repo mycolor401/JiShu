@@ -237,11 +237,11 @@ fun ChatScreen(state: AppState) {
     val focusMgr = LocalFocusManager.current
 
     // 「重新编辑」把文本投递回来：填进输入框后立刻清空事件，避免重组时重复触发
-    LaunchedEffect(state.draftRequest) {
-        val d = state.draftRequest
+    LaunchedEffect(state.composer.draftRequest) {
+        val d = state.composer.draftRequest
         if (d.isNotEmpty()) {
-            state.chatInput = d
-            state.draftRequest = ""
+            state.composer.chatInput = d
+            state.composer.draftRequest = ""
         }
     }
 
@@ -256,7 +256,7 @@ fun ChatScreen(state: AppState) {
             }
             val added = results.filterIsInstance<Attachments.ImportResult.Ok>().map { it.att }
             val fails = results.filterIsInstance<Attachments.ImportResult.Fail>()
-            if (added.isNotEmpty()) state.pendingAtts = state.pendingAtts + added
+            if (added.isNotEmpty()) state.composer.pendingAtts = state.composer.pendingAtts + added
             // 有选中的没导入成功要告诉用户具体哪个文件、什么原因，别让它以为发出去了
             if (fails.isNotEmpty()) {
                 val detail = fails.take(3).joinToString("；") { "${it.name}（${it.reason}）" }
@@ -302,7 +302,7 @@ fun ChatScreen(state: AppState) {
             val t = state.shareText
             val us = state.shareUris
             state.consumeShare()
-            if (t.isNotEmpty()) state.chatInput = if (state.chatInput.isBlank()) t else state.chatInput + "\n" + t
+            if (t.isNotEmpty()) state.composer.chatInput = if (state.composer.chatInput.isBlank()) t else state.composer.chatInput + "\n" + t
             if (us.isNotEmpty()) importUris(us)
         }
     }
@@ -397,7 +397,7 @@ fun ChatScreen(state: AppState) {
             focusMgr = focusMgr,
             clipboard = clipboard,
             onSetCopyTarget = { copyTarget = it },
-            onPickQuick = { state.chatInput = it },
+            onPickQuick = { state.composer.chatInput = it },
             onPreviewImages = { paths, idx -> viewer = paths to idx },
             onOpenFile = { openAttachment(it) },
         )
@@ -407,26 +407,26 @@ fun ChatScreen(state: AppState) {
             quicks = state.prefs.quickCommands.filter { it.enabled },
             onPick = { q ->
                 // 只填入输入框，不直接发送；输入框已有内容就换行追加，避免把正在写的东西冲掉
-                state.chatInput = if (state.chatInput.isBlank()) q.content else state.chatInput.trimEnd() + "\n" + q.content
+                state.composer.chatInput = if (state.composer.chatInput.isBlank()) q.content else state.composer.chatInput.trimEnd() + "\n" + q.content
             },
         )
 
         Composer(
-            value = state.chatInput,
-            onChange = { state.chatInput = it },
+            value = state.composer.chatInput,
+            onChange = { state.composer.chatInput = it },
             compact = keyboardOpen,
-            atts = state.pendingAtts,
-            onRemove = { i -> state.pendingAtts = state.pendingAtts.filterIndexed { idx, _ -> idx != i } },
+            atts = state.composer.pendingAtts,
+            onRemove = { i -> state.composer.pendingAtts = state.composer.pendingAtts.filterIndexed { idx, _ -> idx != i } },
             onAdd = { attachMenu = true },
             onSend = {
-                val t = state.chatInput.trim()
-                if (t.isNotEmpty() || state.pendingAtts.isNotEmpty()) {
+                val t = state.composer.chatInput.trim()
+                if (t.isNotEmpty() || state.composer.pendingAtts.isNotEmpty()) {
                     // 自己发消息一律回到底部，哪怕刚才在翻历史
                     follow = true
                     // 忙时 send 内部会自动掐断当前回合，这里不用分短按/长按
-                    state.send(t, state.pendingAtts)
-                    state.chatInput = ""
-                    state.pendingAtts = emptyList()
+                    state.send(t, state.composer.pendingAtts)
+                    state.composer.chatInput = ""
+                    state.composer.pendingAtts = emptyList()
                 }
             },
             onPreviewImage = { path -> viewer = listOf(path) to 0 },
@@ -586,8 +586,8 @@ fun ChatScreen(state: AppState) {
     }
 
     // 思考等级：档位直接对应请求里的 reasoning 强度，说明写清楚免得用户猜
-    if (state.showRollback) {
-        RollbackDialog(state) { state.showRollback = false }
+    if (state.git.showRollback) {
+        RollbackDialog(state) { state.git.showRollback = false }
     }
     if (showThinkPick) {
         AlertDialog(
@@ -772,8 +772,8 @@ internal fun ChatHeader(
                 // 会话绑定了角色：显式告知当前是谁在对话（默认人格不显示）
                 if (state.sessionCharacterName.isNotBlank()) base = "角色 ${state.sessionCharacterName} · $base"
                 // 分支隔离：项目对话显示所在分支，有未提交改动时显式提醒
-                if (state.prefs.gitEnabled && state.currentBranch != "main") {
-                    base + " · 分支 " + state.currentBranch + (if (state.gitDirty) " · 有未提交改动" else "")
+                if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
+                    base + " · 分支 " + state.git.currentBranch + (if (state.git.gitDirty) " · 有未提交改动" else "")
                 } else base
             }
         },
@@ -807,12 +807,12 @@ internal fun ChatHeader(
             }
         }
         // 分支隔离：项目对话才有「合并回主对话 / 回退版本」入口
-        if (state.prefs.gitEnabled && state.currentBranch != "main") {
+        if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
             JIconButton(Icons.Outlined.Hub, "合并到主对话", modifier = Modifier.padding(start = 8.dp)) {
                 state.mergeCurrentToMain()
             }
             JIconButton(Icons.Outlined.Refresh, "回退版本", modifier = Modifier.padding(start = 8.dp)) {
-                state.showRollback = true
+                state.git.showRollback = true
             }
         }
         // 会话入口只留一个：列表 / 搜索 / 切换 / 导出 / 新建 都在同一个弹窗里，
