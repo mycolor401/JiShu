@@ -155,16 +155,6 @@ private data class Loaded(
 /**
  * 全局状态：手写 ViewModel（离线无 lifecycle-viewmodel-compose）。
  */
-/**
- * 流式文本的批量刷新间隔。
- *
- * 60ms → 40ms 的取舍：60ms 是「每 3~4 帧刷一次」，在 90Hz 设备上肉眼能看出跳字；
- * 40ms 对齐 120Hz 的 5 帧 / 60Hz 的 2.4 帧，既更连贯，又仍然远低于「每 token 刷一次」
- * （那会让长回答每帧做 O(n) 的 Text measure）。
- * 真正的流畅度靠下面的「流式气泡独立成独立重组域」，不是靠调这个数字。
- */
-private const val STREAM_FLUSH_MS = 40L
-
 class AppState(val ctx: Context) {
     // 后台协程作用域。声明必须早于 init：冷启动懒加载(见下)要在 init 里 launch，
     // Kotlin 属性按声明顺序初始化，scope 放最前面才不会 NPE。
@@ -1486,15 +1476,13 @@ class AppState(val ctx: Context) {
     var envOpenBuild by mutableStateOf(false)
     var envOpenPlugin by mutableStateOf(false)
     var envOpenTool by mutableStateOf(false)
-    var streamingText by mutableStateOf("")
-    var streamingReasoning by mutableStateOf("")
-    // 流式增量先攒在缓冲里，按 STREAM_FLUSH_MS 刷一次 Compose 状态。
-    // 每个 token 直接写 state 会让长回答整段重新排版（Text measure 是 O(n)），
-    // 跟随滚动时每帧都在排版几万字，于是掉帧；攒批后 measure 次数直接降一个量级。
-    private val streamBuf = StringBuilder()
-    private val reasonBuf = StringBuilder()
-    private var streamFlushJob: Job? = null
-    var busy by mutableStateOf(false)
+    /**
+     * 回合执行领域（重构第 2 步，见 TurnState.kt）。17 个字段整体迁出。
+     *
+     * 调用点改成 `state.turn.xxx`：不写转发是为了避免 50 行 get/set 样板，
+     * 也避免 AppState 里出现两处真相。
+     */
+    val turn = TurnState(scope)
 
     /**
      * 会话内容正在加载（冷启动 / 切会话）。
@@ -1701,71 +1689,7 @@ class AppState(val ctx: Context) {
     var gitDirty by mutableStateOf(false)
     var gitBusy by mutableStateOf(false)
     var showRollback by mutableStateOf(false)
-    /** 上一轮被轮次上限截断：给「继续」入口用。不挂在 notice 上，因为 notice 会自己消失 */
-    var turnLimitHit by mutableStateOf(false)
 
-    /** 上一轮是否被长度上限截断（显示「继续」入口用，下一轮开始时清掉）。 */
-    var lastTruncated by mutableStateOf(false)
-    var runningTool by mutableStateOf("")
-    /** 正在执行的工具的参数摘要：执行中占位卡片要显示它 */
-    var runningToolArgs by mutableStateOf("")
-    /**
-     * 本批已宣告、尚未回报完成的工具数（0 = 没有工具在跑）。
-     *
-     * 为什么需要它：并行只读工具是「先把 N 个 ToolStarted 连发出来，全部跑完再逐个 ToolFinished」。
-     * 只留 runningTool 一个单值时，卡片永远只剩最后一个工具的名字和参数，前面几个等于没显示，
-     * 看起来就像整批都卡在那一个工具上。串行批次天然恒为 1，收到第一个 ToolFinished 就归零。
-     */
-    var runningToolCount by mutableStateOf(0)
-        private set
-    /** 长任务进度：当前轮次 / 轮次上限（0 表示未在跑）。用于顶部细进度条与文案 */
-    var progressIteration by mutableStateOf(0)
-        private set
-    var progressMax by mutableStateOf(0)
-        private set
-
-    /** 当前工具开始时间（0 表示没有工具在跑）：执行中卡片算实时耗时用 */
-    var toolStartedAt by mutableStateOf(0L)
-        private set
-
-    /** 本回合开始时间（0 表示没有回合在跑）：等待条算「已用时」用 */
-    var turnStartedAt by mutableStateOf(0L)
-        private set
-
-    /**
-     * 一秒一跳的时钟刻度（毫秒时间戳）。
-     *
-     * 为什么单独开一个变量：耗时文案不能靠「每次重组时读一次 System.currentTimeMillis()」——
-     * 那样数字只会在别的状态变化时顺带刷新，长工具静默跑几分钟，界面就一直停在「0s」。
-     * 只有这个 tick 在变，读到它的那一个 Composable 才会每秒重算一次，代价可控。
-     */
-    var clockTick by mutableStateOf(0L)
-        private set
-
-    /** 每秒推进 [clockTick] 的协程；只在回合进行中活着，避免空转耗电 */
-    private var clockJob: Job? = null
-
-    private fun startClock() {
-        clockJob?.cancel()
-        clockTick = System.currentTimeMillis()
-        clockJob = scope.launch {
-            while (isActive) {
-                delay(1000)
-                clockTick = System.currentTimeMillis()
-            }
-        }
-    }
-
-    private fun stopClock() {
-        clockJob?.cancel()
-        clockJob = null
-    }
-
-    /** 单步模式下正在等用户点「继续」 */
-    var stepPaused by mutableStateOf(false)
-
-    /** 正在压缩上下文：防止连点重复压缩（每次都要读全量消息再重写，代价不低） */
-    var compacting by mutableStateOf(false)
 
     /**
      * 停止按钮的二次确认。
@@ -1814,7 +1738,7 @@ class AppState(val ctx: Context) {
 
     /** busy 由「当前会话是否有活跃回合」推导，切会话后界面状态自动跟着变 */
     private fun syncBusy() {
-        busy = runningJobs[sessionId]?.isActive == true
+        turn.busy = runningJobs[sessionId]?.isActive == true
     }
 
     /**
@@ -2179,7 +2103,7 @@ class AppState(val ctx: Context) {
         val task = tasks.firstOrNull { it.id == taskId } ?: return
         val failed = task.steps.withIndex().filter { it.value.state == StepState.FAILED }
         if (failed.isEmpty()) { notice = "这个任务没有失败的步骤"; return }
-        if (busy) { notice = "Agent 正在忙，等它停下再重试"; return }
+        if (turn.busy) { notice = "Agent 正在忙，等它停下再重试"; return }
         val list = failed.joinToString("\n") { (i, s) -> "${i + 1}. ${s.title}" }
         send(
             "重试任务《${task.title}》（#${task.id}）里失败的步骤：\n$list\n" +
@@ -2483,7 +2407,7 @@ class AppState(val ctx: Context) {
     }
 
     fun removeSession(id: Long) {
-        if (busy) { notice = "运行中不能删除会话"; return }
+        if (turn.busy) { notice = "运行中不能删除会话"; return }
         // 先清 git：分支对话删除时同步移除 worktree 副本和分支，避免孤儿目录/分支占空间
         cleanupSessionGit(id)
         repo.deleteSession(id)
@@ -2524,7 +2448,7 @@ class AppState(val ctx: Context) {
         val prompt = buildPrompt(text, atts) + atRefText(text)
         if (prompt.isBlank() && images.isEmpty()) return
         // 压缩会整段删了重写、撤回会按锚点向后删，两者执行期间发出的消息都会被连带清掉
-        if (compacting) { notice = "正在压缩上下文，稍等一下再发"; return }
+        if (turn.compacting) { notice = "正在压缩上下文，稍等一下再发"; return }
         if (rollingBack) { notice = "正在撤回上一条，稍等一下再发"; return }
         if (!prefs.isConfigured()) {
             notice = "请先在「设置」里填写 API 地址、密钥和模型"
@@ -2535,11 +2459,11 @@ class AppState(val ctx: Context) {
         } else {
             notice = ""
         }
-        if (busy) {
+        if (turn.busy) {
             // 机枢正在工作中：直接掐断当前回合，随后不 return，立即把这条发出去。
             // 用户要的就是"我发新消息，它下一步能看见并处理"，不用等当前任务跑完。
             interruptForCorrection()
-            notice = if (stepPaused) "已从暂停态中断，改发这条新消息" else "已中断当前任务，改发这条新消息"
+            notice = if (turn.stepPaused) "已从暂停态中断，改发这条新消息" else "已中断当前任务，改发这条新消息"
         }
         // 角色切换提示放最后，避免被上面的 notice 覆盖
         if (switched) {
@@ -2549,46 +2473,17 @@ class AppState(val ctx: Context) {
         messages.add(UiMessage(Role.USER, text.ifBlank { if (files.isNotEmpty()) "（见附件）" else "（见附图）" }, images = images, files = files))
         // 消息数实时：用户消息一进列表就刷会话缓存（refreshSessions 内部会取消上一个未完成的查询，天然防抖）
         refreshSessions()
-        turnLimitHit = false
-        lastTruncated = false
+        turn.turnLimitHit = false
+        turn.lastTruncated = false
         resetStream()
         launchTurn(engine.run(sessionId, prompt.ifBlank { "看这张图片，说明你看到了什么。" }, images, files = files))
     }
 
-    /**
-     * 追加流式增量并按固定间隔批量刷新。
-     * 高频 delta 只进缓冲，不直接写 Compose 状态，避免"每 token 一次重排"。
-     */
-    private fun appendStream(text: String, reasoning: Boolean) {
-        if (reasoning) reasonBuf.append(text) else streamBuf.append(text)
-        if (streamFlushJob?.isActive == true) return
-        streamFlushJob = scope.launch {
-            delay(STREAM_FLUSH_MS)
-            flushStream()
-        }
-    }
-
-    /** 把缓冲里的增量刷进 Compose 状态。streamingText 始终是全量文本，这里做的是追加。 */
-    private fun flushStream() {
-        if (streamBuf.isNotEmpty()) {
-            streamingText = streamingText + streamBuf
-            streamBuf.setLength(0)
-        }
-        if (reasonBuf.isNotEmpty()) {
-            streamingReasoning = streamingReasoning + reasonBuf
-            reasonBuf.setLength(0)
-        }
-    }
-
-    /** 清空流式状态：必须连缓冲和待刷任务一起清，否则旧内容会在下一轮被刷出来 */
-    private fun resetStream() {
-        streamFlushJob?.cancel()
-        streamFlushJob = null
-        streamBuf.setLength(0)
-        reasonBuf.setLength(0)
-        streamingText = ""
-        streamingReasoning = ""
-    }
+    // 流式缓冲的三个方法（appendStream / flushStream / resetStream）已迁到 TurnState，
+    // 这里保留同名的私有转发，让下面 30 多处调用点不用改写法。
+    private fun appendStream(text: String, reasoning: Boolean) = turn.appendStream(text, reasoning)
+    private fun flushStream() = turn.flushStream()
+    private fun resetStream() = turn.resetStream()
 
     /** 引擎事件统一处理：send 与 regenerate 共用，避免两条路径行为不一致 */
     private fun handleEvent(ev: AgentEvent) {
@@ -2607,54 +2502,54 @@ class AppState(val ctx: Context) {
                 resetStream()
             }
             is AgentEvent.Progress -> {
-                progressIteration = ev.iteration
-                progressMax = ev.maxIterations
+                turn.progressIteration = ev.iteration
+                turn.progressMax = ev.maxIterations
             }
             is AgentEvent.ToolStarted -> {
                 // 起点只在批次第一个工具时打一次：并行批次里后面几个 ToolStarted 若跟着重置，
                 // 耗时会从最后一个开始算，等于把前面几个的执行时间吞掉
-                if (runningToolCount == 0) toolStartedAt = System.currentTimeMillis()
-                runningToolCount += 1
-                runningTool = ev.name
-                runningToolArgs = ev.argsPreview
+                if (turn.runningToolCount == 0) turn.toolStartedAt = System.currentTimeMillis()
+                turn.runningToolCount += 1
+                turn.runningTool = ev.name
+                turn.runningToolArgs = ev.argsPreview
             }
             is AgentEvent.ToolFinished -> {
                 // 收到结果即视为整批结束（并行批次是全部跑完才逐个回报的）
-                runningToolCount = 0
-                runningTool = ""
-        runningToolArgs = ""
+                turn.runningToolCount = 0
+                turn.runningTool = ""
+        turn.runningToolArgs = ""
                 // 任务工具一改完就刷新卡片，用户能在执行过程中看到步骤被逐条勾掉
                 if (ev.result.name.startsWith("task_")) reloadTasks()
-                val spent = if (toolStartedAt > 0) System.currentTimeMillis() - toolStartedAt else 0L
+                val spent = if (turn.toolStartedAt > 0) System.currentTimeMillis() - turn.toolStartedAt else 0L
                 messages.add(
                     UiMessage(
                         Role.TOOL, ev.result.output,
                         toolName = ev.result.name, toolOk = ev.result.ok, ms = spent,
-                        toolArgs = runningToolArgs,
+                        toolArgs = turn.runningToolArgs,
                     )
                 )
-                runningToolArgs = ""
+                turn.runningToolArgs = ""
             }
             is AgentEvent.ApprovalNeeded -> showApproval(ev.request)
             is AgentEvent.Notice -> {
                 notice = ev.text
                 // 轮次上限的「继续」入口要一直留着，不能跟着提示条一起消失
-                if (ev.text.contains("已达最大轮次")) turnLimitHit = true
+                if (ev.text.contains("已达最大轮次")) turn.turnLimitHit = true
                 // 被长度上限截断同样给「继续」入口：提示条几秒就退了，入口不能跟着一起消失
-                if (ev.text.contains("点「继续」")) lastTruncated = true
+                if (ev.text.contains("点「继续」")) turn.lastTruncated = true
             }
             is AgentEvent.StepPaused -> {
-                runningTool = ""
-                runningToolArgs = ""
-                runningToolCount = 0
-                stepPaused = true
+                turn.runningTool = ""
+                turn.runningToolArgs = ""
+                turn.runningToolCount = 0
+                turn.stepPaused = true
                 notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
             }
             is AgentEvent.Error -> {
                 // 出错前已经收到的内容不能凭空消失：引擎已落盘，界面也要显示出来
                 flushStream()
-                if (streamingText.isNotBlank()) {
-                    messages.add(UiMessage(Role.ASSISTANT, streamingText, reasoning = streamingReasoning))
+                if (turn.streamingText.isNotBlank()) {
+                    messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
                 }
                 resetStream()
                 messages.add(UiMessage(Role.ASSISTANT, "⚠️ 出错了：${ev.message}"))
@@ -2774,18 +2669,18 @@ class AppState(val ctx: Context) {
     fun stop() {
         // 是否真的掐掉了一个在跑的回合：没在跑时（例如刚结束、按钮还没消失）
         // 不该往消息流里插「已手动停止」，否则会出现一条莫名的灰字。
-        val wasRunning = busy || job?.isActive == true
+        val wasRunning = turn.busy || job?.isActive == true
         engine.continueStep(false)   // 若正卡在单步暂停，先放行再取消，否则协程要等 10 分钟
         val cur = sessionId
         job?.cancel()
         AskBus.abort()          // 正在等用户回答的 ask_user 也要放行，否则协程挂到超时
         runningJobs.remove(cur)
-        busy = false
-        runningTool = ""
-        runningToolArgs = ""
-        runningToolCount = 0
-        stepPaused = false
-        turnLimitHit = false
+        turn.busy = false
+        turn.runningTool = ""
+        turn.runningToolArgs = ""
+        turn.runningToolCount = 0
+        turn.stepPaused = false
+        turn.turnLimitHit = false
         clearApproval()
         // 用户明确喊停了，排队中的消息一并作废——否则续跑逻辑会把它们重新拉起来，
         // 出现「我明明按了停止，它却还在跑」的灵异现象。
@@ -2797,8 +2692,8 @@ class AppState(val ctx: Context) {
             flushStream()
             // 已经吐出来的半截正文先落成一条助手消息，再标记停止——
             // 否则用户只看到「已手动停止」，刚才那几段文字凭空消失。
-            if (streamingText.isNotBlank()) {
-                messages.add(UiMessage(Role.ASSISTANT, streamingText, reasoning = streamingReasoning))
+            if (turn.streamingText.isNotBlank()) {
+                messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
             }
             resetStream()
             messages.add(UiMessage(Role.ASSISTANT, "已手动停止这一轮", note = "已手动停止"))
@@ -2831,13 +2726,13 @@ class AppState(val ctx: Context) {
      *
      * finally 里按「job === self」身份检查复位状态，避免被取消的旧协程误停新回合的服务。
      */
-    private fun launchTurn(turn: kotlinx.coroutines.flow.Flow<AgentEvent>) {
+    private fun launchTurn(flow: kotlinx.coroutines.flow.Flow<AgentEvent>) {
         // 记住这一回合属于哪个会话：切会话后 handleEvent 不该再往当前界面写别人的内容
         val sid = sessionId
-        busy = true
+        turn.busy = true
         // 计时从「用户发出去」这一刻起：等待条上的「已用时」就是这个值
-        turnStartedAt = System.currentTimeMillis()
-        startClock()
+        turn.turnStartedAt = System.currentTimeMillis()
+        turn.startClock()
         // 长任务保活：任务期间前台服务 + wakelock，切后台/锁屏不被打断
         RunnerService.start(ctx)
         val newJob = scope.launch {
@@ -2849,7 +2744,7 @@ class AppState(val ctx: Context) {
                 dev.jishu.agent.core.EngineLog.log("turn", "collect start sid=$sid")
                 // 只有「这个回合属于当前正在看的会话」时才更新界面；
                 // 后台会话继续跑并照常落库，切回来 reload 就能看到。
-                turn.collect { ev -> if (sid == sessionId) handleEvent(ev) }
+                flow.collect { ev -> if (sid == sessionId) handleEvent(ev) }
             } catch (e: CancellationException) {
                 // 协程被取消（用户点「停止」/ 切会话 / 纠错重发）是正常交棒，不当成错误，
                 // 必须原样抛出让 finally 跑完，否则取消语义就断了。
@@ -2864,8 +2759,8 @@ class AppState(val ctx: Context) {
                 dev.jishu.agent.core.EngineLog.log("turn", "caught ${e.javaClass.simpleName}: ${e.message}")
                 Log.e("AppState", "回合协程未捕获异常", e)
                 flushStream()
-                if (streamingText.isNotBlank()) {
-                    messages.add(UiMessage(Role.ASSISTANT, streamingText, reasoning = streamingReasoning))
+                if (turn.streamingText.isNotBlank()) {
+                    messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
                 }
                 resetStream()
                 messages.add(
@@ -2883,16 +2778,16 @@ class AppState(val ctx: Context) {
                 if (runningJobs[sid] === self) {
                     runningJobs.remove(sid)
                     if (sid == sessionId) {
-                        busy = false
-                        runningTool = ""
-                        runningToolArgs = ""
-                        runningToolCount = 0
-                        progressIteration = 0
-                        progressMax = 0
-                        stepPaused = false
-                        toolStartedAt = 0L
-                        turnStartedAt = 0L
-                        stopClock()
+                        turn.busy = false
+                        turn.runningTool = ""
+                        turn.runningToolArgs = ""
+                        turn.runningToolCount = 0
+                        turn.progressIteration = 0
+                        turn.progressMax = 0
+                        turn.stepPaused = false
+                        turn.toolStartedAt = 0L
+                        turn.turnStartedAt = 0L
+                        turn.stopClock()
                         RunnerService.stop(ctx)
                     }
                     // 一轮对话结束余额会变，顺手刷新（refreshBalance 内部有 30 秒节流）
@@ -2934,11 +2829,11 @@ class AppState(val ctx: Context) {
      * 一条用户气泡——那样会把原始提问挤远，也污染检索与压缩的锚点。
      */
     fun continueWriting() {
-        if (busy) { notice = "正在运行，先停止再继续"; return }
+        if (turn.busy) { notice = "正在运行，先停止再继续"; return }
         if (!prefs.isConfigured()) { notice = "请先在「设置」里填写模型"; return }
         if (messages.isEmpty()) { notice = "还没有可续写的内容"; return }
-        turnLimitHit = false
-        lastTruncated = false
+        turn.turnLimitHit = false
+        turn.lastTruncated = false
         resetStream()
         launchTurn(engine.resume(sessionId))
     }
@@ -2948,7 +2843,7 @@ class AppState(val ctx: Context) {
      * 不改用户原话，也不会插入第二条用户气泡。
      */
     fun regenerate() {
-        if (busy) { notice = "正在运行，先停止再重答"; return }
+        if (turn.busy) { notice = "正在运行，先停止再重答"; return }
         if (!prefs.isConfigured()) { notice = "请先在「设置」里填写模型"; return }
         // 截图注入的「画面快照」也是 USER 角色，直接取最后一条会把那句说明当成提问重答
         val idx = messages.indexOfLast {
@@ -2971,15 +2866,15 @@ class AppState(val ctx: Context) {
 
     /** 一键压缩当前会话上下文：把早期消息折成摘要，立刻省下 token */
     fun compressNow() {
-        if (busy) { notice = "运行中不能压缩上下文，先停止或等这一轮结束"; return }
-        if (compacting) return
-        compacting = true
+        if (turn.busy) { notice = "运行中不能压缩上下文，先停止或等这一轮结束"; return }
+        if (turn.compacting) return
+        turn.compacting = true
         notice = "正在压缩上下文…"
         val target = sessionId
         scope.launch {
             // 读全量消息 + 拼摘要 + 删旧写新，几百条时在主线做会明显卡顿，统一挪到 IO
             val res = withContext(Dispatchers.IO) { runCatching { engine.compactNow(target) } }
-            compacting = false
+            turn.compacting = false
             val removed = res.getOrNull()
             if (removed == null) {
                 notice = "压缩失败，原消息已保留"
@@ -3005,7 +2900,7 @@ class AppState(val ctx: Context) {
 
     /** 单步模式：继续下一轮 */
     fun continueStep() {
-        stepPaused = false
+        turn.stepPaused = false
         engine.continueStep(true)
     }
 
@@ -3054,12 +2949,12 @@ class AppState(val ctx: Context) {
      * 或只是想改措辞时都能用），文本送回输入框，改完直接重发。
      */
     fun recallUser(index: Int) {
-        if (busy) { notice = "运行中不能重新编辑，请先停止"; return }
+        if (turn.busy) { notice = "运行中不能重新编辑，请先停止"; return }
         val m = messages.getOrNull(index) ?: return
         if (m.role != Role.USER) return
         // 尾部逐条删除，直到这条之前为止
         while (messages.size > index) messages.removeAt(messages.size - 1)
-        resetStream(); runningTool = ""; runningToolArgs = ""; runningToolCount = 0; clearApproval()
+        resetStream(); turn.runningTool = ""; turn.runningToolArgs = ""; turn.runningToolCount = 0; clearApproval()
         // 按「第几条用户消息」定位 DB 锚点：界面允许改任意一条历史提问，
         // 只删最后一条会在重发后留下重复的旧问答
         val ordinal = dev.jishu.agent.core.userOrdinalBefore(messages.map { it.role }, index)
@@ -3081,11 +2976,11 @@ class AppState(val ctx: Context) {
      * dbId=0 的是从未落库的本地行（提示/占位），只从内存移除即可。
      */
     fun deleteMessage(index: Int) {
-        if (busy) { notice = "正在运行，先停止再删除"; return }
+        if (turn.busy) { notice = "正在运行，先停止再删除"; return }
         val m = messages.getOrNull(index) ?: return
         val id = m.dbId
         messages.removeAt(index)
-        resetStream(); runningTool = ""; runningToolArgs = ""; runningToolCount = 0; clearApproval()
+        resetStream(); turn.runningTool = ""; turn.runningToolArgs = ""; turn.runningToolCount = 0; clearApproval()
         if (id <= 0) { notice = "已删除"; return }
         scope.launch {
             val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageById(sessionId, id) } }
@@ -3094,7 +2989,7 @@ class AppState(val ctx: Context) {
     }
 
     fun rewind() {
-        if (busy) { notice = "运行中不能回滚"; return }
+        if (turn.busy) { notice = "运行中不能回滚"; return }
         scope.launch {
             val report = withContext(Dispatchers.IO) { runtime().rewindLastBatch() }
             notice = report.trim().ifBlank { "无可回滚改动" }

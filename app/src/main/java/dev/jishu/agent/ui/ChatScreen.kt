@@ -351,7 +351,7 @@ fun ChatScreen(state: AppState) {
     LaunchedEffect(listState) {
         // 观察 messages.size + streamingText.length 两个真实 state：
         // itemCount 只是本次组合算出的局部量，snapshotFlow 里读到的是旧快照，不能当观察源。
-        snapshotFlow { state.messages.size to state.streamingText.length }.collect {
+        snapshotFlow { state.messages.size to state.turn.streamingText.length }.collect {
             if (jumpPending) {
                 jumpPending = false
                 listState.scrollToBottom()
@@ -760,10 +760,10 @@ internal fun ChatHeader(
     JHeader(
         title = "对话",
         subtitle = when {
-            state.stepPaused -> "已暂停 · 等你决定是否继续"
+            state.turn.stepPaused -> "已暂停 · 等你决定是否继续"
             // 运行中只说「在干活」，不重复工具名：工具名+参数+轮次已经统一由
             // 消息流底部的 BusyRow 那一行承担，顶栏再喊一遍只会白占一行注意力。
-            state.busy -> "运行中…"
+            state.turn.busy -> "运行中…"
             !state.prefs.isConfigured() -> "未配置模型，请先到「设置」填写"
             else -> {
                 // 编号按「当前会话内的用户轮次」算，新建会话自动回到 1
@@ -778,7 +778,7 @@ internal fun ChatHeader(
             }
         },
         subtitleColor = when {
-            state.busy -> Accent
+            state.turn.busy -> Accent
             !state.prefs.isConfigured() -> Warn
             else -> TextDim
         },
@@ -796,12 +796,12 @@ internal fun ChatHeader(
             }
         },
     ) {
-        if (state.stepPaused) {
+        if (state.turn.stepPaused) {
             JIconButton(Icons.Filled.PlayArrow, "继续", tint = AccentDeep, bg = AccentSoft, border = Color.Transparent) {
                 state.continueStep()
             }
         }
-        if (state.busy) {
+        if (state.turn.busy) {
             JIconButton(Icons.Outlined.Stop, "停止", tint = Danger, bg = DangerSoft, border = Color.Transparent) {
                 state.showStopConfirm = true
             }

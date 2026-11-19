@@ -268,7 +268,7 @@ internal fun MessageList(
                                 state.notice = "已复制 ${txt.length} 字"
                             }
                         },
-                        onRetry = if (!state.busy && g.index == lastAssistantIdx)
+                        onRetry = if (!state.turn.busy && g.index == lastAssistantIdx)
                             ({ state.regenerate() }) else null,
                         onDelete = { state.deleteMessage(g.index) },
                     )
@@ -284,10 +284,10 @@ internal fun MessageList(
             val i = g.index
             // 只有用户消息能「重新编辑」，且运行中禁用以避免把正在执行的上下文抽掉
             val editAction: (() -> Unit)? =
-                if (m.role == Role.USER && !state.busy) ({ state.recallUser(i) }) else null
+                if (m.role == Role.USER && !state.turn.busy) ({ state.recallUser(i) }) else null
             // 「重答」只挂在最后一条助手回复上，避免对历史消息误操作
             val retryAction: (() -> Unit)? =
-                if (m.role == Role.ASSISTANT && !state.busy && i == lastAssistantIdx)
+                if (m.role == Role.ASSISTANT && !state.turn.busy && i == lastAssistantIdx)
                     ({ state.regenerate() }) else null
             MessageRow(
                 m,
@@ -316,7 +316,7 @@ internal fun MessageList(
         // 工具执行中占位：runningTool 非空时列表底部挂一张呼吸卡片，
         // 显示"正在跑哪个工具+参数"，工具结束这条消失、结果卡片顶上——
         // 用户能直接看到 Agent 干活轮到哪一步，不用盯顶栏那行小字。
-        if (state.runningTool.isNotEmpty()) {
+        if (state.turn.runningTool.isNotEmpty()) {
             item(key = "running-tool-card") { RunningToolRow(state) }
         }
         // 流式气泡：判据只用 state.busy，绝不在这里读 state.streamingText。
@@ -328,13 +328,13 @@ internal fun MessageList(
         // 但它自己直接在 item 作用域里读——失效范围仍会覆盖这个 item 的完整内容树，
         // 长对话里每 40ms 重建一次流式气泡的开销依然可观。现在读状态的位置下沉了一层，
         // 失效范围收窄到 LiveStreamSlot 内部，item 骨架（key、size）保持不变。
-        if (state.busy) item(key = "live-stream") { LiveStreamSlot(state) }
+        if (state.turn.busy) item(key = "live-stream") { LiveStreamSlot(state) }
 
         // 上一轮结束时模型想继续说但被轮次上限截断：给一个明确的「继续」入口，
         // 而不是只在提示条里让用户自己去想该说什么。
         // 轮次上限、长度截断都走同一个入口：续跑不新增用户消息，历史里不会多出一条「继续」
         val last = state.messages.lastOrNull()
-        if (!state.busy && (state.turnLimitHit || state.lastTruncated) && last != null &&
+        if (!state.turn.busy && (state.turn.turnLimitHit || state.turn.lastTruncated) && last != null &&
             last.role == Role.ASSISTANT && last.text.isNotBlank()
         ) {
             item { ContinueRow(onContinue = { state.continueWriting() }) }
@@ -364,12 +364,12 @@ internal fun MessageList(
  */
 @Composable
 internal fun BusyRowElapsed(state: AppState) {
-    val tick = state.clockTick
-    val elapsed = if (state.turnStartedAt > 0) (tick - state.turnStartedAt).coerceAtLeast(0L) else 0L
+    val tick = state.turn.clockTick
+    val elapsed = if (state.turn.turnStartedAt > 0) (tick - state.turn.turnStartedAt).coerceAtLeast(0L) else 0L
     BusyRow(
-        state.runningTool,
-        state.progressIteration,
-        state.progressMax,
+        state.turn.runningTool,
+        state.turn.progressIteration,
+        state.turn.progressMax,
         elapsedMs = elapsed,
         onCancel = { state.showStopConfirm = true },
     )
@@ -387,13 +387,13 @@ internal fun BusyRowElapsed(state: AppState) {
  */
 @Composable
 private fun LiveStreamSlot(state: AppState) {
-    val text = state.streamingText
-    val reasoning = state.streamingReasoning
-    val runningTool = state.runningTool
-    val tick = state.clockTick
-    val startedAt = state.turnStartedAt
-    val progressIteration = state.progressIteration
-    val progressMax = state.progressMax
+    val text = state.turn.streamingText
+    val reasoning = state.turn.streamingReasoning
+    val runningTool = state.turn.runningTool
+    val tick = state.turn.clockTick
+    val startedAt = state.turn.turnStartedAt
+    val progressIteration = state.turn.progressIteration
+    val progressMax = state.turn.progressMax
     val theme = state.themeConfig
     if (text.isEmpty() && reasoning.isEmpty()) {
         val elapsed = if (startedAt > 0) (tick - startedAt).coerceAtLeast(0L) else 0L
@@ -419,8 +419,8 @@ private fun LiveStreamSlot(state: AppState) {
 
 @Composable
 internal fun StreamingRow(state: AppState) {
-    val text = state.streamingText
-    val reasoning = state.streamingReasoning
+    val text = state.turn.streamingText
+    val reasoning = state.turn.streamingReasoning
     // 还没吐出正文（纯推理中 / 刚发起请求）：显示工具进度等待条
     if (text.isEmpty() && reasoning.isEmpty()) {
         BusyRowElapsed(state)
@@ -796,9 +796,9 @@ internal fun ReasoningBlock(reasoning: String, streaming: Boolean, ms: Long = 0)
  */
 @Composable
 internal fun RunningToolRow(state: AppState) {
-    val tick = state.clockTick
-    val elapsed = if (state.toolStartedAt > 0) (tick - state.toolStartedAt).coerceAtLeast(0L) else 0L
-    RunningToolCard(state.runningTool, state.runningToolArgs, elapsed, state.runningToolCount)
+    val tick = state.turn.clockTick
+    val elapsed = if (state.turn.toolStartedAt > 0) (tick - state.turn.toolStartedAt).coerceAtLeast(0L) else 0L
+    RunningToolCard(state.turn.runningTool, state.turn.runningToolArgs, elapsed, state.turn.runningToolCount)
 }
 
 /**
