@@ -76,11 +76,11 @@ fun JiShuApp(state: AppState) {
     }
 
     // 外部请求切页（如系统分享进来要落到对话页）
-    LaunchedEffect(state.tabRequest) {
-        val t = state.tabRequest
+    LaunchedEffect(state.shell.tabRequest) {
+        val t = state.shell.tabRequest
         if (t >= 0) {
             navTo(t)
-            state.tabRequest = -1
+            state.shell.tabRequest = -1
         }
     }
 
@@ -96,10 +96,10 @@ fun JiShuApp(state: AppState) {
             backStack.isNotEmpty() -> navBack()
             // 逐级返回第三级：能力页/设置页的卡片、Section 展开态先收起，
             // 再退回对话页，最后才退出——展开态是"新铺开的一层"，返回键该一级级退
-            tab == 2 && state.toolsExpanded != null -> state.toolsExpanded = null
+            tab == 2 && state.shell.toolsExpanded != null -> state.shell.toolsExpanded = null
             // settingsOpen 是非空 String(空串=收起)，必须判 isNotEmpty：
             // 之前写 != null 恒为 true，返回键被这个分支永远吃掉，设置页再也退不回去
-            tab == 3 && state.settingsOpen.isNotEmpty() -> state.settingsOpen = ""
+            tab == 3 && state.shell.settingsOpen.isNotEmpty() -> state.shell.settingsOpen = ""
             tab != 0 -> navTo(0)
             else -> activity?.finish()
         }

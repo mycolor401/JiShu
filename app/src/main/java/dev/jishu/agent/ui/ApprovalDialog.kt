@@ -35,8 +35,8 @@ import dev.jishu.agent.core.Risk
  */
 @Composable
 fun ApprovalDialog(state: AppState) {
-    val req = state.approval ?: return
-    val remainSec = state.approvalRemainSec
+    val req = state.approvalState.approval ?: return
+    val remainSec = state.approvalState.approvalRemainSec
     // 第三层监督暂停复用审批弹窗：toolName 带 __supervise 前缀时切换成「继续跑/停止」语义
     val isSupervise = req.toolName.startsWith("__supervise")
 

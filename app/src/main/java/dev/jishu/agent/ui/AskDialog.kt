@@ -31,7 +31,7 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun AskDialog(state: AppState) {
-    val q = state.ask ?: return
+    val q = state.approvalState.ask ?: return
 
     AlertDialog(
         onDismissRequest = { state.skipAsk() },
@@ -99,8 +99,8 @@ fun AskDialog(state: AppState) {
 
                 if (q.allowCustom) {
                     OutlinedTextField(
-                        value = state.askCustom,
-                        onValueChange = { state.askCustom = it },
+                        value = state.approvalState.askCustom,
+                        onValueChange = { state.approvalState.askCustom = it },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 14.dp),
@@ -134,7 +134,7 @@ fun AskDialog(state: AppState) {
                 JButton(
                     "回答",
                     onClick = {
-                        val t = state.askCustom.trim()
+                        val t = state.approvalState.askCustom.trim()
                         if (t.isNotEmpty()) state.answerAsk(t)
                     },
                 )

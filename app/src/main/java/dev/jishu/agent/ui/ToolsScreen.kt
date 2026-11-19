@@ -216,11 +216,11 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 title = "能力",
                 subtitle = "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
                     when {
-                        app.a11yReady -> "无障碍已就绪"
-                        app.a11yEnabled -> "无障碍已启用 · 服务未连接"
+                        app.shell.a11yReady -> "无障碍已就绪"
+                        app.shell.a11yEnabled -> "无障碍已启用 · 服务未连接"
                         else -> "无障碍未开启"
                     },
-                subtitleColor = if (app.a11yReady) TextDim else Warn,
+                subtitleColor = if (app.shell.a11yReady) TextDim else Warn,
             )
 
         LazyColumn(
@@ -238,16 +238,16 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 desc = "像人一样看屏幕、点控件、打字。靠无障碍服务，所有 app 通用。",
                 badge = {
                     when {
-                        app.a11yReady -> JChip("已就绪", AccentDeep, AccentSoft)
-                        app.a11yEnabled -> JChip("待连接", Warn, WarnSoft)
+                        app.shell.a11yReady -> JChip("已就绪", AccentDeep, AccentSoft)
+                        app.shell.a11yEnabled -> JChip("待连接", Warn, WarnSoft)
                         else -> JChip("未开启", Warn, WarnSoft)
                     }
                 },
-                expanded = app.toolsExpanded == "ui",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "ui") null else "ui" },
+                expanded = app.shell.toolsExpanded == "ui",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "ui") null else "ui" },
             ) {
-                if (!app.a11yReady) {
-                    if (app.a11yEnabled) {
+                if (!app.shell.a11yReady) {
+                    if (app.shell.a11yEnabled) {
                         // 系统里勾上了但实例没起来：覆盖安装/进程刚重启时最常见，
                         // 这时说「未开启」是错的，用户会去系统页反复找。
                         JMonoHint(
@@ -275,8 +275,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                                 delay(1200)
                                 app.refreshA11y()
                                 report = when {
-                                    app.a11yReady -> "已就绪 · $msg"
-                                    app.a11yEnabled -> "已写入系统设置，服务正在连接… · $msg"
+                                    app.shell.a11yReady -> "已就绪 · $msg"
+                                    app.shell.a11yEnabled -> "已写入系统设置，服务正在连接… · $msg"
                                     else -> msg
                                 }
                                 busyA11y = false
@@ -301,8 +301,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                     ) {
                         app.refreshA11y()
                         report = when {
-                            app.a11yReady -> "服务连接正常"
-                            app.a11yEnabled -> "系统已启用，但服务还没连上；等两三秒再点一次"
+                            app.shell.a11yReady -> "服务连接正常"
+                            app.shell.a11yEnabled -> "系统已启用，但服务还没连上；等两三秒再点一次"
                             else -> "仍未连接，请确认系统里已打开"
                         }
                     }
@@ -328,8 +328,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                     ) {
                         app.refreshA11y()
                         report = when {
-                            app.a11yReady -> "服务连接正常"
-                            app.a11yEnabled -> "系统已启用，但服务还没连上；等两三秒再点一次"
+                            app.shell.a11yReady -> "服务连接正常"
+                            app.shell.a11yEnabled -> "系统已启用，但服务还没连上；等两三秒再点一次"
                             else -> "仍未连接，请确认系统里已打开"
                         }
                     }
@@ -358,27 +358,27 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
         item {
             // 之前藏在「界面操作」展开菜单的最后一行，没人会翻到那儿。
             // 卡片右上角直接给脚本数，展开就能跑最近用过的脚本。
-            val list = remember(app.scriptsVersion) { app.scripts.list() }
+            val list = remember(app.script.scriptsVersion) { app.scripts.list() }
             CapabilityCard(
                 icon = Icons.Outlined.PlayCircle,
                 title = "脚本库",
                 desc = "把常用的一套点击流程存成脚本，下次点一下就重放；模型也能用 script_run 直接跑。",
                 badge = { JChip(if (list.isEmpty()) "暂无脚本" else "${list.size} 个脚本", TextSub, CardAlt) },
-                expanded = app.toolsExpanded == "script",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "script") null else "script" },
+                expanded = app.shell.toolsExpanded == "script",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "script") null else "script" },
             ) {
                 if (list.isEmpty()) {
                     MenuRow("还没有脚本", "进脚本库手写一套，或让模型用 script_save 存下来") { onOpenTab(4) }
                 } else {
                     list.sortedByDescending { it.lastRunAt }.take(4).forEach { sc ->
-                        val running = app.runningScript == sc.name
+                        val running = app.script.runningScript == sc.name
                         MenuRow(
                             (if (running) "▶ 运行中 · " else "") + sc.name,
                             if (sc.runCount <= 0) "还没跑过"
                             else "跑了 ${sc.runCount} 次 · 上次" +
                                 (if (sc.lastStatus.startsWith("ok")) "成功" else "失败：" +
                                     sc.lastStatus.removePrefix("fail:").trim().take(40)),
-                            enabled = app.runningScript == null,
+                            enabled = app.script.runningScript == null,
                         ) { app.runScript(sc) }
                     }
                     MenuRow("打开脚本库", "管理 / 编辑 / 查看每次运行的完整日志") { onOpenTab(4) }
@@ -392,19 +392,19 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 icon = Icons.Outlined.Face,
                 title = "角色",
                 desc = "管理角色卡：独立人设 / 世界书 / 剧情记忆，会话可绑定角色，支持 JSON 导入导出。",
-                badge = { JChip(if (app.characters.isEmpty()) "暂无角色" else "${app.characters.size} 个角色", TextSub, CardAlt) },
-                expanded = app.toolsExpanded == "character",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "character") null else "character" },
+                badge = { JChip(if (app.chars.characters.isEmpty()) "暂无角色" else "${app.chars.characters.size} 个角色", TextSub, CardAlt) },
+                expanded = app.shell.toolsExpanded == "character",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "character") null else "character" },
             ) {
-                if (app.characters.isEmpty()) {
+                if (app.chars.characters.isEmpty()) {
                     MenuRow("还没有角色", "新建一张角色卡，或从剪贴板导入 JSON") { onOpenTab(5) }
                 } else {
-                    app.characters.take(4).forEach { c ->
-                        val active = app.activeCharacterId == c.id
+                    app.chars.characters.take(4).forEach { c ->
+                        val active = app.chars.activeCharacterId == c.id
                         MenuRow(
                             (if (active) "★ " else "") + c.avatar + " " + c.name,
                             if (active) "当前会话绑定中" else c.description.ifBlank { "点此选用" },
-                        ) { app.setActiveCharacter(if (active) "" else c.id) }
+                        ) { app.chars.setActiveCharacter(if (active) "" else c.id) }
                     }
                     MenuRow("打开角色管理", "新建 / 编辑 / 选用 / 导入导出") { onOpenTab(5) }
                 }
@@ -417,17 +417,17 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 icon = Icons.Outlined.Groups,
                 title = "群聊",
                 desc = "几个角色组成一个群，轮替 / @点名 / 圆桌汇总，看它们互相接话。",
-                badge = { JChip(if (app.groups.isEmpty()) "暂无群" else "${app.groups.size} 个群", TextSub, CardAlt) },
-                expanded = app.toolsExpanded == "group",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "group") null else "group" },
+                badge = { JChip(if (app.chars.groups.isEmpty()) "暂无群" else "${app.chars.groups.size} 个群", TextSub, CardAlt) },
+                expanded = app.shell.toolsExpanded == "group",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "group") null else "group" },
             ) {
-                if (app.groups.isEmpty()) {
+                if (app.chars.groups.isEmpty()) {
                     MenuRow("还没有群", "用几个角色建一个群，让它们轮流发言") { onOpenTab(7) }
                 } else {
-                    app.groups.take(4).forEach { gr ->
-                        val names = gr.characterIds.mapNotNull { cid -> app.characters.firstOrNull { it.id == cid }?.name }
+                    app.chars.groups.take(4).forEach { gr ->
+                        val names = gr.characterIds.mapNotNull { cid -> app.chars.characters.firstOrNull { it.id == cid }?.name }
                         val modeLabel = when (gr.mode) { "mention" -> "@点名"; "summary" -> "圆桌"; else -> "轮替" }
-                        MenuRow(gr.name, "$modeLabel · 成员：" + names.joinToString("、")) { app.openGroup(gr.id); onOpenTab(7) }
+                        MenuRow(gr.name, "$modeLabel · 成员：" + names.joinToString("、")) { app.chars.openGroup(gr.id); onOpenTab(7) }
                     }
                     MenuRow("打开群聊", "新建 / 管理群聊") { onOpenTab(7) }
                 }
@@ -451,8 +451,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                         if (teamActive == 0) CardAlt else AccentSoft,
                     )
                 },
-                expanded = app.toolsExpanded == "team",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "team") null else "team" },
+                expanded = app.shell.toolsExpanded == "team",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "team") null else "team" },
             ) {
                 TeamSection(
                     app = app,
@@ -484,8 +484,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 title = "系统命令",
                 desc = "直接在这台手机上跑 sh。可以 root 身份执行，也能一条条命令看清楚再跑。",
                 badge = { JChip("sh", TextSub, CardAlt) },
-                expanded = app.toolsExpanded == "sh",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "sh") null else "sh" },
+                expanded = app.shell.toolsExpanded == "sh",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "sh") null else "sh" },
             ) {
                 MenuRow(
                     "打开终端",
@@ -510,15 +510,15 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 title = "文件与检查点",
                 desc = "读写手机上的文件。覆盖之前自动备份，改错了能退回去。",
                 badge = { JChip("${fileTools.size} 工具", TextSub, CardAlt) },
-                expanded = app.toolsExpanded == "fs",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "fs") null else "fs" },
+                expanded = app.shell.toolsExpanded == "fs",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "fs") null else "fs" },
             ) {
                 MenuRow(
                     "回滚最近改动",
                     "把本会话最近一次批量写入的文件恢复成改之前的样子。检查点只存在本会话，换会话不通用",
                 ) {
                     app.rewind()
-                    report = app.notice
+                    report = app.shell.notice
                 }
                 MenuRow(
                     "工作目录",
@@ -537,8 +537,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 title = "技能与记忆",
                 desc = "把做法写成 SKILL.md 放进目录，我下次遇到同类任务就按你的写法来。",
                 badge = { JChip("${skills.size} 个技能", TextSub, CardAlt) },
-                expanded = app.toolsExpanded == "skill",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "skill") null else "skill" },
+                expanded = app.shell.toolsExpanded == "skill",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "skill") null else "skill" },
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -605,10 +605,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                             if (mcpNames.isEmpty()) CardAlt else AccentSoft,
                         )
                     },
-                    expanded = app.toolsExpanded == "mcp" || app.toolsExpanded?.startsWith("mcp:") == true,
+                    expanded = app.shell.toolsExpanded == "mcp" || app.shell.toolsExpanded?.startsWith("mcp:") == true,
                     onToggle = {
-                        val on = app.toolsExpanded == "mcp" || app.toolsExpanded?.startsWith("mcp:") == true
-                        app.toolsExpanded = if (on) null else "mcp"
+                        val on = app.shell.toolsExpanded == "mcp" || app.shell.toolsExpanded?.startsWith("mcp:") == true
+                        app.shell.toolsExpanded = if (on) null else "mcp"
                     },
                 ) {
                     Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -626,7 +626,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                     app.prefs.mcpServers.forEach { cfg ->
                         val st = app.mcpStatuses.firstOrNull { it.id == cfg.id }
                         val names = app.registry.namesWithPrefix(McpTool.prefixOf(cfg))
-                        val open = app.toolsExpanded == "mcp:" + cfg.id
+                        val open = app.shell.toolsExpanded == "mcp:" + cfg.id
                         MenuRow(
                             title = cfg.name.ifBlank { "未命名" },
                             desc = "${st?.message ?: "未连接"} · ${names.size} 个工具",
@@ -651,7 +651,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                                     }
                                 }
                             },
-                            onClick = { if (names.isNotEmpty()) app.toolsExpanded = if (open) "mcp" else "mcp:" + cfg.id },
+                            onClick = { if (names.isNotEmpty()) app.shell.toolsExpanded = if (open) "mcp" else "mcp:" + cfg.id },
                         )
                         if (open && names.isNotEmpty()) {
                             JCard(pad = 12.dp, gap = 6.dp) {
@@ -691,7 +691,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
 
         /* ---------- 用量账本（纯本地） ---------- */
         item {
-            val snap = remember(app.toolsExpanded, usageTick) { Usage.snapshot(app.prefs) }
+            val snap = remember(app.shell.toolsExpanded, usageTick) { Usage.snapshot(app.prefs) }
             CapabilityCard(
                 icon = Icons.Outlined.Insights,
                 title = "用量",
@@ -702,8 +702,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                         TextSub, CardAlt,
                     )
                 },
-                expanded = app.toolsExpanded == "usage",
-                onToggle = { app.toolsExpanded = if (app.toolsExpanded == "usage") null else "usage" },
+                expanded = app.shell.toolsExpanded == "usage",
+                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "usage") null else "usage" },
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     JStat(snap.todayTokens.toString(), "今日 tokens", Modifier.weight(1f))
@@ -739,13 +739,13 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
 
         /* ---------- 完整工具清单（默认折叠） ---------- */
         item {
-            val open = app.toolsExpanded == "all"
+            val open = app.shell.toolsExpanded == "all"
             Surface(
                 color = Card,
                 shape = CardShape,
                 border = BorderStroke(1.dp, Line),
                 modifier = Modifier.fillMaxWidth().clickable {
-                    app.toolsExpanded = if (open) null else "all"
+                    app.shell.toolsExpanded = if (open) null else "all"
                 },
             ) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -765,7 +765,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
             }
         }
 
-        if (app.toolsExpanded == "all") {
+        if (app.shell.toolsExpanded == "all") {
             val grouped = app.registry.specs.groupBy { spec ->
                 when {
                     spec.name.startsWith("ui_") -> "界面操作 · 无障碍"
@@ -1173,7 +1173,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
     var type by remember { mutableStateOf(TeamTask.TYPE_CODE) }
     // 专家角色（可选）：选了子 Agent 就以该人设干活，不选则是无人设的工程师
     var characterId by remember { mutableStateOf("") }
-    val roles = remember { app.characters.filter { it.delegatable && it.enabled } }
+    val roles = remember { app.chars.characters.filter { it.delegatable && it.enabled } }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("派遣子 Agent 团队", fontSize = 15.sp) },
@@ -1284,7 +1284,7 @@ private fun TeamSection(
     var teamConflictFile by remember { mutableStateOf<String?>(null) }
 
     // 进 Section 刷一次任务列表；项目/会话变了再刷
-    LaunchedEffect(prefs.projectDir, app.sessionId) { app.refreshTeamTasks() }
+    LaunchedEffect(prefs.projectDir, app.session.sessionId) { app.refreshTeamTasks() }
 
     /* git 分支隔离 + GitHub 远程协作开关内嵌到本卡片顶部：和团队看板同页，
        不用再去设置页找。开启后下方看板立即可用。 */

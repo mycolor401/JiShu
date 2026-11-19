@@ -128,7 +128,7 @@ fun SettingsScreen(app: AppState) {
     // 分区折叠状态：空串表示全部收起。点卡片原地展开，不再整页跳转
 
     // 系统返回手势：有展开的分区时先收起，符合「返回上一层」的直觉
-    BackHandler(enabled = app.settingsOpen.isNotEmpty()) { app.settingsOpen = "" }
+    BackHandler(enabled = app.shell.settingsOpen.isNotEmpty()) { app.shell.settingsOpen = "" }
 
     // 模型
     var profiles by remember { mutableStateOf(p.profiles) }
@@ -281,8 +281,8 @@ fun SettingsScreen(app: AppState) {
                 title = "模型",
                 summary = if (cfgCount == 0) "还没配模型，点一下配一个" else "$cfgCount 个模型 · 当前 ${p.activeProfile.name}",
                 warn = cfgCount == 0,
-                expanded = app.settingsOpen == "model",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "model") "" else "model" },
+                expanded = app.shell.settingsOpen == "model",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "model") "" else "model" },
             ) {
             JCard {
                 JCardTitle("我的模型") {
@@ -431,8 +431,8 @@ fun SettingsScreen(app: AppState) {
                 icon = Icons.Outlined.Terminal,
                 title = "智能体与 Shell",
                 summary = "审批级别 · 轮次上限 · root 与容器 · 质量监督",
-                expanded = app.settingsOpen == "agent",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "agent") "" else "agent" },
+                expanded = app.shell.settingsOpen == "agent",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "agent") "" else "agent" },
             ) {
             JCard {
                 JCardTitle("审批级别")
@@ -560,8 +560,8 @@ fun SettingsScreen(app: AppState) {
                 icon = Icons.Outlined.Article,
                 title = "提示词",
                 summary = "十层内置规则 + 我的追加提示词，新会话生效",
-                expanded = app.settingsOpen == "prompts",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "prompts") "" else "prompts" },
+                expanded = app.shell.settingsOpen == "prompts",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "prompts") "" else "prompts" },
             ) {
                 PromptLayersSection(app)
             JCard {
@@ -660,8 +660,8 @@ fun SettingsScreen(app: AppState) {
                 // 开关改了不会触发这一层重组，摘要会停在旧数字上
                 summary = "${quickList.size} 条 · 对话页显示 " +
                     "${quickList.count { it.enabled }} 条 · 关掉开关只是隐藏，指令不删",
-                expanded = app.settingsOpen == "quick",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "quick") "" else "quick" },
+                expanded = app.shell.settingsOpen == "quick",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "quick") "" else "quick" },
             ) {
             JCard {
                 JCardTitle("对话页常用指令（${quickList.size} 条）") {
@@ -716,8 +716,8 @@ fun SettingsScreen(app: AppState) {
                 icon = Icons.Outlined.Schedule,
                 title = "自动化",
                 summary = "${schedList.size} 个定时任务 · 到点自动跑",
-                expanded = app.settingsOpen == "auto",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "auto") "" else "auto" },
+                expanded = app.shell.settingsOpen == "auto",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
             ) {
             JCard {
                 JCardTitle("定时任务") {
@@ -787,8 +787,8 @@ fun SettingsScreen(app: AppState) {
                 icon = Icons.Outlined.Folder,
                 title = "备份",
                 summary = "导出/导入全部会话与模型配置（整机数据，非代码回退）",
-                expanded = app.settingsOpen == "backup",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "backup") "" else "backup" },
+                expanded = app.shell.settingsOpen == "backup",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
             ) {
                 JCard {
                     JCardTitle("会话备份") {}
@@ -827,8 +827,8 @@ fun SettingsScreen(app: AppState) {
                 summary = if (a11yOff) "$granted/${perms.size} 项已开 · 无障碍未开，界面操作不可用"
                           else "$granted/${perms.size} 项已开启",
                 warn = a11yOff,
-                expanded = app.settingsOpen == "perm",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "perm") "" else "perm" },
+                expanded = app.shell.settingsOpen == "perm",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "perm") "" else "perm" },
             ) {
                 JCard {
                     JCardTitle("应用权限") {
@@ -901,8 +901,8 @@ fun SettingsScreen(app: AppState) {
                 icon = Icons.Outlined.Palette,
                 title = "主题外观",
                 summary = "暗色/主色/圆角/字号/预设，实时生效",
-                expanded = app.settingsOpen == "theme",
-                onToggle = { app.settingsOpen = if (app.settingsOpen == "theme") "" else "theme" },
+                expanded = app.shell.settingsOpen == "theme",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "theme") "" else "theme" },
             ) {
                 ThemeSection(app)
             }
@@ -1795,14 +1795,14 @@ private fun BuildEnvSection(app: AppState) {
                 )
                 if (result != null) JHint((if (resultOk) "上次安装成功：" else "上次安装失败：") + result!!.take(300))
                 // 基础工具(setupBuildEnv)就地进度：装 JDK/Gradle/SDK 约十几分钟，实时显示下载%/解压第 n/5 步
-                if (ready == true && (app.envUi.buildEnvBusy || app.envUi.buildEnvStep.isNotBlank() || app.envUi.buildEnvMsg != null)) {
+                if (ready == true && (app.env.buildEnvBusy || app.env.buildEnvStep.isNotBlank() || app.env.buildEnvMsg != null)) {
                     Spacer(Modifier.height(8.dp))
-                    if (app.envUi.buildEnvBusy && app.envUi.buildEnvStep.isNotBlank()) {
-                        Text(app.envUi.buildEnvStep, color = AccentDeep, fontSize = 12.5.sp)
+                    if (app.env.buildEnvBusy && app.env.buildEnvStep.isNotBlank()) {
+                        Text(app.env.buildEnvStep, color = AccentDeep, fontSize = 12.5.sp)
                     }
-                    if (app.envUi.buildEnvMsg != null) {
+                    if (app.env.buildEnvMsg != null) {
                         Spacer(Modifier.height(4.dp))
-                        JHint(app.envUi.buildEnvMsg!!.take(300))
+                        JHint(app.env.buildEnvMsg!!.take(300))
                     }
                 }
             }
@@ -2064,11 +2064,11 @@ private fun EnvSection(app: AppState) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 JRawLabel("环境自检")
-                if (app.envUi.envStatus.isBlank()) {
+                if (app.env.envStatus.isBlank()) {
                     JHint("点右侧按钮跑一次 root 自检，确认 proot 与 rootfs 关键组件是否就位。")
                 } else {
                     Text(
-                        app.envUi.envStatus,
+                        app.env.envStatus,
                         color = TextSub,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
@@ -2077,11 +2077,11 @@ private fun EnvSection(app: AppState) {
                 }
             }
             JButton(
-                if (app.envUi.envBusy) "自检中…" else "自检",
+                if (app.env.envBusy) "自检中…" else "自检",
                 small = true,
                 kind = JBtn.Secondary,
-                enabled = !app.envUi.envBusy,
-                onClick = { app.envUi.refreshEnvStatus() },
+                enabled = !app.env.envBusy,
+                onClick = { app.env.refreshEnvStatus() },
             )
         }
         // 可选工具一键装
@@ -2093,7 +2093,7 @@ private fun EnvSection(app: AppState) {
                 Column(Modifier.weight(1f)) {
                     Text(tool.name, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     JHint(tool.desc)
-                    Text(app.envUi.envToolStatus(tool.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(app.env.envToolStatus(tool.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
                 JButton("检测", small = true, kind = JBtn.Ghost, onClick = { app.checkEnvTool(tool) })
                 Spacer(Modifier.width(6.dp))
@@ -2109,7 +2109,7 @@ private fun EnvSection(app: AppState) {
                 Column(Modifier.weight(1f)) {
                     Text(sc.name, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     JHint(sc.desc)
-                    Text(app.envUi.envToolStatus(sc.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Text(app.env.envToolStatus(sc.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                 }
                 JButton("检测", small = true, kind = JBtn.Ghost, onClick = { app.checkEnvTool(sc) })
                 Spacer(Modifier.width(6.dp))

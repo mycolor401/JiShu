@@ -194,7 +194,7 @@ internal fun ContinueRow(onContinue: () -> Unit) {
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 fun ChatScreen(state: AppState) {
-    // 输入框文字提升到 AppState(state.chatInput)，切页面/切 tab 不再丢
+    // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
     var attachMenu by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -214,12 +214,12 @@ fun ChatScreen(state: AppState) {
     val openAttachment: (Attachment) -> Unit = { a ->
         val f = File(a.path)
         when {
-            !f.isFile -> state.notice = "文件不存在或已被清理：${a.name}"
+            !f.isFile -> state.shell.notice = "文件不存在或已被清理：${a.name}"
             a.name.endsWith(".apk", true) -> runCatching { installApkFile(ctx, f) }
-                .onFailure { state.notice = "无法调起安装：${it.message}" }
+                .onFailure { state.shell.notice = "无法调起安装：${it.message}" }
             isTextLike(f) -> filePreview = f
             else -> runCatching { openFileGeneric(ctx, f) }
-                .onFailure { state.notice = "没有能打开这个文件的应用" }
+                .onFailure { state.shell.notice = "没有能打开这个文件的应用" }
         }
     }
     val clipboard = LocalClipboardManager.current
@@ -261,7 +261,7 @@ fun ChatScreen(state: AppState) {
             if (fails.isNotEmpty()) {
                 val detail = fails.take(3).joinToString("；") { "${it.name}（${it.reason}）" }
                 val more = if (fails.size > 3) " 等 ${fails.size} 个" else ""
-                state.notice = "附件导入失败：$detail$more"
+                state.shell.notice = "附件导入失败：$detail$more"
             }
         }
     }
@@ -297,11 +297,11 @@ fun ChatScreen(state: AppState) {
      * 系统分享进来的内容（别的 App 长按分享文本/图片给机枢）。
      * 只填进输入框、不自动发送——用户通常还要补一句「总结这个」。
      */
-    LaunchedEffect(state.shareTicket) {
-        if (state.shareTicket > 0) {
-            val t = state.shareText
-            val us = state.shareUris
-            state.consumeShare()
+    LaunchedEffect(state.composer.shareTicket) {
+        if (state.composer.shareTicket > 0) {
+            val t = state.composer.shareText
+            val us = state.composer.shareUris
+            state.composer.consumeShare()
             if (t.isNotEmpty()) state.composer.chatInput = if (state.composer.chatInput.isBlank()) t else state.composer.chatInput + "\n" + t
             if (us.isNotEmpty()) importUris(us)
         }
@@ -309,16 +309,16 @@ fun ChatScreen(state: AppState) {
 
     // 一次渲染全部消息：LazyColumn 只组合可见项，几百条也不会卡；
     // 早先的「加载更早」分页按钮点击无响应，已按反馈移除——用户要的是直接看全量历史。
-    val groups by remember { derivedStateOf { groupMessages(state.messages) } }
-    // 这里原本有个 itemCount，读了 state.streamingText 却从头到尾没被使用过。
+    val groups by remember { derivedStateOf { groupMessages(state.session.messages) } }
+    // 这里原本有个 itemCount，读了 state.turn.streamingText 却从头到尾没被使用过。
     // 代价是实打实的：流式每刷一批（60ms），整个 ChatScreen 函数体就失效重组一次，
     // 顶部栏、输入框、LaunchedEffect 全部跟着重跑一遍。已删除。
     // 余额自动刷：进页面查一次，之后每 60 秒一次（refreshBalance 内部有 30 秒节流，不会反复打接口）
     LaunchedEffect(Unit) {
-        state.refreshBalance()
+        state.balanceState.refreshBalance()
         while (true) {
             delay(60_000L)
-            state.refreshBalance()
+            state.balanceState.refreshBalance()
         }
     }
 
@@ -327,7 +327,7 @@ fun ChatScreen(state: AppState) {
     // 但回弹/流式注入会让那个判定瞬间不成立，follow 就再也不恢复——所以怎么翻都回到底部。
     var follow by remember { mutableStateOf(true) }
     // 进入/切换会话先无条件到底一次（否则打开会话会停在顶部），之后才按 follow 跟随
-    var jumpPending by remember(state.sessionId) { mutableStateOf(true) }
+    var jumpPending by remember(state.session.sessionId) { mutableStateOf(true) }
 
     // 手指一碰列表就交出控制权：DragInteraction 在手势起始同步派发，抢在滚动 effect 之前
     LaunchedEffect(listState) {
@@ -351,7 +351,7 @@ fun ChatScreen(state: AppState) {
     LaunchedEffect(listState) {
         // 观察 messages.size + streamingText.length 两个真实 state：
         // itemCount 只是本次组合算出的局部量，snapshotFlow 里读到的是旧快照，不能当观察源。
-        snapshotFlow { state.messages.size to state.turn.streamingText.length }.collect {
+        snapshotFlow { state.session.messages.size to state.turn.streamingText.length }.collect {
             if (jumpPending) {
                 jumpPending = false
                 listState.scrollToBottom()
@@ -381,7 +381,7 @@ fun ChatScreen(state: AppState) {
         // 任务面板固定在消息列表上方：对话翻滚后也能看到做到第几步。
         // 不塞进气泡里，是因为它是「当前状态」而不是某一条历史消息。
         TaskPanel(
-            tasks = state.tasks,
+            tasks = state.session.tasks,
             onCancel = state::cancelTask,
             onRetry = state::retryTask,
             onDelete = state::deleteTask,
@@ -479,7 +479,7 @@ fun ChatScreen(state: AppState) {
             anchorInRoot = Offset(t.anchor.x.toFloat(), t.anchor.y.toFloat()),
             onCopy = {
                 clipboard.setText(AnnotatedString(t.text))
-                state.notice = "已复制 ${t.text.length} 字"
+                state.shell.notice = "已复制 ${t.text.length} 字"
                 copyTarget = null
             },
             onSelect = { selectText = t.text; copyTarget = null },
@@ -496,18 +496,18 @@ fun ChatScreen(state: AppState) {
             onDismiss = { selectText = null },
             onCopy = { s ->
                 clipboard.setText(AnnotatedString(s))
-                state.notice = "已复制 ${s.length} 字"
+                state.shell.notice = "已复制 ${s.length} 字"
                 selectText = null
             },
             onShare = { s -> shareOut(ctx, s); selectText = null },
         )
     }
 
-    if (state.showStopConfirm) {
+    if (state.shell.showStopConfirm) {
         // 停止不可撤销：协程一 cancel，这一轮已经跑过的十几次工具调用全部作废。
         // 两个停止入口（顶栏图标 / 进度行文字）都贴着常用点击区，所以统一走二次确认。
         AlertDialog(
-            onDismissRequest = { state.showStopConfirm = false },
+            onDismissRequest = { state.shell.showStopConfirm = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
             title = { Text("停止这一轮？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
@@ -521,14 +521,14 @@ fun ChatScreen(state: AppState) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    state.showStopConfirm = false
+                    state.shell.showStopConfirm = false
                     state.stop()
                 }) {
                     Text("停止", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { state.showStopConfirm = false }) {
+                TextButton(onClick = { state.shell.showStopConfirm = false }) {
                     Text("继续跑", color = TextSub, fontSize = 13.sp)
                 }
             },
@@ -686,21 +686,21 @@ fun ChatScreen(state: AppState) {
         SessionDialog(
             search = { q -> state.searchSessions(q) },
             sessionsKey = state.sessionMetas,
-            current = state.sessionId,
+            current = state.session.sessionId,
             onPick = { id -> showSessions = false; state.switchSession(id) },
             onDelete = { id -> state.removeSession(id) },
             onExport = { id -> state.exportSession(id) },
             onRename = { id, title -> state.renameSession(id, title) },
             onBindRole = { id, roleId ->
                 // 只有当前会话能直接改引擎角色；给别的会话绑角色只写库，切过去时生效
-                if (id == state.sessionId) {
+                if (id == state.session.sessionId) {
                     if (roleId.isBlank()) state.unbindSessionCharacter()
                     else state.bindSessionCharacter(roleId)
                 } else {
                     state.bindSessionCharacterById(id, roleId)
                 }
             },
-            characters = state.characters,
+            characters = state.chars.characters,
             onCompact = { showSessions = false; state.compressNow() },
             onNew = { showSessions = false; state.newSession() },
             onClose = { showSessions = false },
@@ -753,10 +753,10 @@ internal fun ChatHeader(
 ) {
     // 模型与思考等级并到标题行里（余额两侧），正文少占一行空白。
     // 读一下 configVersion，切换后这里才会跟着重组（prefs 本身不是 Compose 状态）。
-    val cfgVer = state.configVersion
+    val cfgVer = state.shell.configVersion
     val hasProfiles = cfgVer >= 0 && state.prefs.profiles.isNotEmpty()
     // 余额只有提供公开余额接口的厂商才有值，没有的话不占位、不留空档
-    val showBalance = state.balanceSupported() && (state.balance != null || state.balanceLoading)
+    val showBalance = state.balanceState.balanceSupported() && (state.balanceState.balance != null || state.balanceState.balanceLoading)
     JHeader(
         title = "对话",
         subtitle = when {
@@ -767,7 +767,7 @@ internal fun ChatHeader(
             !state.prefs.isConfigured() -> "未配置模型，请先到「设置」填写"
             else -> {
                 // 编号按「当前会话内的用户轮次」算，新建会话自动回到 1
-                val turn = state.messages.count { it.role == Role.USER }
+                val turn = state.session.messages.count { it.role == Role.USER }
                 var base = if (turn == 0) "新会话 · 就绪" else "会话 #$turn · 就绪"
                 // 会话绑定了角色：显式告知当前是谁在对话（默认人格不显示）
                 if (state.sessionCharacterName.isNotBlank()) base = "角色 ${state.sessionCharacterName} · $base"
@@ -803,7 +803,7 @@ internal fun ChatHeader(
         }
         if (state.turn.busy) {
             JIconButton(Icons.Outlined.Stop, "停止", tint = Danger, bg = DangerSoft, border = Color.Transparent) {
-                state.showStopConfirm = true
+                state.shell.showStopConfirm = true
             }
         }
         // 分支隔离：项目对话才有「合并回主对话 / 回退版本」入口
@@ -828,7 +828,7 @@ internal fun ChatHeader(
  */
 @Composable
 internal fun RollbackDialog(state: AppState, onDismiss: () -> Unit) {
-    val commits = remember(state.sessionId) { state.gitLog() }
+    val commits = remember(state.session.sessionId) { state.gitLog() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("回退到历史版本") },
@@ -1050,7 +1050,7 @@ internal fun BusyRow(
             // 只报「第几轮」不报分母：maxIterations 是个很高的天花板（如 200），
             // 写成 6/200 会被读成「才跑了 3%」，而真实剩余量取决于任务本身，分母给不出信息。
             val stepLabel = if (iteration > 0) "$label · 第 $iteration 轮" else label
-            // 耗时每秒随 state.clockTick 刷新：长工具静默跑几分钟时，这是唯一在动的信号
+            // 耗时每秒随 state.turn.clockTick 刷新：长工具静默跑几分钟时，这是唯一在动的信号
             val spentLabel = if (elapsedMs > 0) " · 已用 ${formatElapsed(elapsedMs)}" else ""
             Text(
                 stepLabel + spentLabel,

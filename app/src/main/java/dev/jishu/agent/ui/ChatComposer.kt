@@ -342,11 +342,11 @@ internal fun QuickBar(quicks: List<QuickCommand>, onPick: (QuickCommand) -> Unit
  */
 @Composable
 internal fun BalanceTag(state: AppState) {
-    if (!state.balanceSupported()) return
-    val b = state.balance
+    if (!state.balanceState.balanceSupported()) return
+    val b = state.balanceState.balance
     val text = when {
         b != null -> b.display()
-        state.balanceLoading -> "\u2026"
+        state.balanceState.balanceLoading -> "\u2026"
         else -> return
     }
     Text(

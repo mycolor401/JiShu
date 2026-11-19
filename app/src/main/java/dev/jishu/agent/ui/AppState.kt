@@ -89,7 +89,7 @@ data class UiMessage(
      * 本地系统提示行（不落库，只在当前进程内可见）。
      *
      * 用来把「这一轮被手动停止」这类边界事件在消息流里留一条痕迹：
-     * 以前停止只飘一条 notice，几秒后自己消失，翻回去看不出这里为什么断了，
+     * 以前停止只飘一条 shell.notice，几秒后自己消失，翻回去看不出这里为什么断了，
      * 观感上就像「它自己卡住不说话了」。非空时按居中灰字渲染，不占气泡。
      */
     val note: String = "",
@@ -173,26 +173,14 @@ class AppState(val ctx: Context) {
      * 转发写法调用点完全一样（state.balance / state.refreshBalance()），
      * 且 State 对象本身可以在别处独立构造、单测。
      */
-    private val balanceState = BalanceState(prefs, scope)
+    val balanceState = BalanceState(prefs, scope)
 
-    var balance: BalanceClient.Balance?
-        get() = balanceState.balance
-        set(v) { balanceState.balance = v }
-    var balanceLoading: Boolean
-        get() = balanceState.balanceLoading
-        set(v) { balanceState.balanceLoading = v }
-    var balanceError: String
-        get() = balanceState.balanceError
-        set(v) { balanceState.balanceError = v }
-    val balanceAt: Long get() = balanceState.balanceAt
-    fun balanceSupported(): Boolean = balanceState.balanceSupported()
-    fun refreshBalance(force: Boolean = false) = balanceState.refreshBalance(force)
 
     // 冷启动懒加载：ProotEnv/EngineLog/角色 seed 全是重活(解压 busybox、翻 assets、
     // 写文件)，原先同步跑在构造里，首帧被拖住几百毫秒。全部挪 IO 协程：
     // 首帧只做轻量状态初始化，重活跟首帧抢时间，谁先谁后用得出来。
-    // 注意 seed 改的是 prefs.charactersJson，而 characters State 在类下方已用旧值
-    // 初始化，所以 seed 完成后必须回主线程把 characters 刷新一次。
+    // 注意 seed 改的是 prefs.charactersJson，而 chars.characters State 在类下方已用旧值
+    // 初始化，所以 seed 完成后必须回主线程把 chars.characters 刷新一次。
     init {
         scope.launch(Dispatchers.IO) {
             runCatching {
@@ -245,7 +233,6 @@ class AppState(val ctx: Context) {
      * 这两项不进会话历史，但界面和下一轮请求要立刻生效，
      * 递增计数让 Compose 重组，比抽一整套 Flow 简单。
      */
-    val configVersion: Int get() = shell.configVersion
 
     /** 主题配置（模块六·自由配色）：明暗/主色/圆角/字号，改一下全局实时生效并持久化 */
     var themeConfig by mutableStateOf(
@@ -302,7 +289,6 @@ class AppState(val ctx: Context) {
     /* ---------------- 可选工具一键装（模块二） ---------------- */
 
     /** 每个工具的运行时状态，已迁到 EnvState；这里转发以保持既有读写写法。 */
-    private val envToolState: Map<String, String> get() = env.envToolState
 
     fun envToolStatus(id: String): String = env.envToolStatus(id)
 
@@ -339,22 +325,20 @@ class AppState(val ctx: Context) {
 
     /* ---------------- 在线搭建构建工具（全在线：apt JDK + 下 Gradle/SDK + 内置 arm64 工具覆盖） ---------------- */
 
-    private val buildEnvBusy: Boolean get() = env.buildEnvBusy
     var buildEnvMsg: String?
         get() = env.buildEnvMsg
         set(v) { env.buildEnvMsg = v }
 
     /** 在线搭建构建工具的实时步骤，已迁到 EnvState。 */
-    private val buildEnvStep: String get() = env.buildEnvStep
 
     /**
      * 在线搭建构建工具：apt 装 JDK21、下载 Gradle8.5 + Google build-tools/platform、
      * 用 App 内置的 arm64 静态工具(aapt/aapt2/aidl/zipalign)覆盖 Google 的 x86 版、
      * 并配 Gradle init 在线仓库(google/mavenCentral，首次构建在线拉依赖)。
-     * 后台执行，进度/结果看 buildEnvBusy / buildEnvMsg。
+     * 后台执行，进度/结果看 env.buildEnvBusy / buildEnvMsg。
      */
     fun setupBuildEnv() {
-        if (buildEnvBusy) return
+        if (env.buildEnvBusy) return
         if (!dev.jishu.agent.core.ProotEnv.coreReady()) {
             buildEnvMsg = "请先在上面「Linux 环境」卡安装基础环境(构建工具要装进容器里)"
             return
@@ -483,7 +467,7 @@ class AppState(val ctx: Context) {
     }
 
     private fun runEnvToolCmd(tool: EnvToolItem, guestCmd: String, install: Boolean) {
-        val cur = envToolState[tool.id] ?: ""
+        val cur = env.envToolState[tool.id] ?: ""
         if (cur.startsWith("…")) return
         env.markEnvTool(tool.id, "…${if (install) "安装" else "检测"}中")
         scope.launch(Dispatchers.IO) {
@@ -504,13 +488,9 @@ class AppState(val ctx: Context) {
 
     /* ---------------- apt 一键换源（Ubuntu/Debian/Kali） ---------------- */
 
-    private val aptBusy: Boolean get() = env.aptBusy
-    private val aptResult: String?
-        get() = env.aptResult
-
     /** 把当前选中的 Ubuntu/Debian/Kali 环境的 apt 源一键换成国内镜像并 apt update。 */
     fun aptMirror(mirrorId: String) {
-        if (aptBusy) return
+        if (env.aptBusy) return
         env.beginApt()
         scope.launch(Dispatchers.IO) {
             val res = try {
@@ -532,11 +512,6 @@ class AppState(val ctx: Context) {
 
     /** 角色与群聊领域（重构第 10 块，见 CharacterState.kt）。 */
     val chars = CharacterState(prefs)
-    val characters: List<CharacterCard> get() = chars.characters
-    val activeCharacterId: String get() = chars.activeCharacterId
-    fun saveCharacter(card: CharacterCard) = chars.saveCharacter(card)
-    fun deleteCharacter(id: String) = chars.deleteCharacter(id)
-    fun setActiveCharacter(id: String) = chars.setActiveCharacter(id)
     fun importCharacters(json: String): Pair<Int, Int> = chars.importCharacters(json)
     fun exportCharacters(): String = chars.exportCharacters()
     fun activeCharacter(): CharacterCard? = chars.activeCharacter()
@@ -592,22 +567,16 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /* ---------------- 我的人设（user persona） ---------------- */
+    /* ---------------- 我的人设（user chars.persona） ---------------- */
 
-    val persona: String get() = chars.persona
-    val usePersona: Boolean get() = chars.usePersona
-    fun savePersona(s: String) = chars.savePersona(s)
-    fun setPersonaEnabled(b: Boolean) = chars.setPersonaEnabled(b)
 
     /** 自动委派总开关：开启后主 Agent 可把子任务派发给"可委派"的专业角色(专家)执行 */
-    val autoDelegate: Boolean get() = chars.autoDelegate
-    fun setAutoDelegateEnabled(b: Boolean) = chars.setAutoDelegateEnabled(b)
 
     /** 导入单张角色卡：PNG 字节（SillyTavern 标准 tEXt chara 块） */
     fun importCardBytes(bytes: ByteArray): CharacterCard? {
         val c = CharacterCardIO.readPngCard(bytes) ?: return null
         val fresh = c.copy(id = java.util.UUID.randomUUID().toString())
-        saveCharacter(fresh)
+        chars.saveCharacter(fresh)
         return fresh
     }
 
@@ -615,7 +584,7 @@ class AppState(val ctx: Context) {
     fun importCardJson(text: String): CharacterCard? {
         val c = CharacterCard.fromJson(text.trim()) ?: return null
         val fresh = c.copy(id = java.util.UUID.randomUUID().toString())
-        saveCharacter(fresh)
+        chars.saveCharacter(fresh)
         return fresh
     }
 
@@ -626,8 +595,6 @@ class AppState(val ctx: Context) {
 
     /** 插件套件状态（重构第 6 块，见 PluginState.kt）。 */
     val plugin = PluginState()
-    private val pluginBusy: String? get() = plugin.pluginBusy
-    val pluginMsg: String get() = plugin.pluginMsg
 
     /** 已安装的技能名集合 */
     fun installedSkillNames(): Set<String> =
@@ -697,24 +664,12 @@ class AppState(val ctx: Context) {
 
     /* ---------------- 群聊（模块五） ---------------- */
 
-    val groups: List<GroupChat> get() = chars.groups
-    val activeGroupId: String get() = chars.activeGroupId
-    val groupMessages: List<GroupMsg> get() = chars.groupMessages
-    var groupSpeaking: Boolean
-        get() = chars.groupSpeaking
-        set(v) = chars.updateGroupSpeaking(v)
-    /** 群聊最近一次发言失败的提示；不写进 groupMessages，避免污染下一轮 history。 */
-    val groupError: String? get() = chars.groupError
+    /** 群聊最近一次发言失败的提示；不写进 chars.groupMessages，避免污染下一轮 history。 */
 
     private fun persistGroupMessages(groupId: String) = chars.persistGroupMessages(groupId)
-    fun clearGroupError() = chars.clearGroupError()
     fun activeGroup(): GroupChat? = chars.activeGroup()
-    fun openGroup(id: String) = chars.openGroup(id)
-    fun closeGroup() = chars.closeGroup()
     fun createGroup(name: String, characterIds: List<String>, mode: String = "round", scenario: String = "") =
         chars.createGroup(name, characterIds, mode, scenario)
-    fun deleteGroup(id: String) = chars.deleteGroup(id)
-    fun setGroupMode(mode: String) = chars.setGroupMode(mode)
 
     /**
      * 群聊发言：用户说一句，多个角色依次接话（连发言）。
@@ -726,10 +681,10 @@ class AppState(val ctx: Context) {
      */
     fun groupSpeak(userText: String) {
         val g = activeGroup() ?: return
-        if (groupSpeaking || userText.isBlank()) return
-        val members = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
+        if (chars.groupSpeaking || userText.isBlank()) return
+        val members = g.characterIds.mapNotNull { cid -> chars.characters.firstOrNull { it.id == cid } }
         if (members.isEmpty()) return
-        chars.updateGroupMessages(groupMessages + GroupMsg(true, "我", "🧑", userText))
+        chars.updateGroupMessages(chars.groupMessages + GroupMsg(true, "我", "🧑", userText))
         persistGroupMessages(g.id)
         chars.updateGroupSpeaking(true)
         chars.updateGroupError(null)
@@ -767,10 +722,10 @@ class AppState(val ctx: Context) {
      */
     fun groupAsk(characterId: String, userText: String) {
         val g = activeGroup() ?: return
-        if (groupSpeaking || userText.isBlank()) return
-        val speaker = characters.firstOrNull { it.id == characterId } ?: return
-        val members = g.characterIds.mapNotNull { cid -> characters.firstOrNull { it.id == cid } }
-        chars.updateGroupMessages(groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText"))
+        if (chars.groupSpeaking || userText.isBlank()) return
+        val speaker = chars.characters.firstOrNull { it.id == characterId } ?: return
+        val members = g.characterIds.mapNotNull { cid -> chars.characters.firstOrNull { it.id == cid } }
+        chars.updateGroupMessages(chars.groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText"))
         persistGroupMessages(g.id)
         chars.updateGroupSpeaking(true)
         chars.updateGroupError(null)
@@ -786,7 +741,7 @@ class AppState(val ctx: Context) {
     /** 单次发言：一个角色基于当前群历史生成一条，落 UI + 持久化。speakOnce 之间串行调用。 */
     private suspend fun speakOnce(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard): String? {
         val sys = buildGroupSystem(g, chars, speaker)
-        val history = groupMessages.filter { it.content.isNotBlank() }.map { m ->
+        val history = this.chars.groupMessages.filter { it.content.isNotBlank() }.map { m ->
             if (m.isUser) ChatMessage(Role.USER, m.content)
             else ChatMessage(Role.ASSISTANT, "${m.name}：${m.content}")
         }
@@ -809,7 +764,7 @@ class AppState(val ctx: Context) {
             val msg = GroupMsg(false, speaker.name, speaker.avatar, reply, speaker.id)
             // join() 等主线程把消息落地，下一位的 history 才能读到这句
             scope.launch(Dispatchers.Main) {
-                this@AppState.chars.updateGroupMessages(groupMessages + msg)
+                this@AppState.chars.updateGroupMessages(this@AppState.chars.groupMessages + msg)
                 persistGroupMessages(g.id)
             }.join()
         } else if (fail == null) {
@@ -842,7 +797,7 @@ class AppState(val ctx: Context) {
 
     /** 轮替队列：从上次最后发言者的下一位起，连发 2 人(成员只有 1 人时就 1 人)。 */
     private fun roundQueue(chars: List<CharacterCard>): List<CharacterCard> =
-        GroupChatLogic.roundPick(chars, groupMessages.lastOrNull { !it.isUser }?.characterId ?: "")
+        GroupChatLogic.roundPick(chars, this.chars.groupMessages.lastOrNull { !it.isUser }?.characterId ?: "")
 
     /** 问模型"这个话题谁接话最合适"，只回一个角色名；解析不出返回 null(调用方回退轮替)。 */
     private suspend fun pickSmartSpeaker(chars: List<CharacterCard>, userText: String): CharacterCard? {
@@ -864,7 +819,7 @@ class AppState(val ctx: Context) {
     fun exportGroupMarkdown(): String? {
         val g = activeGroup() ?: return null
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
-        val md = GroupChatLogic.toMarkdown(g, characters, groupMessages)
+        val md = GroupChatLogic.toMarkdown(g, chars.characters, chars.groupMessages)
         return try {
             val f = java.io.File("/sdcard/Download", "JiShu-group-${g.name}-$stamp.md")
             f.parentFile?.mkdirs()
@@ -890,7 +845,7 @@ class AppState(val ctx: Context) {
     fun switchModel(id: String) {
         prefs.selectProfile(id)
         prefs.touchRecentProfile(id)
-        if (sessionId > 0) runCatching { repo.setSessionModel(sessionId, id) }
+        if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, id) }
         sessionModelId = id
         shell.bumpConfigVersion()
     }
@@ -905,7 +860,7 @@ class AppState(val ctx: Context) {
         private set
 
     private fun refreshSessionModel() {
-        sessionModelId = runCatching { repo.sessionBindings(sessionId).modelProfile }.getOrDefault("")
+        sessionModelId = runCatching { repo.sessionBindings(session.sessionId).modelProfile }.getOrDefault("")
     }
 
     /** 当前会话实际生效的模型名：优先会话绑定，绑定失效则回落到全局。 */
@@ -982,7 +937,7 @@ class AppState(val ctx: Context) {
                 if (engine.isInSubAgent()) "错误：专家不能再委派(防止无限递归)，请自己完成或直接给出结论。"
                 else engine.runSubAgent(roleId, task)
             }
-            rolesProvider = { characters.filter { it.enabled && it.delegatable }.map { it.id to it.name } }
+            rolesProvider = { chars.characters.filter { it.enabled && it.delegatable }.map { it.id to it.name } }
         }
         registry.register(delegateTool)
         // 多 Agent 团队派遣：dispatcher 闭包访问 teamRepo/prefs/gitRepo，工具层零依赖
@@ -1076,7 +1031,7 @@ class AppState(val ctx: Context) {
             teamRepo.insert(
                 TeamTask(
                     id = id,
-                    sessionId = sessionId,
+                    sessionId = session.sessionId,
                     projectDir = project,
                     title = spec.title,
                     instruction = spec.instruction,
@@ -1148,11 +1103,11 @@ class AppState(val ctx: Context) {
         refreshTeamTasks()
     }
 
-    /** 看板 UI 的派遣包装：内部起协程跑 suspend 的 teamDispatch，结果落 notice。 */
+    /** 看板 UI 的派遣包装：内部起协程跑 suspend 的 teamDispatch，结果落 shell.notice。 */
     fun dispatchTeamFromUi(goal: String, specs: List<TeamTaskSpec>) {
         scope.launch {
             val msg = teamDispatch(goal, specs)
-            notice = msg.take(300)
+            shell.notice = msg.take(300)
         }
     }
 
@@ -1181,9 +1136,9 @@ class AppState(val ctx: Context) {
                 teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
                 if (task.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
                 runCatching { gitRepo.deleteBranch(rt, task.projectDir, task.branch) }
-                notice = "已合并「${task.title}」到主对话"
+                shell.notice = "已合并「${task.title}」到主对话"
             } else {
-                notice = "合并「${task.title}」失败/有冲突：${(m.stderr.ifBlank { m.stdout }).take(200)}"
+                shell.notice = "合并「${task.title}」失败/有冲突：${(m.stderr.ifBlank { m.stdout }).take(200)}"
                 // 把冲突文件列表捞出来，看板才能给"用我的/用它的"辅助解决
                 loadTeamConflicts(task.id, task.projectDir, task.branch)
             }
@@ -1266,10 +1221,10 @@ class AppState(val ctx: Context) {
                 gitRepo.resolveSide(runtime(), c.projectDir, file, side)
             }
             if (r) {
-                notice = "已按「${if (side == "ours") "我的" else "它的"}」解决 $file"
+                shell.notice = "已按「${if (side == "ours") "我的" else "它的"}」解决 $file"
                 loadTeamConflicts(c.taskId, c.projectDir, c.branch)
             } else {
-                notice = "解决失败，请手动处理"
+                shell.notice = "解决失败，请手动处理"
             }
             done()
         }
@@ -1307,27 +1262,19 @@ class AppState(val ctx: Context) {
     /** 会话内容领域（重构第 9 块，见 SessionState.kt）。 */
     val session = SessionState()
 
-    val sessionId: Long get() = session.sessionId
-    val messages: androidx.compose.runtime.snapshots.SnapshotStateList<UiMessage> get() = session.messages
-
     /**
-     * 当前会话的归档摘要（模型侧只看得到它 + 之后的消息，原文仍在 messages 里）。
+     * 当前会话的归档摘要（模型侧只看得到它 + 之后的消息，原文仍在 session.messages 里）。
      *
-     * 为什么单独放一个字段而不塞进 messages：压缩改成「水位线归档」后，摘要不再落库成
+     * 为什么单独放一个字段而不塞进 session.messages：压缩改成「水位线归档」后，摘要不再落库成
      * 一条 SYSTEM 消息（那样会跟真实消息混在一起、还要参与排序和下标计算）。
      * 它只是 sessions 表上的一个字段，界面读出来画成顶部一张卡片即可。
      */
-    val compactDigest: String get() = session.compactDigest
 
     /** 已归档的最后一条消息 id；0 表示这条会话从未压缩过。界面用它标出「摘要分界线」 */
-    val compactUpto: Long get() = session.compactUpto
 
     /** 已归档的消息条数（仅用于摘要卡上显示「前 N 条已归档」） */
-    val compactArchivedCount: Int get() = session.compactArchivedCount
 
     /** 当前会话的任务清单（按创建顺序）。模型用 task_plan 建、task_update 改，这里只负责显示 */
-    val tasks: androidx.compose.runtime.snapshots.SnapshotStateList<TaskItem> get() = session.tasks
-
     /**
      * 「重新编辑」的一次性投递：把被撤回的用户消息送回输入框。
      * 输入框状态在 ChatScreen 内部，这里用一次性事件桥接，避免把草稿提升成全局状态。
@@ -1350,12 +1297,6 @@ class AppState(val ctx: Context) {
     // 不再重置成折叠(原来 remember 在页内，页 Composable 销毁即丢，切走再回全收了)
     /** 界面壳状态（重构第 8 块，见 UiShellState.kt）。 */
     val shell = UiShellState()
-    var settingsOpen: String
-        get() = shell.settingsOpen
-        set(v) { shell.settingsOpen = v }
-    var toolsExpanded: String?
-        get() = shell.toolsExpanded
-        set(v) { shell.toolsExpanded = v }
     var envOpenEnv by mutableStateOf(false)
     var envOpenLinux by mutableStateOf(false)
     var envOpenApt by mutableStateOf(false)
@@ -1373,7 +1314,7 @@ class AppState(val ctx: Context) {
     /**
      * 会话内容正在加载（冷启动 / 切会话）。
      *
-     * 存在的唯一目的：加载完成前不要显示「空会话」引导。此时 messages 还是空的，
+     * 存在的唯一目的：加载完成前不要显示「空会话」引导。此时 session.messages 还是空的，
      * EmptyState 一旦露出来、紧接着消息又涌进来，就是一次明显的闪烁。
      */
     var loading by mutableStateOf(false)
@@ -1402,15 +1343,6 @@ class AppState(val ctx: Context) {
 
     /** 审批与追问领域（重构第 7 块，见 ApprovalState.kt）。 */
     val approvalState = ApprovalState(scope)
-    var approval: ApprovalRequest?
-        get() = approvalState.approval
-        set(v) { approvalState.approval = v }
-    var ask: AskBus.Ask?
-        get() = approvalState.ask
-        set(v) { approvalState.applyAsk(v) }
-    var askCustom: String
-        get() = approvalState.askCustom
-        set(v) { approvalState.askCustom = v }
 
     /* ---------------- 系统分享接收 ---------------- */
 
@@ -1420,23 +1352,16 @@ class AppState(val ctx: Context) {
      * 为什么不用全局草稿：用户分享过来往往只想补一句「总结这个」再发，
      * 所以东西只放到输入框里、绝不自动发送——自动发等于替用户做了决定。
      */
-    val shareText: String get() = composer.shareText
-    val shareUris: List<android.net.Uri> get() = composer.shareUris
-    val shareTicket: Int get() = composer.shareTicket
 
     /** 切页请求：-1 表示无请求。分享进来时要跳到对话页，那个状态在 JiShuApp 内部 */
-    var tabRequest: Int
-        get() = shell.tabRequest
-        set(v) { shell.tabRequest = v }
 
     fun acceptShare(text: String, uris: List<android.net.Uri>) {
         if (text.isBlank() && uris.isEmpty()) return
         composer.acceptShare(text, uris)
         // 分享进来要跳到对话页：那是 JiShuApp 内部的状态，所以留在这里协调
-        tabRequest = 0
+        shell.tabRequest = 0
     }
 
-    fun consumeShare() = composer.consumeShare()
 
     /* ---------------- 脚本库 ---------------- */
 
@@ -1448,11 +1373,6 @@ class AppState(val ctx: Context) {
 
     /** 脚本库状态（重构第 6 块，见 PluginState.kt 的 ScriptState）。 */
     val script = ScriptState()
-    val scriptsVersion: Int get() = script.scriptsVersion
-    var runningScript: String?
-        get() = script.runningScript
-        set(v) { script.runningScript = v }
-
     /**
      * 脚本逐步日志（实时追加），跑完替换成完整报告。
      *
@@ -1461,7 +1381,6 @@ class AppState(val ctx: Context) {
      * 全量扫一遍 scripts/，跑在 AppState 构造里就是主线程磁盘 IO，
      * 脚本攒到几十个时首帧会明显发顿。日志晚几十毫秒出现毫无影响。
      */
-    val scriptLog: String get() = script.scriptLog
 
     /**
      * 冷启动恢复上次运行日志。
@@ -1512,7 +1431,7 @@ class AppState(val ctx: Context) {
         scriptJob = scope.launch {
             // 日志用 StringBuilder 累积 + 定时回主线程刷新。
             //
-            // 原来是每一行都 `scriptLog = scriptLog + "\n" + line`：
+            // 原来是每一行都 `script.scriptLog = script.scriptLog + "\n" + line`：
             // ① 每次拼接都复制整条已累积的日志，一千行日志就是 O(N²) 的字符拷贝；
             // ② 每行都 scope.launch 一次主线程，解释器跑得越快，主线程消息队列压得越满；
             // ③ 每一行都触发一次 Compose 重组，日志面板边滚边卡。
@@ -1566,10 +1485,6 @@ class AppState(val ctx: Context) {
     }
 
     /** 审批倒计时（秒），已迁到 ApprovalState。 */
-    val approvalRemainSec: Int get() = approvalState.approvalRemainSec
-    var notice: String
-        get() = shell.notice
-        set(v) { shell.notice = v }
     /** 版本控制领域（重构第 4 块，见 GitState.kt）。 */
     val git = GitState()
 
@@ -1582,30 +1497,18 @@ class AppState(val ctx: Context) {
      * 各有一个，位置都贴着常用点击区，误触代价很高。实测日志里出现过「跑 17 轮后被停」
      * 却没有任何后续操作的情况，用户自己都没意识到点了停止。
      */
-    var showStopConfirm: Boolean
-        get() = shell.showStopConfirm
-        set(v) { shell.showStopConfirm = v }
 
     /**
      * 正在撤回上一条提问：DB 删除是异步的，这期间发送会让新消息落在
      * 「id >= 锚点」区间里被一起删掉，所以必须挡住发送。
      */
-    var rollingBack: Boolean
-        get() = shell.rollingBack
-        set(v) { shell.rollingBack = v }
-    var a11yReady: Boolean
-        get() = shell.a11yReady
-        set(v) { shell.a11yReady = v }
 
     /**
      * 系统「设置 → 无障碍」里是否已勾选本服务。
      *
-     * 与 [a11yReady] 分开记：勾上了但服务进程还没连上（刚覆盖安装、进程被杀）
+     * 与 [shell.a11yReady] 分开记：勾上了但服务进程还没连上（刚覆盖安装、进程被杀）
      * 时界面类工具其实调不通，这时不能对用户说「已就绪」。
      */
-    var a11yEnabled: Boolean
-        get() = shell.a11yEnabled
-        set(v) { shell.a11yEnabled = v }
 
     /* ---------------- 账户余额 ---------------- */
     // 已抽到 BalanceState.kt（BalanceFields 接口委托）：字段读写路径不变，实现在那边。
@@ -1618,18 +1521,18 @@ class AppState(val ctx: Context) {
      * 按会话保存正在跑的回合协程。
      *
      * 旧版只有一个 `job` 字段，切会话时为了「别让旧会话继续写新会话的界面」直接 cancel，
-     * 结果用户点一下别的会话就把正在跑的长任务掐了。其实引擎里所有落库调用都带 sessionId，
+     * 结果用户点一下别的会话就把正在跑的长任务掐了。其实引擎里所有落库调用都带 session.sessionId，
      * 各会话的回合互不干扰 —— 真正需要隔离的只是「界面状态该给谁看」。
      * 所以协程留着继续跑，界面事件按 sid 过滤。
      */
     private val runningJobs = mutableStateMapOf<Long, Job>()
 
     /** 当前会话的回合协程 */
-    private val job: Job? get() = runningJobs[sessionId]
+    private val job: Job? get() = runningJobs[session.sessionId]
 
     /** busy 由「当前会话是否有活跃回合」推导，切会话后界面状态自动跟着变 */
     private fun syncBusy() {
-        turn.busy = runningJobs[sessionId]?.isActive == true
+        turn.busy = runningJobs[session.sessionId]?.isActive == true
     }
 
     /**
@@ -1685,14 +1588,14 @@ class AppState(val ctx: Context) {
         val m = _pendingUi.getOrNull(index) ?: return
         removePending(index)
         composer.draftRequest = m.text
-        notice = "已取回待发消息，可继续编辑"
+        shell.notice = "已取回待发消息，可继续编辑"
     }
 
     /** 清空整条待发队列。 */
     fun clearPending() {
         if (_pendingUi.isEmpty()) return
         syncClearPending()
-        notice = "已清空待发队列"
+        shell.notice = "已清空待发队列"
     }
 
     init {
@@ -1718,12 +1621,12 @@ class AppState(val ctx: Context) {
                 if (b == null) {
                     // 查库失败不能把界面永远卡在 loading：空白比错误提示更让人困惑
                     loading = false
-                    notice = "会话加载失败，可尝试新建对话"
+                    shell.notice = "会话加载失败，可尝试新建对话"
                     return@withContext
                 }
                 // 查库这几毫秒里用户可能已经点了「新建会话」或切了会话，
                 // 这时绝不能拿旧的启动结果把他的选择盖掉。
-                if (sessionId != 0L) return@withContext
+                if (session.sessionId != 0L) return@withContext
                 session.open(b.first)
                 // 恢复会话也要把绑定的角色同步给引擎：否则从启动/重启恢复进来的会话
                 // currentCharacterId 是空的，角色人设拼不进系统提示，机枢用默认身份回。
@@ -1752,10 +1655,10 @@ class AppState(val ctx: Context) {
             }.getOrDefault(0).also { prefs.legacyScrubDone = true }
             val crash = CrashGuard.lastCrash(ctx)
             withContext(Dispatchers.Main) {
-                if (fixed > 0) notice = "已修复 $fixed 条历史消息里的空值污染"
+                if (fixed > 0) shell.notice = "已修复 $fixed 条历史消息里的空值污染"
                 if (crash != null && crash.name != prefs.lastCrashSeen) {
                     prefs.lastCrashSeen = crash.name
-                    notice = "上次启动异常退出，崩溃日志：${crash.absolutePath}（可以让我读它分析）"
+                    shell.notice = "上次启动异常退出，崩溃日志：${crash.absolutePath}（可以让我读它分析）"
                 }
             }
         }
@@ -1763,32 +1666,32 @@ class AppState(val ctx: Context) {
         // 工具线程喊话 → 主线程弹框；问题结束后自动收起
         AskBus.listener = { q ->
             scope.launch(Dispatchers.Main) {
-                ask = q
-                if (q == null) askCustom = ""
+                approvalState.ask = q
+                if (q == null) approvalState.askCustom = ""
             }
         }
     }
 
     /** 用户回答了模型的提问 */
     fun answerAsk(text: String) {
-        if (ask == null) return
-        ask = null
-        askCustom = ""
+        if (approvalState.ask == null) return
+        approvalState.ask = null
+        approvalState.askCustom = ""
         AskBus.answer(text)
     }
 
     /** 用户跳过提问：让模型用默认假设继续 */
     fun skipAsk() {
-        if (ask == null) return
-        ask = null
-        askCustom = ""
+        if (approvalState.ask == null) return
+        approvalState.ask = null
+        approvalState.askCustom = ""
         AskBus.cancel()
     }
 
     fun refreshA11y() {
         val st = A11yService.state(ctx)
-        a11yEnabled = st != A11yService.State.OFF
-        a11yReady = st == A11yService.State.CONNECTED
+        shell.a11yEnabled = st != A11yService.State.OFF
+        shell.a11yReady = st == A11yService.State.CONNECTED
     }
 
     /**
@@ -1875,7 +1778,7 @@ class AppState(val ctx: Context) {
         val workdir = worktreePathFor(project, branch)
         val r = gitRepo.worktreeAdd(rt, project, branch, workdir)
         if (r.code == 0 || r.stdout.contains("===GIT_RC=0===")) {
-            repo.updateSessionBranch(sessionId, branch, workdir)
+            repo.updateSessionBranch(session.sessionId, branch, workdir)
             refreshGitStatus()
         }
     }
@@ -1888,7 +1791,7 @@ class AppState(val ctx: Context) {
             }
             if (msg != null) {
                 refreshA11y()
-                notice = msg
+                shell.notice = msg
             }
         }
     }
@@ -1897,7 +1800,7 @@ class AppState(val ctx: Context) {
     // balanceSupported() / refreshBalance() 已随字段一起搬到 BalanceState.kt
 
     fun runtime(): AndroidToolRuntime = AndroidToolRuntime(
-        File(ctx.filesDir.absolutePath), File(ctx.cacheDir.absolutePath), sessionId, ctx, prefs, repo
+        File(ctx.filesDir.absolutePath), File(ctx.cacheDir.absolutePath), session.sessionId, ctx, prefs, repo
     )
 
     /**
@@ -1906,16 +1809,16 @@ class AppState(val ctx: Context) {
      * 异步化的原因：loadMessages 是全表读 + 逐条构造 UiMessage，大会话上要几十毫秒。
      * 它原先跑在主线程，于是 init 里拖住冷启动首帧、switchSession 里卡住切会话。
      *
-     * 两道防串台：先 cancel 上一个任务，写回前再校验一次 sessionId。
+     * 两道防串台：先 cancel 上一个任务，写回前再校验一次 session.sessionId。
      * 只靠 cancel 不够——协程取消是协作式的，withContext(IO) 里的查库不会被中断，
-     * 快速切换时旧查询仍会跑完，所以必须靠 sessionId 比对把过期结果丢掉。
+     * 快速切换时旧查询仍会跑完，所以必须靠 session.sessionId 比对把过期结果丢掉。
      *
      * [afterLoad] 在消息写回之后、loading 置回 false 之前执行。需要「加载完再补一条消息」
      * 的调用方（重答）必须走这个回调：直接在外面同步 add 会被这里的 clear() 抹掉。
      */
     fun reload(afterLoad: (() -> Unit)? = null) {
         reloadJob?.cancel()
-        val target = sessionId
+        val target = session.sessionId
         loading = true
         reloadJob = scope.launch {
             // 查库和 UiMessage 构造都放 IO：构造是纯计算但量大，没必要占主线程
@@ -1931,7 +1834,7 @@ class AppState(val ctx: Context) {
                 )
             }
             withContext(Dispatchers.Main) {
-                if (sessionId != target) return@withContext
+                if (session.sessionId != target) return@withContext
                 session.replaceMessages(loaded.ui)
                 session.setCompact(loaded.upto, loaded.digest, loaded.archived)
                 loading = false
@@ -1950,17 +1853,17 @@ class AppState(val ctx: Context) {
      *
      * 同样异步：它有 6 个调用点，其中 handleEvent 里那个是每次 task_* 工具执行完就调一次，
      * 主线程同步查库会在工具密集的轮次里反复插入卡顿。
-     * 与 reload() 一样靠 sessionId 比对丢弃过期结果。
+     * 与 reload() 一样靠 session.sessionId 比对丢弃过期结果。
      */
     fun reloadTasks() {
         tasksJob?.cancel()
-        val target = sessionId
+        val target = session.sessionId
         tasksJob = scope.launch {
             val ts = withContext(Dispatchers.IO) { repo.listTasks(target) }
             withContext(Dispatchers.Main) {
-                if (sessionId != target) return@withContext
-                tasks.clear()
-                tasks.addAll(ts)
+                if (session.sessionId != target) return@withContext
+                session.tasks.clear()
+                session.tasks.addAll(ts)
             }
         }
     }
@@ -1970,7 +1873,7 @@ class AppState(val ctx: Context) {
      * 再把「进行中」的步骤标成失败并注明是用户取消 —— 否则用户会看到一步永远卡在 running。
      */
     fun cancelTask(taskId: Long) {
-        val task = tasks.firstOrNull { it.id == taskId } ?: return
+        val task = session.tasks.firstOrNull { it.id == taskId } ?: return
         job?.cancel()
         val now = System.currentTimeMillis()
         val updated = task.steps.map { s ->
@@ -1980,7 +1883,7 @@ class AppState(val ctx: Context) {
         }
         repo.updateTaskSteps(taskId, updated)
         reloadTasks()
-        notice = "已取消任务《${task.title}》"
+        shell.notice = "已取消任务《${task.title}》"
     }
 
     /**
@@ -1988,10 +1891,10 @@ class AppState(val ctx: Context) {
      * Agent 忙的时候发不出去（send 自己会挡），所以只在空闲时可用。
      */
     fun retryTask(taskId: Long) {
-        val task = tasks.firstOrNull { it.id == taskId } ?: return
+        val task = session.tasks.firstOrNull { it.id == taskId } ?: return
         val failed = task.steps.withIndex().filter { it.value.state == StepState.FAILED }
-        if (failed.isEmpty()) { notice = "这个任务没有失败的步骤"; return }
-        if (turn.busy) { notice = "Agent 正在忙，等它停下再重试"; return }
+        if (failed.isEmpty()) { shell.notice = "这个任务没有失败的步骤"; return }
+        if (turn.busy) { shell.notice = "Agent 正在忙，等它停下再重试"; return }
         val list = failed.joinToString("\n") { (i, s) -> "${i + 1}. ${s.title}" }
         send(
             "重试任务《${task.title}》（#${task.id}）里失败的步骤：\n$list\n" +
@@ -2001,10 +1904,10 @@ class AppState(val ctx: Context) {
 
     /** 删除任务：DB 和内存一起清，UI 立刻少一张卡 */
     fun deleteTask(taskId: Long) {
-        val task = tasks.firstOrNull { it.id == taskId }
+        val task = session.tasks.firstOrNull { it.id == taskId }
         repo.deleteTask(taskId)
         reloadTasks()
-        notice = task?.let { "已删除任务《${it.title}》" } ?: "已删除任务"
+        shell.notice = task?.let { "已删除任务《${it.title}》" } ?: "已删除任务"
     }
 
     /**
@@ -2016,11 +1919,11 @@ class AppState(val ctx: Context) {
      */
     fun addFutureTask(title: String) {
         val t = title.trim()
-        if (t.isBlank()) { notice = "任务标题不能为空"; return }
+        if (t.isBlank()) { shell.notice = "任务标题不能为空"; return }
         scope.launch {
-            withContext(Dispatchers.IO) { repo.createTask(sessionId, t, emptyList()) }
+            withContext(Dispatchers.IO) { repo.createTask(session.sessionId, t, emptyList()) }
             reloadTasks()
-            notice = "已添加未来任务《$t》"
+            shell.notice = "已添加未来任务《$t》"
         }
     }
 
@@ -2029,7 +1932,7 @@ class AppState(val ctx: Context) {
      * 只动本地状态不动 Agent 协程 —— 改状态是用户在纠正记录，不该顺手再发起一轮请求。
      */
     fun setStepState(taskId: Long, index: Int, state: StepState) {
-        val task = tasks.firstOrNull { it.id == taskId } ?: return
+        val task = session.tasks.firstOrNull { it.id == taskId } ?: return
         val detail = when (state) {
             StepState.DONE -> "用户手动标记完成"
             StepState.FAILED -> "用户手动标记失败"
@@ -2039,7 +1942,7 @@ class AppState(val ctx: Context) {
         val updated = TaskLogic.applyStepUpdate(task.steps, index + 1, state, detail) ?: return
         repo.updateTaskSteps(taskId, updated)
         reloadTasks()
-        notice = "已把第 ${index + 1} 步标记为${state.label}"
+        shell.notice = "已把第 ${index + 1} 步标记为${state.label}"
     }
 
     fun newSession() {
@@ -2066,8 +1969,8 @@ class AppState(val ctx: Context) {
 
     fun switchSession(id: Long) {
         // 关键修复：切会话不再 cancel 正在跑的回合。
-        // 引擎的落库都带 sessionId，各会话互不干扰；界面事件由 launchTurn 里
-        // 「sid == sessionId」过滤，后台会话跑完切回来 reload 就能看到。
+        // 引擎的落库都带 session.sessionId，各会话互不干扰；界面事件由 launchTurn 里
+        // 「sid == session.sessionId」过滤，后台会话跑完切回来 reload 就能看到。
         session.open(id)
         // 切过去后界面该显示那个会话自己的忙闲状态（它可能也在跑）
         syncBusy()
@@ -2098,7 +2001,7 @@ class AppState(val ctx: Context) {
         val existing = repo.findSessionByCharacter(roleId)
         val sid = existing?.id
             ?: repo.createSession(
-                "与 ${characters.firstOrNull { it.id == roleId }?.name ?: "角色"} 的对话",
+                "与 ${chars.characters.firstOrNull { it.id == roleId }?.name ?: "角色"} 的对话",
                 characterId = roleId,
             )
         session.open(sid)
@@ -2114,7 +2017,7 @@ class AppState(val ctx: Context) {
         refreshGitStatus()
         // 开始对话后切回对话页：否则界面还停在角色页(从能力→角色进来的)，
         // 用户点了"开始对话"却看不到对话输入框，以为没跳过去。
-        tabRequest = 0
+        shell.tabRequest = 0
     }
 
     /**
@@ -2139,7 +2042,7 @@ class AppState(val ctx: Context) {
     /** 同步当前会话的角色显示名（切会话/新建/绑定/解绑后调用）。 */
     private fun syncSessionCharacterName() {
         val id = engine.currentCharacterId
-        sessionCharacterName = if (id.isBlank()) "" else characters.firstOrNull { it.id == id }?.name ?: ""
+        sessionCharacterName = if (id.isBlank()) "" else chars.characters.firstOrNull { it.id == id }?.name ?: ""
     }
 
     /** 重命名会话：标题去空白；空标题返回 false 不动库。 */
@@ -2151,7 +2054,7 @@ class AppState(val ctx: Context) {
 
     /** 会话内显式绑定角色：写入会话 + 同步引擎 + 刷新列表缓存。 */
     fun bindSessionCharacter(roleId: String) {
-        repo.setSessionCharacter(sessionId, roleId)
+        repo.setSessionCharacter(session.sessionId, roleId)
         engine.currentCharacterId = roleId
         syncSessionCharacterName()
         refreshSessions()
@@ -2159,13 +2062,13 @@ class AppState(val ctx: Context) {
 
     /** 给指定会话绑角色（非当前会话）：只写库 + 刷缓存，切过去时引擎才同步。 */
     fun bindSessionCharacterById(sessionId: Long, roleId: String) {
-        repo.setSessionCharacter(sessionId, roleId)
+        repo.setSessionCharacter(session.sessionId, roleId)
         refreshSessions()
     }
 
     /** 会话内解绑角色：回到默认人格（引擎空角色 = 不拼角色人设）。 */
     fun unbindSessionCharacter() {
-        repo.setSessionCharacter(sessionId, "")
+        repo.setSessionCharacter(session.sessionId, "")
         engine.currentCharacterId = ""
         syncSessionCharacterName()
         refreshSessions()
@@ -2196,10 +2099,10 @@ class AppState(val ctx: Context) {
                     }.getOrNull()?.let { pub.absolutePath } ?: f.absolutePath
                 }
             }.getOrElse {
-                notice = "导出失败：${it.message}"
+                shell.notice = "导出失败：${it.message}"
                 return@launch
             }
-            notice = "已导出：$path"
+            shell.notice = "已导出：$path"
         }
     }
 
@@ -2217,7 +2120,7 @@ class AppState(val ctx: Context) {
 
     /** 刷新当前对话的 git 状态：所在分支 + 工作副本是否有未提交改动（供界面实时提醒）。 */
     fun refreshGitStatus() {
-        val id = sessionId
+        val id = session.sessionId
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first?.ifBlank { "main" } ?: "main"
         val workdir = bw?.second ?: ""
@@ -2230,7 +2133,7 @@ class AppState(val ctx: Context) {
 
     /** 当前对话工作副本的提交历史（oid + 标题），供回退选择。 */
     fun gitLog(): List<Pair<String, String>> {
-        val id = sessionId
+        val id = session.sessionId
         val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return emptyList()
         val r = gitRepo.log(runtime(), workdir, 30)
         if (r.code != 0) return emptyList()
@@ -2244,14 +2147,14 @@ class AppState(val ctx: Context) {
 
     /** 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。 */
     fun mergeCurrentToMain() {
-        val id = sessionId
+        val id = session.sessionId
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first ?: ""
         val project = prefs.projectDir
         if (branch.isBlank() || branch == "main" || project.isBlank()) {
-            notice = "只有项目对话能合并回主对话（main）"; return
+            shell.notice = "只有项目对话能合并回主对话（main）"; return
         }
-        if (git.gitBusy) { notice = "另一个 git 操作正在进行"; return }
+        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
         git.gitBusy = true
         scope.launch(Dispatchers.IO) {
             try {
@@ -2260,14 +2163,14 @@ class AppState(val ctx: Context) {
                 when (chk.code) {
                     0 -> {
                         val m = gitRepo.merge(rt, project, branch, "merge: " + branch + " -> main")
-                        notice = if (m.code == 0) "已合并 " + branch + " 到 main"
+                        shell.notice = if (m.code == 0) "已合并 " + branch + " 到 main"
                                   else "合并失败：" + m.stderr.take(200)
                     }
-                    1 -> notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.take(200)
-                    else -> notice = "预检失败：" + chk.stderr.take(200)
+                    1 -> shell.notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.take(200)
+                    else -> shell.notice = "预检失败：" + chk.stderr.take(200)
                 }
             } catch (e: Exception) {
-                notice = "合并出错：" + e.message
+                shell.notice = "合并出错：" + e.message
             } finally {
                 git.gitBusy = false
                 refreshGitStatus()
@@ -2277,16 +2180,16 @@ class AppState(val ctx: Context) {
 
     /** 回退当前对话工作副本到指定 commit（--hard 丢弃其后改动，需用户确认）。 */
     fun rollbackTo(commit: String) {
-        val id = sessionId
+        val id = session.sessionId
         val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return
-        if (git.gitBusy) { notice = "另一个 git 操作正在进行"; return }
+        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
         git.gitBusy = true
         scope.launch(Dispatchers.IO) {
             try {
                 val r = gitRepo.reset(runtime(), workdir, commit)
-                notice = if (r.code == 0) "已回退到 " + commit else "回退失败：" + r.stderr.take(200)
+                shell.notice = if (r.code == 0) "已回退到 " + commit else "回退失败：" + r.stderr.take(200)
             } catch (e: Exception) {
-                notice = "回退出错：" + e.message
+                shell.notice = "回退出错：" + e.message
             } finally {
                 git.gitBusy = false
                 refreshGitStatus()
@@ -2295,12 +2198,12 @@ class AppState(val ctx: Context) {
     }
 
     fun removeSession(id: Long) {
-        if (turn.busy) { notice = "运行中不能删除会话"; return }
+        if (turn.busy) { shell.notice = "运行中不能删除会话"; return }
         // 先清 git：分支对话删除时同步移除 worktree 副本和分支，避免孤儿目录/分支占空间
         cleanupSessionGit(id)
         repo.deleteSession(id)
         refreshSessions()
-        if (id == sessionId) {
+        if (id == session.sessionId) {
             // 删除后落到最近更新的那个会话。用 LIMIT 1 的轻量查询，
             // 不必像原来那样把全部会话连消息数查出来再取第一个。
             val next = repo.latestSessionId()
@@ -2310,7 +2213,7 @@ class AppState(val ctx: Context) {
 
     fun clearAlwaysAllow() {
         prefs.clearAlwaysAllow()
-        notice = "已清除所有「总是允许」授权"
+        shell.notice = "已清除所有「总是允许」授权"
     }
 
     /**
@@ -2323,48 +2226,48 @@ class AppState(val ctx: Context) {
         // 消息级指定角色：发 "@pp 你好" 或 "pp你好" 且匹配已建角色名(≥2字)时，当前会话切到该角色。
         // 任意会话里发"pp..."都能让 pp 上场，不必非从"开始对话"进专属会话；同时持久化到会话，重启不丢。
         val t = text.trimStart()
-        val roleHit = characters.firstOrNull { c ->
+        val roleHit = chars.characters.firstOrNull { c ->
             c.name.length >= 2 && (t.startsWith("@${c.name}") || t.startsWith(c.name))
         }
         val switched = roleHit != null && roleHit.id != engine.currentCharacterId
         if (switched) {
             engine.currentCharacterId = roleHit!!.id
-            repo.setSessionCharacter(sessionId, roleHit.id)
+            repo.setSessionCharacter(session.sessionId, roleHit.id)
         }
         val images = atts.filter { it.isImage }.map { it.path } + atRefImages(text)
         val files = atts.filter { !it.isImage }
         val prompt = buildPrompt(text, atts) + atRefText(text)
         if (prompt.isBlank() && images.isEmpty()) return
         // 压缩会整段删了重写、撤回会按锚点向后删，两者执行期间发出的消息都会被连带清掉
-        if (turn.compacting) { notice = "正在压缩上下文，稍等一下再发"; return }
-        if (rollingBack) { notice = "正在撤回上一条，稍等一下再发"; return }
+        if (turn.compacting) { shell.notice = "正在压缩上下文，稍等一下再发"; return }
+        if (shell.rollingBack) { shell.notice = "正在撤回上一条，稍等一下再发"; return }
         if (!prefs.isConfigured()) {
-            notice = "请先在「设置」里填写 API 地址、密钥和模型"
+            shell.notice = "请先在「设置」里填写 API 地址、密钥和模型"
             return
         }
         if (images.isNotEmpty() && !prefs.activeProfile.vision) {
-            notice = "当前模型未标记为「支持图片」，图片可能被忽略；可在设置里为该模型打开图片开关"
+            shell.notice = "当前模型未标记为「支持图片」，图片可能被忽略；可在设置里为该模型打开图片开关"
         } else {
-            notice = ""
+            shell.notice = ""
         }
         if (turn.busy) {
             // 机枢正在工作中：直接掐断当前回合，随后不 return，立即把这条发出去。
             // 用户要的就是"我发新消息，它下一步能看见并处理"，不用等当前任务跑完。
             interruptForCorrection()
-            notice = if (turn.stepPaused) "已从暂停态中断，改发这条新消息" else "已中断当前任务，改发这条新消息"
+            shell.notice = if (turn.stepPaused) "已从暂停态中断，改发这条新消息" else "已中断当前任务，改发这条新消息"
         }
-        // 角色切换提示放最后，避免被上面的 notice 覆盖
+        // 角色切换提示放最后，避免被上面的 shell.notice 覆盖
         if (switched) {
-            notice = if (notice.isBlank()) "已切换到角色：${roleHit!!.name}"
-                     else "${notice}；已切换到角色：${roleHit.name}"
+            shell.notice = if (shell.notice.isBlank()) "已切换到角色：${roleHit!!.name}"
+                     else "${shell.notice}；已切换到角色：${roleHit.name}"
         }
-        messages.add(UiMessage(Role.USER, text.ifBlank { if (files.isNotEmpty()) "（见附件）" else "（见附图）" }, images = images, files = files))
+        session.messages.add(UiMessage(Role.USER, text.ifBlank { if (files.isNotEmpty()) "（见附件）" else "（见附图）" }, images = images, files = files))
         // 消息数实时：用户消息一进列表就刷会话缓存（refreshSessions 内部会取消上一个未完成的查询，天然防抖）
         refreshSessions()
         turn.turnLimitHit = false
         turn.lastTruncated = false
         resetStream()
-        launchTurn(engine.run(sessionId, prompt.ifBlank { "看这张图片，说明你看到了什么。" }, images, files = files))
+        launchTurn(engine.run(session.sessionId, prompt.ifBlank { "看这张图片，说明你看到了什么。" }, images, files = files))
     }
 
     // 流式缓冲的三个方法（appendStream / flushStream / resetStream）已迁到 TurnState，
@@ -2380,7 +2283,7 @@ class AppState(val ctx: Context) {
             is AgentEvent.ReasoningDelta -> appendStream(ev.text, true)
             is AgentEvent.AssistantDone -> {
                 if (ev.message.content.isNotBlank())
-                    messages.add(
+                    session.messages.add(
                         UiMessage(
                             Role.ASSISTANT, ev.message.content,
                             reasoning = ev.message.reasoning,
@@ -2409,7 +2312,7 @@ class AppState(val ctx: Context) {
                 // 任务工具一改完就刷新卡片，用户能在执行过程中看到步骤被逐条勾掉
                 if (ev.result.name.startsWith("task_")) reloadTasks()
                 val spent = if (turn.toolStartedAt > 0) System.currentTimeMillis() - turn.toolStartedAt else 0L
-                messages.add(
+                session.messages.add(
                     UiMessage(
                         Role.TOOL, ev.result.output,
                         toolName = ev.result.name, toolOk = ev.result.ok, ms = spent,
@@ -2420,7 +2323,7 @@ class AppState(val ctx: Context) {
             }
             is AgentEvent.ApprovalNeeded -> showApproval(ev.request)
             is AgentEvent.Notice -> {
-                notice = ev.text
+                shell.notice = ev.text
                 // 轮次上限的「继续」入口要一直留着，不能跟着提示条一起消失
                 if (ev.text.contains("已达最大轮次")) turn.turnLimitHit = true
                 // 被长度上限截断同样给「继续」入口：提示条几秒就退了，入口不能跟着一起消失
@@ -2431,17 +2334,17 @@ class AppState(val ctx: Context) {
                 turn.runningToolArgs = ""
                 turn.runningToolCount = 0
                 turn.stepPaused = true
-                notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
+                shell.notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
             }
             is AgentEvent.Error -> {
                 // 出错前已经收到的内容不能凭空消失：引擎已落盘，界面也要显示出来
                 flushStream()
                 if (turn.streamingText.isNotBlank()) {
-                    messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
+                    session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
                 }
                 resetStream()
-                messages.add(UiMessage(Role.ASSISTANT, "⚠️ 出错了：${ev.message}"))
-                notice = ""
+                session.messages.add(UiMessage(Role.ASSISTANT, "⚠️ 出错了：${ev.message}"))
+                shell.notice = ""
             }
             is AgentEvent.LoopEnd -> {}
         }
@@ -2559,7 +2462,7 @@ class AppState(val ctx: Context) {
         // 不该往消息流里插「已手动停止」，否则会出现一条莫名的灰字。
         val wasRunning = turn.busy || job?.isActive == true
         engine.continueStep(false)   // 若正卡在单步暂停，先放行再取消，否则协程要等 10 分钟
-        val cur = sessionId
+        val cur = session.sessionId
         job?.cancel()
         AskBus.abort()          // 正在等用户回答的 ask_user 也要放行，否则协程挂到超时
         runningJobs.remove(cur)
@@ -2573,7 +2476,7 @@ class AppState(val ctx: Context) {
         // 用户明确喊停了，排队中的消息一并作废——否则续跑逻辑会把它们重新拉起来，
         // 出现「我明明按了停止，它却还在跑」的灵异现象。
         syncClearPending()
-        // 在消息流里留一条痕迹：以前只有一条 notice 飘两秒就没，用户过一会儿
+        // 在消息流里留一条痕迹：以前只有一条 shell.notice 飘两秒就没，用户过一会儿
         // 回看这一段对话，看不出「它为什么停在这里」，观感像自己卡住了。
         // 这条只在内存里，不落库（不需要污染上下文，也不占历史条数）。
         if (wasRunning) {
@@ -2581,12 +2484,12 @@ class AppState(val ctx: Context) {
             // 已经吐出来的半截正文先落成一条助手消息，再标记停止——
             // 否则用户只看到「已手动停止」，刚才那几段文字凭空消失。
             if (turn.streamingText.isNotBlank()) {
-                messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
+                session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
             }
             resetStream()
-            messages.add(UiMessage(Role.ASSISTANT, "已手动停止这一轮", note = "已手动停止"))
+            session.messages.add(UiMessage(Role.ASSISTANT, "已手动停止这一轮", note = "已手动停止"))
         }
-        notice = "已停止"
+        shell.notice = "已停止"
     }
 
     /**
@@ -2616,7 +2519,7 @@ class AppState(val ctx: Context) {
      */
     private fun launchTurn(flow: kotlinx.coroutines.flow.Flow<AgentEvent>) {
         // 记住这一回合属于哪个会话：切会话后 handleEvent 不该再往当前界面写别人的内容
-        val sid = sessionId
+        val sid = session.sessionId
         turn.busy = true
         // 计时从「用户发出去」这一刻起：等待条上的「已用时」就是这个值
         turn.turnStartedAt = System.currentTimeMillis()
@@ -2632,7 +2535,7 @@ class AppState(val ctx: Context) {
                 dev.jishu.agent.core.EngineLog.log("turn", "collect start sid=$sid")
                 // 只有「这个回合属于当前正在看的会话」时才更新界面；
                 // 后台会话继续跑并照常落库，切回来 reload 就能看到。
-                flow.collect { ev -> if (sid == sessionId) handleEvent(ev) }
+                flow.collect { ev -> if (sid == session.sessionId) handleEvent(ev) }
             } catch (e: CancellationException) {
                 // 协程被取消（用户点「停止」/ 切会话 / 纠错重发）是正常交棒，不当成错误，
                 // 必须原样抛出让 finally 跑完，否则取消语义就断了。
@@ -2648,24 +2551,24 @@ class AppState(val ctx: Context) {
                 Log.e("AppState", "回合协程未捕获异常", e)
                 flushStream()
                 if (turn.streamingText.isNotBlank()) {
-                    messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
+                    session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
                 }
                 resetStream()
-                messages.add(
+                session.messages.add(
                     UiMessage(
                         Role.ASSISTANT,
                         "⚠️ 机枢意外停止：${e.javaClass.simpleName}" +
                             (e.message?.let { "：$it" } ?: "")
                     )
                 )
-                notice = "机枢意外停止，已产出的内容已保留"
+                shell.notice = "机枢意外停止，已产出的内容已保留"
             } finally {
                 dev.jishu.agent.core.EngineLog.log("turn", "finally isCurrent=${runningJobs[sid] === self}")
                 // 身份检查改成按会话粒度：同一会话里被新回合顶替的旧协程，不该复位状态、
                 // 不该停前台服务；而「别的会话」的回合更不该碰当前会话的界面状态。
                 if (runningJobs[sid] === self) {
                     runningJobs.remove(sid)
-                    if (sid == sessionId) {
+                    if (sid == session.sessionId) {
                         turn.busy = false
                         turn.runningTool = ""
                         turn.runningToolArgs = ""
@@ -2679,7 +2582,7 @@ class AppState(val ctx: Context) {
                         RunnerService.stop(ctx)
                     }
                     // 一轮对话结束余额会变，顺手刷新（refreshBalance 内部有 30 秒节流）
-                    runCatching { refreshBalance() }
+                    runCatching { balanceState.refreshBalance() }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
                     refreshSessions()
                 }
@@ -2700,13 +2603,13 @@ class AppState(val ctx: Context) {
         val next = pendingMessages.poll() ?: return
         if (_pendingUi.isNotEmpty()) _pendingUi.removeAt(0)
         runCatching {
-            messages.add(UiMessage(Role.USER, next.text.ifBlank { "（见附图）" }, images = next.images))
+            session.messages.add(UiMessage(Role.USER, next.text.ifBlank { "（见附图）" }, images = next.images))
             resetStream()
-            notice = ""
-            launchTurn(engine.run(sessionId, next.text, next.images))
+            shell.notice = ""
+            launchTurn(engine.run(session.sessionId, next.text, next.images))
         }.onFailure {
             // 续跑失败要把状态露出来，不能让用户以为消息还在跑
-            notice = "排队的消息启动失败：${it.message ?: it.javaClass.simpleName}"
+            shell.notice = "排队的消息启动失败：${it.message ?: it.javaClass.simpleName}"
         }
     }
 
@@ -2717,13 +2620,13 @@ class AppState(val ctx: Context) {
      * 一条用户气泡——那样会把原始提问挤远，也污染检索与压缩的锚点。
      */
     fun continueWriting() {
-        if (turn.busy) { notice = "正在运行，先停止再继续"; return }
-        if (!prefs.isConfigured()) { notice = "请先在「设置」里填写模型"; return }
-        if (messages.isEmpty()) { notice = "还没有可续写的内容"; return }
+        if (turn.busy) { shell.notice = "正在运行，先停止再继续"; return }
+        if (!prefs.isConfigured()) { shell.notice = "请先在「设置」里填写模型"; return }
+        if (session.messages.isEmpty()) { shell.notice = "还没有可续写的内容"; return }
         turn.turnLimitHit = false
         turn.lastTruncated = false
         resetStream()
-        launchTurn(engine.resume(sessionId))
+        launchTurn(engine.resume(session.sessionId))
     }
 
     /**
@@ -2731,57 +2634,57 @@ class AppState(val ctx: Context) {
      * 不改用户原话，也不会插入第二条用户气泡。
      */
     fun regenerate() {
-        if (turn.busy) { notice = "正在运行，先停止再重答"; return }
-        if (!prefs.isConfigured()) { notice = "请先在「设置」里填写模型"; return }
+        if (turn.busy) { shell.notice = "正在运行，先停止再重答"; return }
+        if (!prefs.isConfigured()) { shell.notice = "请先在「设置」里填写模型"; return }
         // 截图注入的「画面快照」也是 USER 角色，直接取最后一条会把那句说明当成提问重答
-        val idx = messages.indexOfLast {
+        val idx = session.messages.indexOfLast {
             it.role == Role.USER && !dev.jishu.agent.core.isScreenSnapshot(it.text)
         }
-        if (idx < 0) { notice = "还没有可重答的提问"; return }
-        val text = messages[idx].text
-        val imgs = messages[idx].images
+        if (idx < 0) { shell.notice = "还没有可重答的提问"; return }
+        val text = session.messages[idx].text
+        val imgs = session.messages[idx].images
         // 回滚存储：删掉最后一条用户输入及其后的助手回复/工具结果
-        repo.deleteFromLastUserInput(sessionId)
+        repo.deleteFromLastUserInput(session.sessionId)
         // 重新加载走 afterLoad 回调：reload() 是异步的，加载完成时会 clear() 再 addAll()。
         // 如果把下面的 add / busy / 起协程写在回调外面，那条用户消息会被 clear() 抹掉，
         // 而且会在加载完成前就开跑一轮，历史还是旧的。
         reload(afterLoad = {
-            messages.add(UiMessage(Role.USER, text, images = imgs))
+            session.messages.add(UiMessage(Role.USER, text, images = imgs))
             resetStream()
-            launchTurn(engine.run(sessionId, text.ifBlank { "继续" }, imgs))
+            launchTurn(engine.run(session.sessionId, text.ifBlank { "继续" }, imgs))
         })
     }
 
     /** 一键压缩当前会话上下文：把早期消息折成摘要，立刻省下 token */
     fun compressNow() {
-        if (turn.busy) { notice = "运行中不能压缩上下文，先停止或等这一轮结束"; return }
+        if (turn.busy) { shell.notice = "运行中不能压缩上下文，先停止或等这一轮结束"; return }
         if (turn.compacting) return
         turn.compacting = true
-        notice = "正在压缩上下文…"
-        val target = sessionId
+        shell.notice = "正在压缩上下文…"
+        val target = session.sessionId
         scope.launch {
             // 读全量消息 + 拼摘要 + 删旧写新，几百条时在主线做会明显卡顿，统一挪到 IO
             val res = withContext(Dispatchers.IO) { runCatching { engine.compactNow(target) } }
             turn.compacting = false
             val removed = res.getOrNull()
             if (removed == null) {
-                notice = "压缩失败，原消息已保留"
+                shell.notice = "压缩失败，原消息已保留"
                 return@launch
             }
             if (removed == COMPACT_TOO_FEW) {
-                notice = "消息还不多，暂时不用压缩"
+                shell.notice = "消息还不多，暂时不用压缩"
                 return@launch
             }
             if (removed == COMPACT_NO_SAFE_CUT) {
                 // 「消息不多」是另一回事：这里是真的压不动，不能说成没什么可压
-                notice = "这段历史找不到可安全切分的位置（需要一轮问答整体落在早期区间），本次未改动"
+                shell.notice = "这段历史找不到可安全切分的位置（需要一轮问答整体落在早期区间），本次未改动"
                 return@launch
             }
             // 压缩期间用户可能已经切走会话，只有还在同一条会话上才刷新界面
-            if (target == sessionId) reload()
+            if (target == session.sessionId) reload()
             // 措辞刻意强调「原文还在」：压缩现在只影响模型看到多少，库里一条没删。
             // 旧版本这里写的是「原文折成摘要」，读起来像原文已经没了。
-            notice = if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
+            shell.notice = if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
             else "这次没有需要压缩的内容"
         }
     }
@@ -2797,7 +2700,7 @@ class AppState(val ctx: Context) {
         // 倒计时 Job 与字段一起交给 ApprovalState 管理；超时后的业务动作留在这里。
         approvalState.show(req, APPROVAL_TIMEOUT_SEC) { expired ->
             engine.resolveApproval(expired.token, ApprovalDecision.DENY)
-            notice = "审批超时，已自动拒绝「" + expired.toolName + "」"
+            shell.notice = "审批超时，已自动拒绝「" + expired.toolName + "」"
         }
     }
 
@@ -2808,7 +2711,7 @@ class AppState(val ctx: Context) {
         val a = approvalState.take() ?: return
         engine.resolveApproval(a.token, decision)
         if (decision == ApprovalDecision.ALLOW_ALWAYS) {
-            notice = "已永久允许「${a.toolName}」（${a.risk}）；可在设置里清除"
+            shell.notice = "已永久允许「${a.toolName}」（${a.risk}）；可在设置里清除"
         }
     }
 
@@ -2817,22 +2720,22 @@ class AppState(val ctx: Context) {
      * 或只是想改措辞时都能用），文本送回输入框，改完直接重发。
      */
     fun recallUser(index: Int) {
-        if (turn.busy) { notice = "运行中不能重新编辑，请先停止"; return }
-        val m = messages.getOrNull(index) ?: return
+        if (turn.busy) { shell.notice = "运行中不能重新编辑，请先停止"; return }
+        val m = session.messages.getOrNull(index) ?: return
         if (m.role != Role.USER) return
         // 尾部逐条删除，直到这条之前为止
-        while (messages.size > index) messages.removeAt(messages.size - 1)
+        while (session.messages.size > index) session.messages.removeAt(session.messages.size - 1)
         resetStream(); turn.runningTool = ""; turn.runningToolArgs = ""; turn.runningToolCount = 0; clearApproval()
         // 按「第几条用户消息」定位 DB 锚点：界面允许改任意一条历史提问，
         // 只删最后一条会在重发后留下重复的旧问答
-        val ordinal = dev.jishu.agent.core.userOrdinalBefore(messages.map { it.role }, index)
-        rollingBack = true
+        val ordinal = dev.jishu.agent.core.userOrdinalBefore(session.messages.map { it.role }, index)
+        shell.rollingBack = true
         scope.launch {
             // 删除失败也必须解锁，否则发送会被永久挡住
-            runCatching { withContext(Dispatchers.IO) { repo.deleteFromUserAt(sessionId, ordinal) } }
-            rollingBack = false
+            runCatching { withContext(Dispatchers.IO) { repo.deleteFromUserAt(session.sessionId, ordinal) } }
+            shell.rollingBack = false
             composer.draftRequest = m.text
-            notice = "已撤回，可修改后重新发送"
+            shell.notice = "已撤回，可修改后重新发送"
         }
     }
 
@@ -2844,23 +2747,23 @@ class AppState(val ctx: Context) {
      * dbId=0 的是从未落库的本地行（提示/占位），只从内存移除即可。
      */
     fun deleteMessage(index: Int) {
-        if (turn.busy) { notice = "正在运行，先停止再删除"; return }
-        val m = messages.getOrNull(index) ?: return
+        if (turn.busy) { shell.notice = "正在运行，先停止再删除"; return }
+        val m = session.messages.getOrNull(index) ?: return
         val id = m.dbId
-        messages.removeAt(index)
+        session.messages.removeAt(index)
         resetStream(); turn.runningTool = ""; turn.runningToolArgs = ""; turn.runningToolCount = 0; clearApproval()
-        if (id <= 0) { notice = "已删除"; return }
+        if (id <= 0) { shell.notice = "已删除"; return }
         scope.launch {
-            val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageById(sessionId, id) } }
-            notice = if (r.isFailure) "删除失败：${r.exceptionOrNull()?.message ?: "未知错误"}" else "已删除"
+            val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageById(session.sessionId, id) } }
+            shell.notice = if (r.isFailure) "删除失败：${r.exceptionOrNull()?.message ?: "未知错误"}" else "已删除"
         }
     }
 
     fun rewind() {
-        if (turn.busy) { notice = "运行中不能回滚"; return }
+        if (turn.busy) { shell.notice = "运行中不能回滚"; return }
         scope.launch {
             val report = withContext(Dispatchers.IO) { runtime().rewindLastBatch() }
-            notice = report.trim().ifBlank { "无可回滚改动" }
+            shell.notice = report.trim().ifBlank { "无可回滚改动" }
         }
     }
 

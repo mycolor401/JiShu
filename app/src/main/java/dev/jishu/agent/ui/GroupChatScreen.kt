@@ -37,10 +37,10 @@ import androidx.compose.ui.window.Dialog
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
-    val g = app.activeGroup()
+    val g = app.chars.activeGroup()
     // 群聊消息页逐级返回：先回群列表，不直接冒泡到根级退回能力页
     // （之前一按返回就从群聊消息直接跳回能力页，跳过群列表）
-    BackHandler(enabled = g != null) { app.closeGroup() }
+    BackHandler(enabled = g != null) { app.chars.closeGroup() }
     var creating by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     // 长按角色消息弹出的"只问他"菜单：记下点了哪条消息的角色
@@ -58,7 +58,7 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { if (g != null) app.closeGroup() else onBack() }.padding(6.dp))
+            Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { if (g != null) app.chars.closeGroup() else onBack() }.padding(6.dp))
             Text(g?.name ?: "群聊", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
             if (g != null) {
                 Text(
@@ -79,7 +79,7 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
                         label,
                         color = if (g.mode == m) Accent else TextDim,
                         fontSize = 12.sp,
-                        modifier = Modifier.clickable { app.setGroupMode(m) }.padding(horizontal = 6.dp),
+                        modifier = Modifier.clickable { app.chars.setGroupMode(m) }.padding(horizontal = 6.dp),
                     )
                 }
             }
@@ -87,17 +87,17 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
 
         if (g == null) {
             // 群组列表
-            if (app.groups.isEmpty()) {
+            if (app.chars.groups.isEmpty()) {
                 Text("还没有群聊，用几个角色建一个群，让它们轮流/被点名发言。", color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(16.dp))
             } else {
                 LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(app.groups, key = { it.id }) { gr ->
-                        val names = gr.characterIds.mapNotNull { cid -> app.characters.firstOrNull { it.id == cid }?.name }
-                        JCard(onClick = { app.openGroup(gr.id) }) {
+                    items(app.chars.groups, key = { it.id }) { gr ->
+                        val names = gr.characterIds.mapNotNull { cid -> app.chars.characters.firstOrNull { it.id == cid }?.name }
+                        JCard(onClick = { app.chars.openGroup(gr.id) }) {
                             Text(gr.name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             JHint("成员：" + names.joinToString("、"))
                             if (gr.scenario.isNotBlank()) JHint("设定：" + gr.scenario)
-                            Text("删除", color = Danger, fontSize = 12.sp, modifier = Modifier.clickable { app.deleteGroup(gr.id) }.padding(top = 2.dp))
+                            Text("删除", color = Danger, fontSize = 12.sp, modifier = Modifier.clickable { app.chars.deleteGroup(gr.id) }.padding(top = 2.dp))
                         }
                     }
                 }
@@ -106,7 +106,7 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
         } else {
             // 群聊消息
             LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(app.groupMessages) { m ->
+                items(app.chars.groupMessages) { m ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -131,17 +131,17 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
                         }
                     }
                 }
-                if (app.groupSpeaking) {
+                if (app.chars.groupSpeaking) {
                     item { Text("思考中…", color = TextDim, fontSize = 12.sp) }
                 }
                 // 发言失败不再静默：显式兜一行红字，点一下消掉（不进历史，不污染下一轮 prompt）
-                app.groupError?.let { err ->
+                app.chars.groupError?.let { err ->
                     item {
                         Text(
                             "⚠ $err（点此关闭）",
                             color = Danger,
                             fontSize = 12.sp,
-                            modifier = Modifier.fillMaxWidth().clickable { app.clearGroupError() }.padding(vertical = 4.dp),
+                            modifier = Modifier.fillMaxWidth().clickable { app.chars.clearGroupError() }.padding(vertical = 4.dp),
                         )
                     }
                 }
@@ -155,7 +155,7 @@ fun GroupChatScreen(app: AppState, onBack: () -> Unit) {
                     modifier = Modifier.weight(1f),
                     colors = fieldColors,
                 )
-                JButton("发送", small = true, kind = JBtn.Primary, modifier = Modifier.padding(start = 8.dp), enabled = !app.groupSpeaking && input.isNotBlank(), onClick = { app.groupSpeak(input); input = "" })
+                JButton("发送", small = true, kind = JBtn.Primary, modifier = Modifier.padding(start = 8.dp), enabled = !app.chars.groupSpeaking && input.isNotBlank(), onClick = { app.groupSpeak(input); input = "" })
             }
         }
     }
@@ -206,7 +206,7 @@ private fun GroupCreateDialog(app: AppState, onClose: () -> Unit) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Text("选角色（至少 2 个）", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            app.characters.forEach { c ->
+            app.chars.characters.forEach { c ->
                 val on = c.id in picked
                 Row(Modifier.fillMaxWidth().clickable { picked = if (on) picked - c.id else picked + c.id }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (on) "☑" else "☐", color = if (on) Accent else TextDim, fontSize = 16.sp)
@@ -215,7 +215,7 @@ private fun GroupCreateDialog(app: AppState, onClose: () -> Unit) {
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 JButton("取消", small = true, kind = JBtn.Ghost, onClick = onClose)
-                JButton("建群", small = true, kind = JBtn.Primary, modifier = Modifier.padding(start = 8.dp), enabled = name.isNotBlank() && picked.size >= 2, onClick = { app.createGroup(name.trim(), picked.toList(), scenario = scenario); onClose() })
+                JButton("建群", small = true, kind = JBtn.Primary, modifier = Modifier.padding(start = 8.dp), enabled = name.isNotBlank() && picked.size >= 2, onClick = { app.chars.createGroup(name.trim(), picked.toList(), scenario = scenario); onClose() })
             }
         }
     }

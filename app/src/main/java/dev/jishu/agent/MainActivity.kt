@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (!granted) {
             // 不提示的话用户只会发现「定时任务跑了但没通知」，找不到原因
-            state.notice = "通知权限未开启：定时任务与长任务的提醒不会显示。可到系统设置→应用→机枢→通知里手动开启。"
+            state.shell.notice = "通知权限未开启：定时任务与长任务的提醒不会显示。可到系统设置→应用→机枢→通知里手动开启。"
         }
     }
 

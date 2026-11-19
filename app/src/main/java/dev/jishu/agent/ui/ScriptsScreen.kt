@@ -69,17 +69,17 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
     var seedBody by remember { mutableStateOf("") }
 
     // 依赖版本号重读文件：脚本可能是模型刚存的，也可能是这里刚改的
-    val list = remember(app.scriptsVersion) { app.scripts.list() }
+    val list = remember(app.script.scriptsVersion) { app.scripts.list() }
 
     Column(Modifier.fillMaxSize()) {
         JHeader(
             title = "脚本库",
-            subtitle = if (app.runningScript != null) {
-                "正在运行「${app.runningScript}」…"
+            subtitle = if (app.script.runningScript != null) {
+                "正在运行「${app.script.runningScript}」…"
             } else {
                 "${list.size} 个脚本 · 点运行即可重放整套界面流程"
             },
-            subtitleColor = if (app.runningScript != null) AccentDeep else TextDim,
+            subtitleColor = if (app.script.runningScript != null) AccentDeep else TextDim,
             leading = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
@@ -100,7 +100,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // 运行中的实时日志置顶，跑的时候不用来回找
-            if (app.runningScript != null || app.scriptLog.isNotBlank()) {
+            if (app.script.runningScript != null || app.script.scriptLog.isNotBlank()) {
                 item { RunLogCard(app) }
             }
 
@@ -121,8 +121,8 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                 ScriptRow(
                     script = s,
                     expanded = expanded == s.id,
-                    running = app.runningScript == s.name,
-                    busy = app.runningScript != null,
+                    running = app.script.runningScript == s.name,
+                    busy = app.script.runningScript != null,
                     onToggle = { expanded = if (expanded == s.id) null else s.id },
                     onRun = { app.runScript(s) },
                     onStop = { app.stopScript() },
@@ -169,7 +169,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                     description = desc,
                     id = target?.id,
                 )
-                app.refreshScripts()
+                app.script.refreshScripts()
                 creating = false
                 editing = null
                 expanded = saved.id
@@ -193,7 +193,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             confirmButton = {
                 JButton("删除", kind = JBtn.Danger, small = true) {
                     app.scripts.delete(s.id)
-                    app.refreshScripts()
+                    app.script.refreshScripts()
                     deleting = null
                 }
             },
@@ -310,7 +310,7 @@ private fun ScriptRow(
 
 @Composable
 private fun RunLogCard(app: AppState) {
-    val log = app.scriptLog
+    val log = app.script.scriptLog
     val ok = log.startsWith("✓")
     val bad = log.startsWith("✗")
 
@@ -320,9 +320,9 @@ private fun RunLogCard(app: AppState) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JCardTitle(
-                if (app.runningScript != null) "运行日志（进行中）" else "上次运行结果",
+                if (app.script.runningScript != null) "运行日志（进行中）" else "上次运行结果",
                 trailing = {
-                    if (app.runningScript == null && log.isNotBlank()) {
+                    if (app.script.runningScript == null && log.isNotBlank()) {
                         JButton("清空", small = true, kind = JBtn.Ghost) { app.clearScriptLog() }
                     }
                 },

@@ -71,6 +71,9 @@ class ScriptState {
         scriptsVersion += 1
     }
 
+    /** 语义化别名：界面「刷新」按钮直接调它 */
+    fun refreshScripts() = bumpVersion()
+
     fun appendLog(line: String) {
         scriptLog = if (scriptLog.isEmpty()) line else scriptLog + "\n" + line
     }

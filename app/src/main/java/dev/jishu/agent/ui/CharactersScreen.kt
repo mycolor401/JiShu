@@ -74,7 +74,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             if (single != null) {
                 msg = "已导入角色：${single.name}"
             } else {
-                val (added, updated) = runCatching { app.importCharacters(text) }.getOrDefault(0 to 0)
+                val (added, updated) = runCatching { app.chars.importCharacters(text) }.getOrDefault(0 to 0)
                 msg = when {
                     added == 0 && updated == 0 -> "文件里没有可识别的角色数据"
                     updated == 0 -> "已导入 $added 个角色"
@@ -90,23 +90,23 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
     // onEdit 不再清 detail（保留详情在栈里），编辑页返回只清 editing，
     // 于是一层一层退而不是从编辑直接跳回列表。
     editing?.let { c ->
-        CharacterEditScreen(app, c, { app.saveCharacter(it); editing = null; msg = "已保存：${it.name}" }, { editing = null })
+        CharacterEditScreen(app, c, { app.chars.saveCharacter(it); editing = null; msg = "已保存：${it.name}" }, { editing = null })
         return
     }
     if (creating) {
-        CharacterEditScreen(app, null, { app.saveCharacter(it); creating = false; msg = "已创建：${it.name}" }, { creating = false })
+        CharacterEditScreen(app, null, { app.chars.saveCharacter(it); creating = false; msg = "已创建：${it.name}" }, { creating = false })
         return
     }
     detail?.let { c ->
         CharacterDetailScreen(app, c, onBack = { detail = null }, onEdit = { editing = c },
             onStart = { app.openCharacterSession(c.id) },
-            onDelete = { app.deleteCharacter(c.id); detail = null; msg = "已删除角色：${c.name}" })
+            onDelete = { app.chars.deleteCharacter(c.id); detail = null; msg = "已删除角色：${c.name}" })
         return
     }
     if (persona) { PersonaScreen(app) { persona = false }; return }
 
     if (expertPicker) {
-        val have = app.characters.map { it.id }.toSet()
+        val have = app.chars.characters.map { it.id }.toSet()
         val avail = remember { ExpertPresets.loadAll(ctx).filter { it.id !in have } }
         AlertDialog(
             onDismissRequest = { expertPicker = false },
@@ -146,7 +146,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     val add = avail.filter { it.id in expertPicked }
-                    add.forEach { app.saveCharacter(it) }
+                    add.forEach { app.chars.saveCharacter(it) }
                     msg = if (add.isEmpty()) "" else "已添加 ${add.size} 位专家到角色库"
                     expertPicker = false
                 }) { Text("添加", color = AccentDeep, fontSize = 13.sp) }
@@ -157,9 +157,9 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
         )
     }
 
-    val list = remember(app.characters, query) {
-        if (query.isBlank()) app.characters
-        else app.characters.filter {
+    val list = remember(app.chars.characters, query) {
+        if (query.isBlank()) app.chars.characters
+        else app.chars.characters.filter {
             it.name.contains(query, true) ||
                 it.tags.any { t -> t.contains(query, true) } ||
                 // 技能也能搜：用户常按「我会做什么」找角色，而不是按角色名
@@ -177,14 +177,14 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             }.padding(6.dp))
             Text("导出", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable {
                 // 双通道：既落一份文件（可换机/发给别人），也复制到剪贴板（随手备份/贴到别处）
-                val json = app.exportCharacters()
+                val json = app.chars.exportCharacters()
                 clip.setText(AnnotatedString(json))
                 val dir = File("/sdcard/JiShu-cards").apply { mkdirs() }
                 val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.getDefault()).format(java.util.Date())
                 val f = File(dir, "roles-$stamp.json")
                 val saved = runCatching { f.writeText(json) }.isSuccess && f.length() > 0
-                msg = if (saved) "已导出 ${app.characters.size} 个角色到 ${f.absolutePath}，同时复制到剪贴板"
-                      else "已复制 ${app.characters.size} 个角色 JSON 到剪贴板（写文件失败，请检查存储权限）"
+                msg = if (saved) "已导出 ${app.chars.characters.size} 个角色到 ${f.absolutePath}，同时复制到剪贴板"
+                      else "已复制 ${app.chars.characters.size} 个角色 JSON 到剪贴板（写文件失败，请检查存储权限）"
             }.padding(start = 10.dp, end = 6.dp))
         }
         if (msg.isNotBlank()) Text(msg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
@@ -197,9 +197,9 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
         JCard(modifier = Modifier.padding(horizontal = 16.dp)) {
             JSwitchRow(
                 "自动委派（专家）",
-                if (app.autoDelegate) "已开启：主 Agent 可把专业子任务派发给「可委派」角色执行" else "关闭：所有角色仅作对话，不参与自动委派",
-                app.autoDelegate,
-                onChange = { app.setAutoDelegateEnabled(it) },
+                if (app.chars.autoDelegate) "已开启：主 Agent 可把专业子任务派发给「可委派」角色执行" else "关闭：所有角色仅作对话，不参与自动委派",
+                app.chars.autoDelegate,
+                onChange = { app.chars.setAutoDelegateEnabled(it) },
             )
         }
         Spacer(Modifier.height(8.dp))
@@ -230,7 +230,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             item {
                 JCard(onClick = { persona = true }) {
                     Text("👤 我的人设", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    JHint(if (app.persona.isBlank()) "未设置 · 角色对话时用作你的称呼与身份" else app.persona.take(50))
+                    JHint(if (app.chars.persona.isBlank()) "未设置 · 角色对话时用作你的称呼与身份" else app.chars.persona.take(50))
                 }
             }
         }
@@ -248,7 +248,7 @@ fun CharacterDetailScreen(
     onDelete: () -> Unit = {},
 ) {
     var confirmDel by remember(c.id) { mutableStateOf(false) }
-    var usePersona by remember { mutableStateOf(app.usePersona) }
+    var usePersona by remember { mutableStateOf(app.chars.usePersona) }
     var roleEnabled by remember(c.id) { mutableStateOf(c.enabled) }
     var roleDelegatable by remember(c.id) { mutableStateOf(c.delegatable) }
     var picked by remember { mutableStateOf(0) }
@@ -300,12 +300,12 @@ fun CharacterDetailScreen(
         JButton("开始对话", modifier = Modifier.fillMaxWidth(), onClick = onStart)
         Spacer(Modifier.height(10.dp))
         JCard {
-            JSwitchRow("使用我的人设", if (app.persona.isBlank()) "未设置人设" else app.persona.take(40), usePersona, onChange = { usePersona = it; app.setPersonaEnabled(it) })
+            JSwitchRow("使用我的人设", if (app.chars.persona.isBlank()) "未设置人设" else app.chars.persona.take(40), usePersona, onChange = { usePersona = it; app.chars.setPersonaEnabled(it) })
         }
         Spacer(Modifier.height(10.dp))
         JCard {
-            JSwitchRow("启用此角色", "停用后不在角色列表选用，也不可被委派", roleEnabled, onChange = { roleEnabled = it; app.saveCharacter(c.copy(enabled = it)) })
-            JSwitchRow("允许自动委派", "开启后主 Agent 可把专业子任务派发给这个角色(专家)", roleDelegatable, onChange = { roleDelegatable = it; app.saveCharacter(c.copy(delegatable = it)) })
+            JSwitchRow("启用此角色", "停用后不在角色列表选用，也不可被委派", roleEnabled, onChange = { roleEnabled = it; app.chars.saveCharacter(c.copy(enabled = it)) })
+            JSwitchRow("允许自动委派", "开启后主 Agent 可把专业子任务派发给这个角色(专家)", roleDelegatable, onChange = { roleDelegatable = it; app.chars.saveCharacter(c.copy(delegatable = it)) })
         }
         Spacer(Modifier.height(10.dp))
         if (greetings.isNotEmpty()) {
@@ -454,7 +454,7 @@ fun findSimilarCard(app: AppState, name: String, description: String, selfId: St
     val target = norm(name)
     if (target.isEmpty()) return null
     val descKey = description.trim().take(40)
-    return app.characters.firstOrNull { c ->
+    return app.chars.characters.firstOrNull { c ->
         if (c.id == selfId) return@firstOrNull false
         val other = norm(c.name)
         if (other == target) return@firstOrNull true
@@ -468,7 +468,7 @@ fun findSimilarCard(app: AppState, name: String, description: String, selfId: St
 /** 我的人设：角色对话时用作 user 的称呼与身份 */
 @Composable
 fun PersonaScreen(app: AppState, onBack: () -> Unit) {
-    var text by remember { mutableStateOf(app.persona) }
+    var text by remember { mutableStateOf(app.chars.persona) }
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
@@ -478,6 +478,6 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
         JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")
         JField("人设", text, { text = it }, placeholder = "角色对你的称呼与你在故事中的身份", singleLine = false, maxLines = 8)
         Spacer(Modifier.height(12.dp))
-        JButton("保存", modifier = Modifier.fillMaxWidth(), onClick = { app.savePersona(text.trim()); onBack() })
+        JButton("保存", modifier = Modifier.fillMaxWidth(), onClick = { app.chars.savePersona(text.trim()); onBack() })
     }
 }

@@ -191,7 +191,7 @@ internal fun MessageList(
 ) {
     // 最后一条助手消息的下标，供「末条显示重答按钮/打字光标」判断。
     //
-    // 原来这个判断直接写在每个 item 的 lambda 里：state.messages.indexOfLast {...}
+    // 原来这个判断直接写在每个 item 的 lambda 里：state.session.messages.indexOfLast {...}
     // 对整条列表线性扫描，而它被调了两次、又被每个 Step 组各调两次——流式输出时
     // 每 60ms 一次重组，列表 N 条就是 O(N²)。这里提到列表外只算一次，列表增长时
     // 单帧成本从平方降到线性。
@@ -199,8 +199,8 @@ internal fun MessageList(
         var last = -1
         // 跳过本地提示行：否则「已手动停止」会被当成最后一条助手回复，
         // 「重答」按钮就挂到那条灰字上了。
-        for (i in state.messages.indices) {
-            val m = state.messages[i]
+        for (i in state.session.messages.indices) {
+            val m = state.session.messages[i]
             if (m.role == Role.ASSISTANT && m.note.isBlank()) last = i
         }
         last
@@ -215,15 +215,15 @@ internal fun MessageList(
         // 归档摘要卡：压缩只影响「模型看到多少」，原文一条不少地留在下面。
         // 放在列表最顶部而不是插进消息流中间——它不属于任何一轮对话，
         // 混进去会让「重新编辑」「删除第 N 条」这些按下标操作的功能错位。
-        if (state.compactDigest.isNotBlank()) {
+        if (state.session.compactDigest.isNotBlank()) {
             item(key = "compact-digest", contentType = "digest") {
-                CompactSummaryBlock(state.compactDigest, state.compactArchivedCount)
+                CompactSummaryBlock(state.session.compactDigest, state.session.compactArchivedCount)
             }
         }
         // loading 期间不显示空会话引导：消息还在后台加载，EmptyState 露一下就被顶掉，
         // 是一次明显的闪烁。加载完 loading 置 false，该显示引导时自然会显示。
         // 加载中给骨架而不是留白：一片空白分不清「在加载」还是「会话本来就空」。
-        if (state.messages.isEmpty()) {
+        if (state.session.messages.isEmpty()) {
             if (state.loading) {
                 item(key = "skeleton", contentType = "skeleton") { ChatSkeleton() }
             } else {
@@ -231,7 +231,7 @@ internal fun MessageList(
                     EmptyState(
                         onPick = onPickQuick,
                         configured = state.prefs.isConfigured(),
-                        onOpenSettings = { state.tabRequest = 3 },
+                        onOpenSettings = { state.shell.tabRequest = 3 },
                     )
                 }
             }
@@ -265,7 +265,7 @@ internal fun MessageList(
                         onCopy = { txt ->
                             if (txt.isNotBlank()) {
                                 clipboard.setText(AnnotatedString(txt))
-                                state.notice = "已复制 ${txt.length} 字"
+                                state.shell.notice = "已复制 ${txt.length} 字"
                             }
                         },
                         onRetry = if (!state.turn.busy && g.index == lastAssistantIdx)
@@ -303,7 +303,7 @@ internal fun MessageList(
                 onCopy = { txt ->
                     if (txt.isNotBlank()) {
                         clipboard.setText(AnnotatedString(txt))
-                        state.notice = "已复制 ${txt.length} 字"
+                        state.shell.notice = "已复制 ${txt.length} 字"
                     }
                 },
                 onEdit = editAction,
@@ -319,7 +319,7 @@ internal fun MessageList(
         if (state.turn.runningTool.isNotEmpty()) {
             item(key = "running-tool-card") { RunningToolRow(state) }
         }
-        // 流式气泡：判据只用 state.busy，绝不在这里读 state.streamingText。
+        // 流式气泡：判据只用 state.turn.busy，绝不在这里读 state.turn.streamingText。
         // 只要 LazyColumn 的 content lambda 里出现一次 streamingText 读取，每来一批增量（40ms）
         // 整段 DSL 就失效重跑：重新遍历全部消息、重建每个 item 的 lambda。
         //
@@ -333,7 +333,7 @@ internal fun MessageList(
         // 上一轮结束时模型想继续说但被轮次上限截断：给一个明确的「继续」入口，
         // 而不是只在提示条里让用户自己去想该说什么。
         // 轮次上限、长度截断都走同一个入口：续跑不新增用户消息，历史里不会多出一条「继续」
-        val last = state.messages.lastOrNull()
+        val last = state.session.messages.lastOrNull()
         if (!state.turn.busy && (state.turn.turnLimitHit || state.turn.lastTruncated) && last != null &&
             last.role == Role.ASSISTANT && last.text.isNotBlank()
         ) {
@@ -345,7 +345,7 @@ internal fun MessageList(
 /**
  * 流式中的最后一条消息，或「等待条」。
  *
- * 单独拆成 Composable 只有一个目的：让 state.streamingText 的读取发生在这里，
+ * 单独拆成 Composable 只有一个目的：让 state.turn.streamingText 的读取发生在这里，
  * 而不是发生在 LazyColumn 的 content lambda 里。重组范围因此从
  * 「整个 ChatScreen + 整段列表 DSL」收缩到「这一个气泡」。
  * 流式掉帧在 UI 侧剩下的最大一块开销就是这个重组范围，不是滚动本身。
@@ -371,7 +371,7 @@ internal fun BusyRowElapsed(state: AppState) {
         state.turn.progressIteration,
         state.turn.progressMax,
         elapsedMs = elapsed,
-        onCancel = { state.showStopConfirm = true },
+        onCancel = { state.shell.showStopConfirm = true },
     )
 }
 
@@ -402,7 +402,7 @@ private fun LiveStreamSlot(state: AppState) {
             progressIteration,
             progressMax,
             elapsedMs = elapsed,
-            onCancel = { state.showStopConfirm = true },
+            onCancel = { state.shell.showStopConfirm = true },
         )
         return
     }
@@ -790,7 +790,7 @@ internal fun ReasoningBlock(reasoning: String, streaming: Boolean, ms: Long = 0)
  * 工具执行中占位卡片的外层包装。
  *
  * 为什么不让 LazyColumn 的 item 里直接调 RunningToolCard：
- * 耗时数字要每秒刷新，唯一会变的是 state.clockTick。把 clockTick 的读取
+ * 耗时数字要每秒刷新，唯一会变的是 state.turn.clockTick。把 clockTick 的读取
  * 关在这一个 Composable 里，每秒重组的就只有这张卡片，不会牵动整段列表 DSL，
  * 也不会因为新增一个 ticking 的读取点而重跑 MessageList 的 item lambda。
  */
@@ -1047,7 +1047,7 @@ internal fun groupMessages(msgs: List<UiMessage>): List<MsgGroup> {
             out.add(MsgGroup.Tools(msgs.subList(i, j).toList()))
             i = j
         } else {
-            // index 一律用全量下标：撤回、重答、末条判断都按 state.messages 定位
+            // index 一律用全量下标：撤回、重答、末条判断都按 state.session.messages 定位
             out.add(MsgGroup.One(m, i))
             i++
         }
