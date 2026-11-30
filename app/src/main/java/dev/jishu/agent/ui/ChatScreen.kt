@@ -1,0 +1,1261 @@
+package dev.jishu.agent.ui
+
+import android.content.Intent
+import android.content.Context
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
+import android.graphics.Rect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.jishu.agent.core.ApprovalDecision
+import dev.jishu.agent.core.Attachment
+import java.util.Locale
+import dev.jishu.agent.core.Attachments
+import dev.jishu.agent.core.Images
+import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.QuickCommand
+import dev.jishu.agent.core.Role
+import dev.jishu.agent.core.StepState
+import dev.jishu.agent.core.Thinking
+import dev.jishu.agent.core.TaskItem
+import dev.jishu.agent.core.TaskLogic
+import dev.jishu.agent.core.clipForRender
+import dev.jishu.agent.core.formatCharCount
+import dev.jishu.agent.core.formatElapsed
+import dev.jishu.agent.core.formatThoughtMs
+import dev.jishu.agent.core.formatToolMs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.runtime.key
+import android.graphics.Bitmap
+
+/** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
+
+/** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
+@Composable
+internal fun ContinueRow(onContinue: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(50))
+                .border(1.dp, Line, RoundedCornerShape(50))
+                .clickable { onContinue() }
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.ArrowUpward, null, tint = Accent, modifier = Modifier.size(13.dp))
+            Spacer(Modifier.width(5.dp))
+            Text("继续", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+fun ChatScreen(state: AppState) {
+    // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
+    var attachMenu by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val attachDir = remember { File(ctx.filesDir, "attachments") }
+    val listState = state.chatList
+    // 「算在底部」的容差：一行半。**只给「回底」按钮的显隐用**（navAtBottom）。
+    // 千万别拿它判断「要不要恢复自动跟随」——差一行半就算到底，会让用户往上翻一屏以内
+    // 时跟随被悄悄重新打开，下一条流式 token 就把他拽回底部。跟随判定用严格版
+    // LazyListState.isAtBottom()（见 ChatMessageList.kt）。
+    val bottomSlack = with(LocalDensity.current) { 56.dp.toPx() }
+
+    var showSessions by remember { mutableStateOf(false) }
+    // 全屏看图器：非 null 时弹出，first=图片路径列表 second=初始下标。
+    // 消息气泡和待发 chip 共用这一个出口，保证两处体验一致。
+    var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    // 对话里点文件卡片弹出的文本预览(64KB 上限)，与文件管理页同一套打开策略
+    var filePreview by remember { mutableStateOf<File?>(null) }
+
+    // 点消息里的文件卡片：按类型分流打开。附件落在 App 私有目录，
+    // FileProvider 已授权 files-path，系统应用读得到。
+    val openAttachment: (Attachment) -> Unit = { a ->
+        val f = File(a.path)
+        when {
+            !f.isFile -> state.shell.notice = "文件不存在或已被清理：${a.name}"
+            a.name.endsWith(".apk", true) -> runCatching { installApkFile(ctx, f) }
+                .onFailure { state.shell.notice = "无法调起安装：${it.message}" }
+            isTextLike(f) -> filePreview = f
+            else -> runCatching { openFileGeneric(ctx, f) }
+                .onFailure { state.shell.notice = "没有能打开这个文件的应用" }
+        }
+    }
+    val clipboard = LocalClipboardManager.current
+    // 长按复制：自绘浮条（复制 / 选择文字 / 分享）。
+    // 不再用 SelectionContainer 包整行 —— 输入框持焦点时它的选区管理器会把长按事件吃掉，
+    // 表现为「有键盘就选不中」，这也是之前长按时好时坏的根因。
+    var copyTarget by remember { mutableStateOf<CopyTarget?>(null) }
+    // 「选择文字」走原生 TextView 面板：只需要中间某一句时用它
+    var selectText by remember { mutableStateOf<String?>(null) }
+    // 顶部「模型 / 思考等级」两个切换弹窗
+    var showModelPick by remember { mutableStateOf(false) }
+    var showThinkPick by remember { mutableStateOf(false) }
+    // 「添加未来任务」对话框开关：任务面板未来 Tab 的 + 按钮触发
+    var showAddTask by remember { mutableStateOf(false) }
+    val focusMgr = LocalFocusManager.current
+
+    // 「重新编辑」把文本投递回来：填进输入框后立刻清空事件，避免重组时重复触发
+    LaunchedEffect(state.composer.draftRequest) {
+        val d = state.composer.draftRequest
+        if (d.isNotEmpty()) {
+            state.composer.chatInput = d
+            state.composer.draftRequest = ""
+        }
+    }
+
+    /**
+     * 导入是 IO（复制 5MB 文件、解码大图重压），放主线程会卡帧，统一丢 IO 线程。
+     * 失败静默跳过——单个文件坏了不该影响其它附件。
+     */
+    val importUris: (List<Uri>) -> Unit = { uris ->
+        if (uris.isNotEmpty()) scope.launch {
+            val results = withContext(Dispatchers.IO) {
+                uris.map { Attachments.importDetailed(ctx, it, attachDir) }
+            }
+            val added = results.filterIsInstance<Attachments.ImportResult.Ok>().map { it.att }
+            val fails = results.filterIsInstance<Attachments.ImportResult.Fail>()
+            if (added.isNotEmpty()) state.composer.pendingAtts = state.composer.pendingAtts + added
+            // 有选中的没导入成功要告诉用户具体哪个文件、什么原因，别让它以为发出去了
+            if (fails.isNotEmpty()) {
+                val detail = fails.take(3).joinToString("；") { "${it.name}（${it.reason}）" }
+                val more = if (fails.size > 3) " 等 ${fails.size} 个" else ""
+                state.shell.notice = "附件导入失败：$detail$more"
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris -> importUris(uris) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> importUris(uris) }
+
+    // 键盘弹出时把快捷条收起来：IME + 快捷条 + 输入框一起挤压会话区，
+    // 打字时其实不需要快捷条，让出这一行给消息内容。
+    // 注意：本 Activity 用的是 windowSoftInputMode=adjustResize（窗口被缩小，不是 edge-to-edge），
+    // 这种情况下 WindowInsets.ime 恒为 0，只能比较「窗口可见区域高度」和「根视图高度」来判断。
+    val rootView = LocalView.current
+    val keyboardOpen = state.shell.keyboardOpen
+    DisposableEffect(rootView) {
+        val r = Rect()
+        val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            rootView.getWindowVisibleDisplayFrame(r)
+            val rootH = rootView.rootView.height
+            val hidden = rootH - r.bottom
+            val open = hidden > rootH * 0.15f
+            if (open != state.shell.keyboardOpen) state.shell.keyboardOpen = open
+        }
+        rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        onDispose { rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+    }
+
+    /**
+     * 系统分享进来的内容（别的 App 长按分享文本/图片给机枢）。
+     * 只填进输入框、不自动发送——用户通常还要补一句「总结这个」。
+     */
+    LaunchedEffect(state.composer.shareTicket) {
+        if (state.composer.shareTicket > 0) {
+            val t = state.composer.shareText
+            val us = state.composer.shareUris
+            state.composer.consumeShare()
+            if (t.isNotEmpty()) state.composer.chatInput = if (state.composer.chatInput.isBlank()) t else state.composer.chatInput + "\n" + t
+            if (us.isNotEmpty()) importUris(us)
+        }
+    }
+
+    // 一次渲染全部消息：LazyColumn 只组合可见项，几百条也不会卡；
+    // 早先的「加载更早」分页按钮点击无响应，已按反馈移除——用户要的是直接看全量历史。
+    val groups by remember { derivedStateOf { groupMessages(state.session.messages) } }
+    // 这里原本有个 itemCount，读了 state.turn.streamingText 却从头到尾没被使用过。
+    // 代价是实打实的：流式每刷一批（60ms），整个 ChatScreen 函数体就失效重组一次，
+    // 顶部栏、输入框、LaunchedEffect 全部跟着重跑一遍。已删除。
+    // 余额自动刷：进页面查一次，之后每 60 秒一次（refreshBalance 内部有 30 秒节流，不会反复打接口）
+    LaunchedEffect(Unit) {
+        state.balanceState.refreshBalance()
+        while (true) {
+            delay(60_000L)
+            state.balanceState.refreshBalance()
+        }
+    }
+
+    // 跟随状态由「用户手势 + 是否还有内容可向下滚」共同决定。
+    // 旧写法从布局 offset 反推 follow：手势一碰就关掉，再靠 offset 算回来，
+    // 但回弹/流式注入会让那个判定瞬间不成立，follow 就再也不恢复——所以怎么翻都回到底部。
+    // 跟随状态放在 AppState 里而不是本地 remember。
+    // 本地 remember 在切 tab 时随组合销毁，回来又变成 true，
+    // 于是即使你停在中间也会被 snapshotFlow 拉回底部——「切页回来还在底部」就是它。
+    // 注意：follow / jumpPending 都不在这里取局部值，而是在滚动 effect 里实时读 state.shell。
+    // LaunchedEffect(listState) 只在 listState 换了才重启，闭包捕获的是首帧旧值——
+    // 切会话时 requestRestoreScroll 刚把 followBottom 关掉，effect 里还拿着 true，
+    // 恢复好的阅读位置立刻又被 scrollToBottom 拽回底部。
+
+    // 手指一碰列表就交出控制权：DragInteraction 在手势起始同步派发，抢在滚动 effect 之前
+    //
+    // 松手时必须补一次「还回去」的判定，否则跟随会永久失联：
+    // 用户本来就在底部、只是往下划一下（已到底，滚不动，canScrollForward 恒 false），
+    // Start 照样把 followBottom 置 false，而下面那条 snapshotFlow { isAtBottom() }
+    // 是**边沿触发**的——值一直 true 没变过，就永远不会再发一次 true。
+    // 结果是 followBottom 卡死在 false：之后每调一次工具、每吐一段思考，内容长高
+    // 但列表不再跟随，用户得手动划一次才能看到新内容（用户反馈的「一有动作就回到那个位置」）。
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { inter ->
+            when (inter) {
+                is DragInteraction.Start -> state.shell.followBottom = false
+                is DragInteraction.Stop, is DragInteraction.Cancel -> {
+                    // 另起协程等惯性停稳，不阻塞 interactionSource 的收集（否则后一次 Start 会迟到）
+                    launch {
+                        snapshotFlow { listState.isScrollInProgress }.first { !it }
+                        // 恢复/跳底请求还没消化完时不插手，交给它们自己的 effect 收尾
+                        if (state.shell.restoreScrollSessionId >= 0L) return@launch
+                        if (state.shell.jumpToBottomSessionId >= 0L) return@launch
+                        // 判底必须严格（不能用 navAtBottom 那个 56dp 容差），理由与下面那条一致：
+                        // 容差会让「往上翻一屏」被当成到底，跟随悄悄重新打开，又把人拽回底部。
+                        if (!listState.canScrollForward) state.shell.followBottom = true
+                    }
+                }
+            }
+        }
+    }
+    // 用户把列表拉回**真正的**底部，才把控制权还回来。
+    //
+    // 这里必须是严格判底（canScrollForward == false），不能用带 56dp 容差的 isNearBottom：
+    // 那个容差等于「最后一项可见且距底一行半内就算到底」，于是用户往上翻一屏以内，
+    // 跟随会悄悄重新打开，下一条流式 token 又把人拽回底部——「你工作时发新消息会强制
+    // 回底、导致看不了历史」就是它。宽容的判底留给「回底」按钮显隐（见 navAtBottom）。
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isAtBottom() }.collect { atBottom ->
+            if (atBottom) state.shell.followBottom = true
+        }
+    }
+
+    // 跟随用「一个常驻协程 + snapshotFlow 合帧」，不再拿 streamingText.length 当 effect key：
+    // 后者每来一个 token 就取消并重启一次协程，配合每次全量滚动，是掉帧的主因。
+    // snapshotFlow 在 collect 未返回期间只会读到最新值，天然合并高频变化，不会积压帧。
+    LaunchedEffect(listState) {
+        // 观察三个真实 state：messages.size、streamingText.length、**列表实际项数**。
+        //
+        // 第三个不能省。前两个只覆盖「消息变多」和「流式在吐字」，而列表底部还有几种
+        // 不长在 messages 里的 item：插话待发气泡（pendingUi）、工具执行中卡（runningTool）、
+        // 流式槽（busy）、「继续」入口。它们出现时 messages.size 与 streamingText.length
+        // 都可以纹丝不动，snapshotFlow 于是根本不发射 → 不滚动 → 新 item 只露出个头顶
+        // 卡在视口下沿（用户截图圈的就是插话气泡：能看到半截，就是没贴底）。
+        // totalItemsCount 是这三个里唯一能反映「列表底部多了/少了东西」的量。
+        //
+        // 注意：这里读的是 layoutInfo（真实快照），不是组合期的局部 itemCount，
+        // 所以它在 content 变化后一定会变，能可靠触发。
+        // scrollToBottom 自身只改 visibleItemsInfo、不改 totalItemsCount，不会自激成死循环。
+        snapshotFlow {
+            // 第四个量是 streamingReasoning.length，不能省。
+            //
+            // 纯推理阶段（正文还没吐字）前三个量全部冻结：
+            //   messages.size 不变、streamingText.length 恒为 0、totalItemsCount 不变
+            // （思考块是同一个 item 内部在长高，不新增 item）。
+            // 结果整个推理过程一次都不触发滚动，思考块往下一路长到视口外，
+            // 用户看到的就是「思考中停在往上一点点」——等正文开始输出才补那一下。
+            // 加上它之后，思考每吐一批字都会进来一次，跟着贴底。
+            // 用嵌套 Pair 而不是自定义四元组：这里只做「变没变」的相等比较，
+            // 嵌套 Pair 的 equals 是逐元素比的，语义刚好够，不值得为此加一个数据类。
+            Pair(
+                Triple(
+                    state.session.messages.size,
+                    state.turn.streamingText.length,
+                    state.turn.streamingReasoning.length,
+                ),
+                listState.layoutInfo.totalItemsCount,
+            )
+        }.collect {
+            if (state.shell.jumpToBottomSessionId == state.session.sessionId) {
+                state.shell.jumpToBottomSessionId = -1L
+                // 等列表完成首次布局再滚。
+                // scrollToBottom() 在 totalItemsCount == 0 时会直接返回（列表还没测量完），
+                // 而消息按「轮」分组后 item 数量比以前少得多，首次调用的时机更容易落在
+                // 布局之前——那样这次跳转就静默失效、jumpPending 又已被置 false，
+                // 于是停在顶部再也不滚。这里挂起等它有了项数再滚，保证跳转一定发生。
+                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 0 }
+                listState.scrollToBottom()
+                return@collect
+            }
+            if (!state.shell.followBottom) return@collect
+            // 合并高频变化：collect 挂起这 50ms 内，snapshotFlow 只保留最新值，
+            // 所以 token 连发时不会「一个 token 滚一次」，滚动次数被压到每 50ms 一次；
+            // 顺带让这一帧的布局先跑完，滚到的目标高度才是准的（CodeForge 用的是同一招）。
+            // 最后一定还会再进来一次，所以流式结束时必定贴底。
+            delay(50)
+            // 挂起期间用户可能已经接管（拖动会把 follow 关掉），醒来后必须重新确认
+            if (!state.shell.followBottom || listState.isScrollInProgress) return@collect
+            listState.scrollToBottom()
+        }
+    }
+
+    // 恢复阅读位置：切会话 / 冷启动时把列表滚回上次看到的地方。
+    //
+    // 时机是这里的关键。消息是从库里异步读的，首帧 totalItemsCount 常是 0，
+    // 这时 scrollToItem 会被夹到 0——位置没恢复、请求却已被清掉，等于永久丢一次。
+    // 所以先挂起等列表测出「比目标索引还多」的项数再滚。
+    // 带会话 id 校验则是为了防「等待期间用户又切走」：没有校验就会把 A 的位置滚到 B 上。
+    LaunchedEffect(listState, state.session.sessionId) {
+        val sid = state.session.sessionId
+        if (sid <= 0L || state.shell.restoreScrollSessionId != sid) return@LaunchedEffect
+        val target = state.shell.restoreScrollIndex
+        val ready = withTimeoutOrNull(3000) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > target }
+        } != null
+        if (!ready) {
+            // 3 秒都等不到（消息加载失败 / 会话被删），放弃这轮恢复，让列表留在原样
+            if (state.shell.restoreScrollSessionId == sid) state.shell.clearRestoreScroll()
+            return@LaunchedEffect
+        }
+        if (state.shell.restoreScrollSessionId != sid || state.session.sessionId != sid) return@LaunchedEffect
+        listState.scrollToItem(target, state.shell.restoreScrollOffset)
+        state.shell.clearRestoreScroll()
+        // 滚完再确认一次跟随是关的：scrollToItem 会让 isNearBottom 短暂为真，
+        // 那个 collector 可能趁机把 followBottom 打开，下一条流式 token 就把人拽回底部。
+        if (!listState.canScrollForward) state.shell.followBottom = true
+    }
+
+    // 阅读位置落盘：滚动停下后节流写一次。
+    // Prefs.putScrollPos 是整份 JSON 的读-改-写，绝不能挂在逐帧滚动回调上；
+    // snapshotFlow 在下游 collect 挂起期间只保留最新值，因此 delay(400) 天然做了防抖。
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                listState.isScrollInProgress,
+            )
+        }.collect { (_, _, scrolling) ->
+            if (scrolling) return@collect
+            // 恢复请求还没消化完时不写：列表此时可能仍停在顶部，
+            // 抢先写一次 (0,0) 就把要恢复的记录覆盖掉了。
+            if (state.shell.restoreScrollSessionId >= 0L) return@collect
+            delay(400)
+            if (listState.isScrollInProgress) return@collect
+            if (state.shell.jumpToBottomSessionId >= 0L) return@collect
+            val sid = state.session.sessionId
+            if (sid <= 0L || listState.layoutInfo.totalItemsCount == 0) return@collect
+            // 贴底不记录而是清掉记录：「在底部」是默认状态，记下来只会让下次进来卡在半截
+            if (listState.canScrollForward) {
+                state.prefs.putScrollPos(sid, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            } else {
+                state.prefs.forgetScrollPos(sid)
+            }
+        }
+    }
+
+    // 切 tab / 退到后台时组合销毁，最后一次滚动可能还压在 400ms 的节流窗口里没落盘，
+    // 这里补一刀，保证位置不丢。
+    DisposableEffect(listState) {
+        onDispose {
+            val sid = state.session.sessionId
+            if (sid > 0L && listState.layoutInfo.totalItemsCount > 0) {
+                if (listState.canScrollForward) {
+                    state.prefs.putScrollPos(sid, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+                } else {
+                    state.prefs.forgetScrollPos(sid)
+                }
+            }
+        }
+    }
+
+    // 思考翻译器：把 AppState 的翻译能力通过 CompositionLocal 下发给思考块，
+    // 避免给 MessageRow / StepBlock 这些纯渲染组件增加 AppState 依赖
+    val translator = remember(state) {
+        object : ReasoningTranslator {
+            override fun zhOf(raw: String) = state.reasoningZhOf(raw)
+            override fun translating(raw: String) = state.isTranslating(raw)
+            override fun translate(raw: String) = state.translateReasoning(raw)
+        }
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalReasoningTranslator provides translator,
+    ) {
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
+        ChatHeader(
+            state = state,
+            onShowModelPick = { showModelPick = true },
+            onShowThinkPick = { showThinkPick = true },
+            onShowSessions = { showSessions = true },
+            onAddTask = { showAddTask = true },
+        )
+
+        // 任务面板固定在消息列表上方：对话翻滚后也能看到做到第几步。
+        // 不塞进气泡里，是因为它是「当前状态」而不是某一条历史消息。
+        // 没有任何任务时整块不渲染：空态那行「任务管理 ＋添加任务 ▼」加上
+        // 上下间距要占掉约 44dp，而大多数对话根本不涉及任务，白占着消息区。
+        // 「添加任务」入口挪到顶栏图标（见 ChatHeader.onAddTask），只在空态出现，
+        // 所以不会丢入口；有任务时面板自己就在上面，不需要第二个入口。
+        if (state.session.tasks.isNotEmpty()) {
+            TaskPanel(
+                tasks = state.session.tasks,
+                onCancel = state::cancelTask,
+                onRetry = state::retryTask,
+                onDelete = state::deleteTask,
+                onStepState = state::setStepState,
+                onAdd = { showAddTask = true },
+                onClearFinished = state::clearFinishedTasks,
+            )
+        }
+
+        MessageList(
+            state = state,
+            groups = groups,
+            listState = listState,
+            modifier = Modifier.weight(1f),
+            focusMgr = focusMgr,
+            clipboard = clipboard,
+            onSetCopyTarget = { copyTarget = it },
+            onPickQuick = { state.composer.chatInput = it },
+            onPreviewImages = { paths, idx -> viewer = paths to idx },
+            onOpenFile = { openAttachment(it) },
+        )
+
+        // 输入区与底部导航连成一块白色「操作面板」。
+        // 原来输入框直接坐在页面灰底上，而底部导航是纯白 Card，两者硬碰一条边界，
+        // 实测截图里下半部分被切成灰/白两段，很突兀。
+        // 输入区不再铺整块白底：改为透明，让页面灰底一直延续到底部，
+        // 输入框本身做成白色胶囊浮在上面（见 Composer）。这样全局只有一种底色，
+        // 不存在「灰消息区 / 白操作区」的色带分界。
+        Column(Modifier.fillMaxWidth()) {
+        if (!keyboardOpen) QuickBar(
+            // 只显示设置里开着开关的指令。刻意不用 remember 缓存：在设置页改完开关回到对话页要立刻生效
+            quicks = state.prefs.quickCommands.filter { it.enabled },
+            onPick = { q ->
+                // 只填入输入框，不直接发送；输入框已有内容就换行追加，避免把正在写的东西冲掉
+                state.composer.chatInput = if (state.composer.chatInput.isBlank()) q.content else state.composer.chatInput.trimEnd() + "\n" + q.content
+            },
+        )
+
+        // 插话的操作行已移到消息流里那条待发气泡下方（见 PendingBubble），
+        // 输入框上方不再重复渲染一行提示。
+
+        Composer(
+            value = state.composer.chatInput,
+            onChange = { state.composer.chatInput = it },
+            compact = keyboardOpen,
+            atts = state.composer.pendingAtts,
+            onRemove = { i -> state.composer.pendingAtts = state.composer.pendingAtts.filterIndexed { idx, _ -> idx != i } },
+            onAdd = { attachMenu = true },
+            onSend = {
+                val t = state.composer.chatInput.trim()
+                if (t.isNotEmpty() || state.composer.pendingAtts.isNotEmpty()) {
+                    // 自己发消息一律回到底部，哪怕刚才在翻历史
+                    state.shell.followBottom = true
+                    // 默认发送：忙碌时走「插话」入队，不打断当前回合（要中断请点上面的「立即发送」）
+                    state.send(t, state.composer.pendingAtts)
+                    state.composer.chatInput = ""
+                    state.composer.pendingAtts = emptyList()
+                }
+            },
+            onPreviewImage = { path -> viewer = listOf(path) to 0 },
+            // 输入框为空且机枢在跑时，右侧按钮变成「停止」。
+            // 走同一个二次确认弹窗：停止不可撤销，这一轮跑过的步骤都会作废。
+            onCancel = if (state.turn.busy) {
+                { state.shell.showStopConfirm = true }
+            } else null,
+        )
+        }
+    }
+
+    // 一键回顶/回底：长对话翻历史时不用手动滑半天。右侧居中一列两个小圆钮，
+    // 离开顶部才显示「回顶」、离开底部才显示「回底」，避免在该在的时候还占位。
+    val navScope = rememberCoroutineScope()
+    // 判顶必须用 !canScrollBackward（真正无法再往上滚），不能只看 firstVisibleItemIndex <= 1：
+    // 消息按轮分组后 item 数量很少，滚到底部时 firstVisibleItemIndex 仍然是 0，
+    // 条件恒成立 →「回顶」被判成「已在顶部」永不绘制（用户反馈「回顶小箭头不见了」）。
+    val navAtTop by remember { derivedStateOf { !listState.canScrollBackward } }
+    // 用精确判底（最后一项可见且贴底），不再用「最后可见项 >= total-2」：
+    // 消息按轮分组后 item 数量很少，那个宽松条件会一直成立，
+    // 结果「回底」箭头永远不出现（用户反馈「一键回顶没有回底」）。
+    val navAtBottom by remember { derivedStateOf { listState.isNearBottom(bottomSlack) } }
+    // 回顶/回底按钮常驻（曾经试过「只在滚动时出现」，结果用户找不到入口，已回退）。
+    // 遮挡问题靠不透明底 + 描边解决，不靠隐藏。
+    Column(
+        Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (!navAtTop) {
+            Surface(
+                shape = CircleShape,
+                // 半透明底保留，但绝对不能加 shadowElevation：
+                // 圆形小钮上带 elevation 时，阴影是按 outline 近似画的，
+                // 实测会渲染成一圈歪多边形轮廓（用户反馈「那圈多边形太难看」）。
+                color = Card.copy(alpha = 0.78f),
+                modifier = Modifier.size(28.dp).clickable { navScope.launch { listState.animateScrollToItem(0) } },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.ArrowUpward, "回到顶部", tint = TextSub, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+        if (!navAtBottom) {
+            Surface(
+                shape = CircleShape,
+                color = Card.copy(alpha = 0.78f),
+                modifier = Modifier.size(28.dp).clickable { navScope.launch { listState.scrollToBottom() } },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.ArrowDownward, "回到底部", tint = TextSub, modifier = Modifier.size(15.dp))
+                }
+            }
+        }
+    }
+
+    // 长按浮条：叠在页面最上层，位置跟着触点走；点空白或点任一项都会收起
+    copyTarget?.let { t ->
+        CopyToolbar(
+            anchorInRoot = Offset(t.anchor.x.toFloat(), t.anchor.y.toFloat()),
+            onCopy = {
+                clipboard.setText(AnnotatedString(t.text))
+                state.shell.notice = "已复制 ${t.text.length} 字"
+                copyTarget = null
+            },
+            onSelect = { selectText = t.text; copyTarget = null },
+            onShare = { shareOut(ctx, t.text); copyTarget = null },
+            onDismiss = { copyTarget = null },
+        )
+    }
+    }
+
+    // 原生选择面板：选择手柄、系统文本操作条都由系统提供，可自由选任意范围
+    selectText?.let { txt ->
+        TextSelectSheet(
+            text = txt,
+            onDismiss = { selectText = null },
+            onCopy = { s ->
+                clipboard.setText(AnnotatedString(s))
+                state.shell.notice = "已复制 ${s.length} 字"
+                selectText = null
+            },
+            onShare = { s -> shareOut(ctx, s); selectText = null },
+        )
+    }
+
+    if (state.shell.showStopConfirm) {
+        // 停止不可撤销：协程一 cancel，这一轮已经跑过的十几次工具调用全部作废。
+        // 两个停止入口（顶栏图标 / 进度行文字）都贴着常用点击区，所以统一走二次确认。
+        AlertDialog(
+            onDismissRequest = { state.shell.showStopConfirm = false },
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("停止这一轮？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "已经执行过的步骤会保留在会话记录里，但这一轮不会继续往下跑。" +
+                        "停下后可以直接发新消息重新开始。",
+                    color = TextSub,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.shell.showStopConfirm = false
+                    state.stop()
+                }) {
+                    Text("停止", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { state.shell.showStopConfirm = false }) {
+                    Text("继续跑", color = TextSub, fontSize = 13.sp)
+                }
+            },
+        )
+    }
+
+    if (showModelPick) {
+        AlertDialog(
+            onDismissRequest = { showModelPick = false },
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("切换模型", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    // 最近用过的排前面：模型一多，按配置顺序排等于每次都要在十几项里找同一个
+                    val recent = state.prefs.recentProfileIds
+                    val ordered = state.prefs.profiles.sortedBy {
+                        if (it.id in recent) recent.indexOf(it.id)
+                        else recent.size + state.prefs.profiles.indexOf(it)
+                    }
+                    // 「当前」以本会话生效模型为准；会话绑定失效时回落全局，和引擎的实际选择保持一致
+                    val effective = state.sessionModelId
+                        .takeIf { id -> state.prefs.profiles.any { it.id == id } }
+                        ?: state.prefs.activeProfileId
+                    ordered.forEach { p ->
+                        val on = p.id == effective
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (on) AccentSoft else Color.Transparent)
+                                .clickable { state.switchModel(p.id); showModelPick = false }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    p.name,
+                                    color = if (on) AccentDeep else TextMain,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(p.model, color = TextDim, fontSize = 11.sp, maxLines = 1)
+                            }
+                            if (on) JChip("当前", Color.White, AccentDeep)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showModelPick = false }) {
+                    Text("关闭", color = TextSub, fontSize = 12.sp)
+                }
+            },
+        )
+    }
+
+    // 思考等级：档位直接对应请求里的 reasoning 强度，说明写清楚免得用户猜
+    if (state.git.showRollback) {
+        RollbackDialog(state) { state.git.showRollback = false }
+    }
+    if (showThinkPick) {
+        AlertDialog(
+            onDismissRequest = { showThinkPick = false },
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("思考等级", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    listOf(
+                        "off" to "关 — 跳过思考，最快最省",
+                        "low" to "低 — 顺手想一步",
+                        "medium" to "中 — 默认，日常权衡",
+                        "high" to "高 — 难题多推演，更耗 token",
+                    ).forEach { (v, desc) ->
+                        val on = state.prefs.thinkingLevel == v
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (on) AccentSoft else Color.Transparent)
+                                .clickable { state.setThinkingLevel(v); showThinkPick = false }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                desc,
+                                color = if (on) AccentDeep else TextMain,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (on) JChip("当前", Color.White, AccentDeep)
+                        }
+                    }
+                    // 协议层不生效时说实话：切了档位请求体没变，光靠界面勾选会给假预期
+                    if (!Thinking.effective(state.prefs.activeProfile.apiType)) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "当前档案是 " + state.prefs.activeProfile.apiType + " 协议，思考档位对它不生效。",
+                            color = TextSub,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThinkPick = false }) {
+                    Text("关闭", color = TextSub, fontSize = 12.sp)
+                }
+            },
+        )
+    }
+
+    if (attachMenu) {
+        AttachmentDialog(
+            onDismiss = { attachMenu = false },
+            onPickImages = { attachMenu = false; imagePicker.launch("image/*") },
+            onPickFiles = { attachMenu = false; filePicker.launch(arrayOf("*/*")) },
+        )
+    }
+
+    // 全屏看图器：挂在 ChatScreen 顶层，消息缩略图/待发 chip 点击都走这里
+    viewer?.let { (paths, idx) ->
+        ImageViewerDialog(
+            images = paths,
+            startIndex = idx,
+            onDismiss = { viewer = null },
+        )
+    }
+
+    // 文本附件预览：只读前 64KB，超大文本不整体载入
+    filePreview?.let { f ->
+        val text = remember(f) {
+            runCatching {
+                f.readTextLimited()
+            }.getOrElse { "读取失败：${it.message}" }
+        }
+        AlertDialog(
+            onDismissRequest = { filePreview = null },
+            containerColor = Card,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            text = {
+                Box(Modifier.heightIn(max = 420.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            text,
+                            color = TextSub,
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { filePreview = null }) {
+                    Text("关闭", color = AccentDeep, fontSize = 13.sp)
+                }
+            },
+        )
+    }
+
+    if (showSessions) {
+        SessionDialog(
+            search = { q -> state.searchSessions(q) },
+            sessionsKey = state.sessionMetas,
+            current = state.session.sessionId,
+            onPick = { id -> showSessions = false; state.switchSession(id) },
+            onDelete = { id -> state.removeSession(id) },
+            onExport = { id -> state.exportSession(id) },
+            onRename = { id, title -> state.renameSession(id, title) },
+            onBindRole = { id, roleId ->
+                // 只有当前会话能直接改引擎角色；给别的会话绑角色只写库，切过去时生效
+                if (id == state.session.sessionId) {
+                    if (roleId.isBlank()) state.unbindSessionCharacter()
+                    else state.bindSessionCharacter(roleId)
+                } else {
+                    state.bindSessionCharacterById(id, roleId)
+                }
+            },
+            characters = state.chars.characters,
+            onCompact = { showSessions = false; state.compressNow() },
+            onNew = { showSessions = false; state.newSession() },
+            onClose = { showSessions = false },
+        )
+    }
+
+    // 添加未来任务：只收一个标题。步骤留给模型后续用 task_update 补——
+    // 用户在这里只负责「把想做的事记下来」，不需要现在就想好分几步。
+    if (showAddTask) {
+        var title by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddTask = false },
+            containerColor = Card,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text("添加未来任务", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                JField(
+                    label = "标题",
+                    value = title,
+                    onChange = { title = it },
+                    placeholder = "例如：把相册导到电脑",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.addFutureTask(title)
+                    showAddTask = false
+                }) { Text("添加", color = AccentDeep, fontWeight = FontWeight.Medium) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddTask = false }) { Text("取消", color = TextDim) }
+            },
+        )
+    }
+
+    }
+}
+
+/**
+ * 对话页顶栏：标题 + 运行状态副标题 + 模型/思考/余额 chip + 右侧动作按钮。
+ * 从 ChatScreen 主体拆出：这块只读 state、不碰局部状态，独立后可用 @Preview 单独预览。
+ */
+@Composable
+internal fun ChatHeader(
+    state: AppState,
+    onShowModelPick: () -> Unit,
+    onShowThinkPick: () -> Unit,
+    onShowSessions: () -> Unit,
+    onAddTask: () -> Unit,
+) {
+    // 模型与思考等级并到标题行里（余额两侧），正文少占一行空白。
+    // 读一下 configVersion，切换后这里才会跟着重组（prefs 本身不是 Compose 状态）。
+    val cfgVer = state.shell.configVersion
+    val hasProfiles = cfgVer >= 0 && state.prefs.profiles.isNotEmpty()
+    // 余额只有提供公开余额接口的厂商才有值，没有的话不占位、不留空档
+    val showBalance = state.balanceState.balanceSupported() && (state.balanceState.balance != null || state.balanceState.balanceLoading)
+    JHeader(
+        title = "对话",
+        // 副标题只写「现在需要用户知道的那一件事」。
+        // 原来平时也写「会话 #3 · 就绪」——「就绪」是个零信息的词，
+        // 正常状态占着一行只是噪音；异常（未配置/运行中/暂停）才展开说明。
+        subtitle = when {
+            state.turn.stepPaused -> "已暂停，等你决定是否继续"
+            // 运行中只报「第几轮 · 已用多久」。
+            // 原来这行是「运行中… · 第 3 轮 · 已用 2:22」，但副标题用青色显示、
+            // 右上角还有在转的呼吸点，"运行中"这个状态已经被表达了三遍，纯属多余；
+            // 三个点号连在一起也让一行字变成一串碎片，扫读反而慢。
+            state.turn.busy -> {
+                val it2 = state.turn.progressIteration
+                // 读 clockTick 让这行每秒重组；作用域只到此，不影响消息列表
+                val now = state.turn.clockTick
+                val started = state.turn.turnStartedAt
+                val spent = if (started > 0 && now > started) now - started else 0L
+                buildString {
+                    if (it2 > 0) append("第 ").append(it2).append(" 轮")
+                    // 耗时只给数字，不带「已用」二字：顶上就这两个值，位置固定，
+                    // 用户看两次就知道后面那个是时间，加词头反而把一行撑长。
+                    if (spent > 0) {
+                        if (isNotEmpty()) append("  ")
+                        append(formatElapsed(spent))
+                    }
+                    if (isEmpty()) append("思考中…")
+                }
+            }
+            !state.prefs.isConfigured() -> "未配置模型，去「设置」填一个"
+            else -> {
+                val turn = state.session.messages.count { it.role == Role.USER }
+                var base = if (turn == 0) "新对话" else "第 $turn 轮"
+                // 会话绑定了角色：显式告知当前是谁在对话（默认人格不显示）
+                if (state.sessionCharacterName.isNotBlank()) base = "${state.sessionCharacterName} · $base"
+                // 分支隔离：项目对话显示所在分支，有未提交改动时显式提醒
+                if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
+                    base + " · " + state.git.currentBranch + (if (state.git.gitDirty) "（未提交）" else "")
+                } else base
+            }
+        },
+        subtitleColor = when {
+            state.turn.busy -> Accent
+            !state.prefs.isConfigured() -> Warn
+            else -> TextDim
+        },
+        // chip 回到标题行（试过挪到副标题行，实测会把副标题挤到被裁字，已回滚）。
+        // 宽度核算：标题「对话」≈96px + buddy chip ≈85px + 思考 chip ≈78px + 会话钮 38px
+        // + 间距 ≈ 320px，591px 屏上有充足余量，不会真的挤。
+        // 标题行只放两个 chip；余额移到副标题行。
+        // 原来标题 + 模型 chip + 思考 chip + 余额 + 会话钮 五个元素挤在 591px 一行，
+        // 余额还紧贴 chip 没有分隔，视觉上像 chip 的一部分。
+        // 两个 chip 水平并列：上一版用 Column 把余额塞在模型 chip 下面，
+        // Column 高度变成 chip+余额，底部对齐时整个 chip 组被顶高、标题反被压低，
+        // 和另外三页的标题位置对不上。余额改放副标题行（见 subtitleTrailing）。
+        titleTrailing = {
+            if (hasProfiles) {
+                SwitchChip(state.currentModelName()) { onShowModelPick() }
+                Spacer(Modifier.width(7.dp))
+                SwitchChip("思考：" + thinkLabel(state.prefs.thinkingLevel)) { onShowThinkPick() }
+            }
+        },
+        // 余额放在副标题后、往右让出一段距离，视觉上正好落在模型 chip 下方
+        subtitleTrailing = {
+            if (showBalance) BalanceTag(state)
+        },
+    ) {
+        if (state.turn.stepPaused) {
+            JIconButton(Icons.Filled.PlayArrow, "继续", tint = AccentDeep, bg = AccentSoft, border = Color.Transparent) {
+                state.continueStep()
+            }
+        }
+        // 停止入口只保留一个：输入框右侧按钮（输入框为空时它变成「停止」），
+        // 顶栏再放一个圆图标就是同一件事给两个入口（实测两个都出现，样式还不一致）。
+        // 顶栏这里只在「单步暂停」时给「继续」，运行中不再重复。
+        // 分支隔离：项目对话才有「合并回主对话 / 回退版本」入口
+        if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
+            JIconButton(Icons.Outlined.Hub, "合并到主对话", modifier = Modifier.padding(start = 8.dp)) {
+                state.mergeCurrentToMain()
+            }
+            JIconButton(Icons.Outlined.Refresh, "回退版本", modifier = Modifier.padding(start = 8.dp)) {
+                state.git.showRollback = true
+            }
+        }
+        // 任务入口只在「一条任务都没有」时出现：那时面板整块不渲染，
+        // 这个图标就是打开「添加任务 / 添加未来任务」对话框的唯一入口。
+        // 有任务时面板本身就在消息列表上方，顶栏不再重复给第二个入口。
+        if (state.session.tasks.isEmpty()) {
+            // 样式与会话图标保持一致：白底圆钮 + 灰符号 + 细描边。
+            // 之前给的是 AccentSoft 浅青底 + Accent 青符号，和右边白底的会话钮
+            // 并排放着像两个不同层级的控件，用户会以为任务钮是「已选中」状态。
+            JIconButton(
+                Icons.Outlined.Schedule,
+                "任务",
+                modifier = Modifier.padding(start = 8.dp),
+            ) { onAddTask() }
+        }
+        // 会话入口只留一个：列表 / 搜索 / 切换 / 导出 / 新建 都在同一个弹窗里，
+        // 不再让「历史会话」和「新会话」两个按钮抢同一件事。
+        JIconButton(Icons.Outlined.ChatBubbleOutline, "会话", modifier = Modifier.padding(start = 8.dp)) {
+            onShowSessions()
+        }
+    }
+}
+
+/**
+ * 回退对话框：列出当前对话工作副本的提交历史，选一条即 --hard 回退（丢弃其后改动）。
+ */
+@Composable
+internal fun RollbackDialog(state: AppState, onDismiss: () -> Unit) {
+    val commits = remember(state.session.sessionId) { state.gitLog() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("回退到历史版本") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "选一条提交回退（--hard 会丢弃它之后的未提交改动，仅影响本对话的工作副本）：",
+                    color = TextDim,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                if (commits.isEmpty()) {
+                    Text("这个对话还没有提交记录。", color = TextDim, fontSize = 13.sp)
+                } else {
+                    commits.forEach { (oid, msg) ->
+                        TextButton(onClick = { state.rollbackTo(oid); onDismiss() }) {
+                            Text(oid.take(7) + "  " + msg, fontSize = 13.sp, color = TextMain)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 加载中的占位骨架。
+ *
+ * 之前 loading 期间列表什么都不画，界面是一整片空白——用户分不清「在加载」还是
+ * 「这个会话就是空的」，冷启动那几百毫秒里像是点了没反应。
+ * 骨架给出可辨认的形状，比转圈更能预告接下来会出现什么。
+ * 用呼吸透明度而不是扫光渐变：少一层 Brush 绘制，长列表里不额外占帧。
+ */
+@Composable
+internal fun ChatSkeleton(rows: Int = 3) {
+    val alpha by rememberInfiniteTransition(label = "skeleton").animateFloat(
+        initialValue = 0.32f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeletonAlpha",
+    )
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        repeat(rows) { i ->
+            // 交替左右、长短不一：模仿「用户短句 + 助手长段」的真实节奏，
+            // 一眼看上去就像在加载一段对话，而不是三根一模一样的灰条。
+            val mine = i % 2 == 0
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (i == 0) 0.dp else 20.dp),
+                horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+            ) {
+                Box(
+                    Modifier
+                        .width(if (mine) 132.dp else 208.dp)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background((if (mine) AccentSoft else CardAlt).copy(alpha = alpha)),
+                )
+                Box(
+                    Modifier
+                        .padding(top = 8.dp)
+                        .width(if (mine) 96.dp else 168.dp)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background((if (mine) AccentSoft else CardAlt).copy(alpha = alpha)),
+                )
+            }
+        }
+    }
+}
+
+/* ---------------- 空状态 ---------------- */
+
+@Composable
+internal fun EmptyState(
+    onPick: (String) -> Unit,
+    configured: Boolean = true,
+    onOpenSettings: () -> Unit = {},
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 26.dp)) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = AccentSoft,
+            modifier = Modifier.size(56.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(28.dp))
+            }
+        }
+        Text(
+            "机枢 · 端侧智能体",
+            color = TextMain,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = 14.dp),
+        )
+        // 没配模型时先说这一步：之前空态只讲能干什么，
+        // 用户点第一句话发出去才看到报错，等于把最容易卡住的一步藏起来了。
+        if (!configured) {
+            Surface(
+                color = WarnSoft,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text(
+                        "还差一步：先配置模型",
+                        color = TextMain,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "填上接口地址、API Key 和模型名就能开始对话。点下面按钮直达设置。",
+                        color = TextSub,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Surface(
+                        color = Accent,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.padding(top = 10.dp).clickable { onOpenSettings() },
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.Tune, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Text(
+                                "去设置",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            "我能真的操作这台手机：跑 shell（含 root）、读写文件、点屏幕、输入文字、跨 App 完成任务。",
+            color = TextSub,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(top = 12.dp),
+        )
+        // 构建能力单独一段：这是和"会点屏幕"完全不同的卖点，挤在上句末尾会读漏。
+        Text(
+            "还能在手机里直接编译 APK：内置 JDK 21、Gradle 8.5、Android SDK 与 Maven 依赖，装好构建环境后全程离线可用 —— 改代码、出包、装回手机都能在会话里让它做。",
+            color = TextSub,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        Text(
+            "试试这些",
+            color = TextDim,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(start = 2.dp, top = 20.dp, bottom = 8.dp),
+        )
+        listOf(
+            "看看我现在在哪个应用，屏幕上有什么",
+            "查一下手机内存和存储还剩多少",
+            "把剪贴板内容整理成待办写到文件",
+        ).forEach { s ->
+            Surface(
+                color = Card,
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onPick(s) },
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.ChatBubbleOutline, null, tint = TextDim, modifier = Modifier.size(15.dp))
+                    Text(
+                        s,
+                        color = TextMain,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(start = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- 消息 ---------------- */
+

@@ -1,0 +1,21 @@
+// 与 settings.gradle 保持一致的仓库顺序：本地离线仓(可选) → 国内镜像 → 官方兜底。
+// buildscript 的 classpath（AGP / Kotlin 插件）在配置阶段就要解析，
+// 这里若只写 google() 打头，dl.google.com 解析失败会让整个构建起不来。
+def localMavenRepo = '/opt/maven-repo'
+def hasLocalRepo = new File(localMavenRepo).isDirectory()
+
+buildscript {
+    repositories {
+        if (hasLocalRepo) { maven { url localMavenRepo } }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.2.0'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21'
+        classpath 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.0.21'
+    }
+}

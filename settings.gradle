@@ -1,0 +1,33 @@
+// 仓库顺序：国内镜像优先 → 官方源兜底。
+// 为什么镜像在前：dl.google.com / repo.maven.apache.org 在部分网络环境下
+// 会 "Temporary failure in name resolution" 或 Read timed out，AGP 那一大批
+// jar 全部下载失败时，构建在配置阶段就死了、连错误都看不清。
+// 阿里云镜像走 IPv4，实测稳定；官方源留在最后，镜像缺某个 artifact 时仍能兜住。
+//
+// 本地离线仓 /opt/maven-repo 只在「手机本地自举构建」环境里存在，
+// 开源用户那边没有这个目录，所以做存在性判断，不存在就跳过，不会报错。
+def localMavenRepo = '/opt/maven-repo'
+def hasLocalRepo = new File(localMavenRepo).isDirectory()
+
+pluginManagement {
+    repositories {
+        if (hasLocalRepo) { maven { url localMavenRepo } }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        google()
+        mavenCentral()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        if (hasLocalRepo) { maven { url localMavenRepo } }
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "JiShu"
+include ':app'

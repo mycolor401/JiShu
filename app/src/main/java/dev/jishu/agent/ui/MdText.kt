@@ -1,0 +1,307 @@
+package dev.jishu.agent.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.jishu.agent.core.Markdown
+
+/**
+ * 把 Markdown.parse 的结果渲染成气泡里的排版。
+ *
+ * 排版取向：
+ *  - 中文正文行高给足（22sp），段间 7dp，比「一整段大 Text」更像正常阅读的面板
+ *  - 粗体用 SemiBold 而不是 Bold，浅色底上 Bold 发糊
+ *  - 行内代码用浅浅的灰底 + 深绿字，不抢眼但能一眼分清「这是标识符」
+ *  - 代码块/表格可横向滚，别把气泡顶宽
+ */
+@Composable
+fun MdText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = TextMain,
+    fontSize: TextUnit = 14.5.sp,
+    lineHeight: TextUnit = 22.sp,
+    cursor: Boolean = false,
+) {
+    val blocks = remember(text) { Markdown.parse(text) }
+
+    if (blocks.isEmpty()) {
+        if (text.isNotBlank() || cursor) {
+            Text(if (cursor) "▍" else text, color = color, fontSize = fontSize, lineHeight = lineHeight)
+        }
+        return
+    }
+
+    // 流式光标贴在最后一块正文末尾，避免它自己占一整行
+    var cursorPlaced = false
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        blocks.forEachIndexed { idx, b ->
+            val isLast = idx == blocks.lastIndex
+            val tail = if (isLast && cursor && b is Markdown.MdBlock.Para) " ▍" else ""
+            if (tail.isNotEmpty()) cursorPlaced = true
+
+            when (b) {
+                is Markdown.MdBlock.Para -> ParaText(b, color, fontSize, lineHeight, tail)
+
+                is Markdown.MdBlock.Heading -> {
+                    val size = when (b.level) {
+                        1 -> 18.sp
+                        2 -> 16.5.sp
+                        else -> 15.sp
+                    }
+                    Text(
+                        spans(b.text, b.spans, color, size, FontWeight.Bold),
+                        color = color,
+                        fontSize = size,
+                        lineHeight = size * 1.45f,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = if (idx == 0) 0.dp else 3.dp),
+                    )
+                }
+
+                is Markdown.MdBlock.Item -> Row(Modifier.fillMaxWidth()) {
+                    Text(
+                        b.marker,
+                        color = TextSub,
+                        fontSize = fontSize,
+                        lineHeight = lineHeight,
+                        modifier = Modifier.padding(start = (b.depth * 12).dp).width(if (b.marker.length > 2) 26.dp else 18.dp),
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        Text(
+                            spans(b.text, b.spans, color, fontSize, FontWeight.SemiBold),
+                            color = color,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                is Markdown.MdBlock.Quote -> Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                    Box(Modifier.width(3.dp).height(if (b.text.length > 40) 40.dp else 20.dp).background(Accent.copy(alpha = 0.35f)))
+                    Box(modifier = Modifier.weight(1f)) {
+                        Text(
+                            spans(b.text, b.spans, TextSub, fontSize, FontWeight.SemiBold),
+                            color = TextSub,
+                            fontSize = fontSize,
+                            lineHeight = lineHeight,
+                            modifier = Modifier.fillMaxWidth().padding(start = 9.dp),
+                        )
+                    }
+                }
+
+                is Markdown.MdBlock.Code -> CodeBox(b.lang, b.code)
+
+                is Markdown.MdBlock.Table -> TableBox(b.lines)
+
+                Markdown.MdBlock.Rule -> Box(
+                    Modifier.fillMaxWidth().padding(vertical = 3.dp).height(1.dp).background(Line),
+                )
+            }
+        }
+
+        // 最后一块是代码/表格这类不能挂光标时，单独补一个
+        if (cursor && !cursorPlaced) {
+            Text("▍", color = Accent, fontSize = fontSize, lineHeight = lineHeight)
+        }
+    }
+}
+
+@Composable
+private fun ParaText(b: Markdown.MdBlock.Para, color: Color, fontSize: TextUnit, lineHeight: TextUnit, tail: String) {
+    Text(
+        spans(b.text, b.spans, color, fontSize, FontWeight.SemiBold, tail),
+        color = color,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+    )
+}
+
+/**
+ * 代码块，右上角带独立复制按钮。
+ *
+ * 为什么需要：整条消息的长按复制拿的是「整段回答」（说明文字 + 所有代码块），
+ * 而用户看代码时的真实意图几乎总是「只复制这段代码」。没有这个按钮，
+ * 就只能复制到一大段夹着解释的文字，还得自己从里面抠。
+ *
+ * 复制反馈就地显示「已复制」并在 1.5 秒后恢复，不占用全局提示条——
+ * 代码块可能一次出现好几个，用全局 notice 会互相覆盖。
+ */
+@Composable
+private fun CodeBox(lang: String, code: String) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1500)
+            copied = false
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(CardAlt, RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
+    ) {
+        Column(Modifier.padding(end = 44.dp)) {
+            if (lang.isNotBlank()) {
+                Text(
+                    lang.lowercase(),
+                    color = TextDim,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.padding(bottom = 5.dp),
+                )
+            }
+            // 代码块也改折行：早先 softWrap=false + horizontalScroll，超宽代码/日志被截断、
+            // 要左右滑才看全(和表格一个毛病)。现直接软换行，长行折起来不用滑；
+            // 去掉 horizontalScroll 后 Text 不再被裹进横向滚动容器，外层长按也能选中。
+            Text(
+                code,
+                color = TextMain,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+                fontFamily = FontFamily.Monospace,
+                softWrap = true,
+            )
+        }
+        // 复制按钮固定右上角，不随代码长度移动
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(code))
+                    copied = true
+                }
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+        ) {
+            Text(
+                if (copied) "已复制" else "复制",
+                color = if (copied) Accent else TextSub,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TableBox(lines: List<String>) {
+    // 去掉 |---|:--:| 这种分隔行，它只有排版意义，没有信息量
+    val rows = lines.filterNot { row ->
+        val body = row.replace("|", "").replace(" ", "").replace(":", "").replace("-", "")
+        row.contains("-") && body.isEmpty()
+    }.map { row ->
+        // 拆成单元格：去首尾 | 再按 | 切。真表格才能列对齐、长内容换行，
+        // 早先直接把整行当等宽文本渲染，列对不齐且超宽要左右滑(用户反馈)。
+        row.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
+    }
+    if (rows.isEmpty()) return
+    val cols = rows.maxOf { it.size }.coerceAtLeast(1)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(CardAlt, RoundedCornerShape(12.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+    ) {
+        rows.forEachIndexed { i, cells ->
+            // 每列 weight 均分屏宽：列等宽即对齐，长内容 softWrap 换行，不用左右滑
+            Row(Modifier.fillMaxWidth()) {
+                (0 until cols).forEach { c ->
+                    Text(
+                        cells.getOrElse(c) { "" },
+                        color = if (i == 0) TextMain else TextSub,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Normal,
+                        softWrap = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 3.dp),
+                    )
+                }
+            }
+            if (i == 0 && rows.size > 1) {
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+    }
+}
+
+/** 把纯文本 + 区间样式拼成 AnnotatedString */
+@Composable
+private fun spans(
+    text: String,
+    list: List<Markdown.MdSpan>,
+    color: Color,
+    fontSize: TextUnit,
+    boldWeight: FontWeight,
+    tail: String = "",
+): AnnotatedString {
+    // buildAnnotatedString 的 lambda 不是 @Composable 上下文，先把当前主题色取到局部再进 lambda
+    val dim = TextDim
+    val deep = AccentDeep
+    return buildAnnotatedString {
+        append(text)
+        if (tail.isNotEmpty()) append(tail)
+        list.forEach { s ->
+            val end = s.end.coerceAtMost(text.length)
+            if (s.start >= end) return@forEach
+            val style = when (s.inline) {
+                Markdown.Inline.Bold -> SpanStyle(fontWeight = boldWeight, color = color)
+                Markdown.Inline.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
+                Markdown.Inline.Strike -> SpanStyle(
+                    textDecoration = TextDecoration.LineThrough,
+                    color = dim,
+                )
+                Markdown.Inline.Code -> SpanStyle(
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = fontSize * 0.92f,
+                    background = Color(0xFFF0F2F5),
+                    color = deep,
+                )
+            }
+            addStyle(style, s.start, end)
+        }
+    }
+}

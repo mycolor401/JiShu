@@ -1,0 +1,183 @@
+package dev.jishu.agent.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * 回合执行领域（AppState 拆分第 2 步，也是最大的一块：17 个字段）。
+ *
+ * 它承载「一轮对话正在怎么跑」的全部瞬时状态：流式文本、正在执行的工具、
+ * 轮次进度、耗时时钟。共同特征——**每轮开始重置、每轮结束清空**，
+ * 与会话内容、角色、设置这些长期状态没有任何交叠，所以边界是干净的。
+ *
+ * 拆分方式与 [BalanceState] 不同：这里**不做转发**，UI 直接读 `state.turn.xxx`。
+ *
+ * 为什么换：BalanceState 那套转发每个字段要写 3 行 get/set，17 个字段就是 50 行
+ * 纯样板，而且在 AppState 里留两处真相（字段读写到底落在哪）反而更难查。
+ * 直接暴露 `turn` 属性，调用点改一次 `state.streamingText` → `state.turn.streamingText`，
+ * 之后每次扩展领域都不用再动 AppState 一行。
+ *
+ * 重组收益：流式气泡现在只依赖 `turn` 这一个对象里的字段，与 messages、notice、
+ * balance 等状态彻底脱钩，流式刷新的失效范围进一步收窄。
+ */
+class TurnState(private val scope: CoroutineScope) {
+
+    /* ---------------- 流式输出 ---------------- */
+
+    var streamingText by mutableStateOf("")
+        private set
+    var streamingReasoning by mutableStateOf("")
+        private set
+
+    // 流式增量先攒在缓冲里，按 STREAM_FLUSH_MS 刷一次 Compose 状态。
+    // 每个 token 直接写 state 会让长回答整段重新排版（Text measure 是 O(n)），
+    // 跟随滚动时每帧都在排版几万字，于是掉帧；攒批后 measure 次数直接降一个量级。
+    private val streamBuf = StringBuilder()
+    private val reasonBuf = StringBuilder()
+    private var streamFlushJob: Job? = null
+
+    /** 整个回合是否在跑（发请求 + 工具执行都算）。 */
+    var busy by mutableStateOf(false)
+
+    /* ---------------- 正在执行的工具 ---------------- */
+
+    var runningTool by mutableStateOf("")
+    /** 正在执行的工具的参数摘要：执行中占位卡片要显示它 */
+    var runningToolArgs by mutableStateOf("")
+
+    /**
+     * 本批已宣告、尚未回报完成的工具数（0 = 没有工具在跑）。
+     *
+     * 为什么需要它：并行只读工具是「先把 N 个 ToolStarted 连发出来，全部跑完再逐个 ToolFinished」。
+     * 只留 runningTool 一个单值时，卡片永远只剩最后一个工具的名字和参数，前面几个等于没显示，
+     * 看起来就像整批都卡在那一个工具上。串行批次天然恒为 1，收到第一个 ToolFinished 就归零。
+     */
+    var runningToolCount by mutableStateOf(0)
+
+    /** 当前工具开始时间（0 表示没有工具在跑）：执行中卡片算实时耗时用 */
+    var toolStartedAt by mutableStateOf(0L)
+
+    /* ---------------- 轮次进度 ---------------- */
+
+    /** 长任务进度：当前轮次 / 轮次上限（0 表示未在跑）。用于顶部细进度条与文案 */
+    var progressIteration by mutableStateOf(0)
+    var progressMax by mutableStateOf(0)
+
+    /** 本回合开始时间（0 表示没有回合在跑）：等待条算「已用时」用 */
+    var turnStartedAt by mutableStateOf(0L)
+
+    /**
+     * 一秒一跳的时钟刻度（毫秒时间戳）。
+     *
+     * 为什么单独开一个变量：耗时文案不能靠「每次重组时读一次 System.currentTimeMillis()」——
+     * 那样数字只会在别的状态变化时顺带刷新，长工具静默跑几分钟，界面就一直停在「0s」。
+     * 只有这个 tick 在变，读到它的那一个 Composable 才会每秒重算一次，代价可控。
+     */
+    var clockTick by mutableStateOf(0L)
+        private set
+
+    /** 每秒推进 [clockTick] 的协程；只在回合进行中活着，避免空转耗电 */
+    private var clockJob: Job? = null
+
+    /* ---------------- 单步 / 截断标记 ---------------- */
+
+    /** 单步模式下正在等用户点「继续」 */
+    var stepPaused by mutableStateOf(false)
+
+    /** 正在压缩上下文：防止连点重复压缩（每次都要读全量消息再重写，代价不低） */
+    var compacting by mutableStateOf(false)
+
+    /** 上一轮被轮次上限截断：给「继续」入口用。不挂在 notice 上，因为 notice 会自己消失 */
+    var turnLimitHit by mutableStateOf(false)
+
+    /** 上一轮是否被长度上限截断（显示「继续」入口用，下一轮开始时清掉）。 */
+    var lastTruncated by mutableStateOf(false)
+
+    /* ---------------- 流式缓冲 ---------------- */
+
+    /**
+     * 追加流式增量并按固定间隔批量刷新。
+     * 高频 delta 只进缓冲，不直接写 Compose 状态，避免"每 token 一次重排"。
+     */
+    fun appendStream(text: String, reasoning: Boolean) {
+        if (reasoning) reasonBuf.append(text) else streamBuf.append(text)
+        if (streamFlushJob?.isActive == true) return
+        streamFlushJob = scope.launch {
+            delay(STREAM_FLUSH_MS)
+            flushStream()
+        }
+    }
+
+    /** 把缓冲里的增量刷进 Compose 状态。streamingText 始终是全量文本，这里做的是追加。 */
+    fun flushStream() {
+        if (streamBuf.isNotEmpty()) {
+            streamingText = streamingText + streamBuf
+            streamBuf.setLength(0)
+        }
+        if (reasonBuf.isNotEmpty()) {
+            streamingReasoning = streamingReasoning + reasonBuf
+            reasonBuf.setLength(0)
+        }
+    }
+
+    /** 清空流式状态：必须连缓冲和待刷任务一起清，否则旧内容会在下一轮被刷出来 */
+    fun resetStream() {
+        streamFlushJob?.cancel()
+        streamFlushJob = null
+        streamBuf.setLength(0)
+        reasonBuf.setLength(0)
+        streamingText = ""
+        streamingReasoning = ""
+    }
+
+    /* ---------------- 时钟 ---------------- */
+
+    fun startClock() {
+        clockJob?.cancel()
+        clockTick = System.currentTimeMillis()
+        clockJob = scope.launch {
+            while (isActive) {
+                delay(1000)
+                clockTick = System.currentTimeMillis()
+            }
+        }
+    }
+
+    fun stopClock() {
+        clockJob?.cancel()
+        clockJob = null
+    }
+
+    /** 一轮开始时调用：重置全部轮内状态，避免上一轮的残留串到这一轮。 */
+    fun beginTurn(now: Long) {
+        resetStream()
+        turnStartedAt = now
+        runningToolCount = 0
+        toolStartedAt = 0L
+        progressIteration = 0
+        progressMax = 0
+        turnLimitHit = false
+        lastTruncated = false
+        stepPaused = false
+        startClock()
+    }
+
+    /** 一轮结束时调用：把进度与时钟归零（保留 streamingText，由调用方决定何时 resetStream）。 */
+    fun endTurn() {
+        runningToolCount = 0
+        progressIteration = 0
+        progressMax = 0
+        toolStartedAt = 0L
+        turnStartedAt = 0L
+        stopClock()
+    }
+}
+
+/** 流式文本的批量刷新间隔，见 [TurnState.appendStream] 的注释。 */
+private const val STREAM_FLUSH_MS = 40L

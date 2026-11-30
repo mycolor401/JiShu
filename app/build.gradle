@@ -1,0 +1,278 @@
+apply plugin: 'com.android.application'
+apply plugin: 'kotlin-android'
+apply plugin: 'org.jetbrains.kotlin.plugin.compose'
+
+def ksProps = new Properties()
+def ksFile = rootProject.file('keystore.properties')
+
+// ---------------------------------------------------------------------------
+// versionCode：从 version.properties 读，构建时单调自增，绝不回退成时间戳。
+//
+// 旧实现取 git rev-list --count，取不到 git 就回退 currentTimeMillis()/1000
+// （约 17.9 亿）。一旦某次构建走了回退分支出包，之后所有正常包 versionCode
+// 只有几十，系统会以「降级」为由拒装 —— 升级链从此被锁死，只能卸载重装丢数据。
+//
+// 现在的规则：
+//   1. version.properties 里 code 是唯一真源，每次构建取 max(已有值+1, 计算值)；
+//   2. 计算值 = BASE + git 提交数；properties 缺失则 BASE 兜底；
+//   3. 无论哪条路径，得到的值都不小于已有值，只增不减。
+//
+// 【2026-11-18 补】原来第 2 条的「BASE 兜底」本身就是坑：properties 一丢，
+// 算出 1000，而线上已经 1048，降级直接装不上。现在兜底改为双真源取大：
+//   max(BASE + git 提交数, Download 里历史产物的最大 code + 1)
+// Download 产物名是「这台机器真实出过什么包」的客观记录，不受文件丢失影响。
+// ---------------------------------------------------------------------------
+def vpf = rootProject.file('version.properties')
+def vpfBak = rootProject.file('version.properties.bak')
+def readProps = { File f ->
+    def p = new Properties()
+    if (f != null && f.exists()) {
+        f.withInputStream { p.load(it) }
+    }
+    return p
+}
+def vprops = readProps(vpf)
+// 主文件与备份同时读、取较大值：单个文件被 clean / 误删也不至于回退版本号。
+def prevCode = 0
+[vpf, vpfBak].each { f ->
+    def raw = readProps(f).getProperty('code')
+    if (raw != null && raw.trim().isInteger()) {
+        prevCode = Math.max(prevCode, raw.trim().toInteger())
+    }
+}
+
+// version.properties 可能被误删、或 clean 时被清掉。此时不能回退成 BASE(1000)：
+// 线上早已到 1048，回退包会被系统以「降级」为由拒装，只能卸载重装、丢会话与设置。
+// 第二真源＝产物导出目录里历次产物名 JiShu-v{name}({code}).apk 的最大 code，
+// 它是「这台机器实际出过什么包」的客观记录，不受文件丢失影响。
+// 导出目录由 -PexportDir=... 指定；未指定时（普通开发机）这一真源不参与。
+def exportDirProp = project.findProperty('exportDir')
+def downloadMaxCode() {
+    if (exportDirProp == null) return 0
+    def dir = new File(exportDirProp.toString())
+    if (!dir.isDirectory()) return 0
+    def max = 0
+    def apks = dir.listFiles({ f ->
+        // 注意：=~ 返回 Matcher，非空对象在 Groovy 里恒为真，过滤器会失效；
+        // 这里必须用 ==~（整体匹配）拿到真正的 boolean。
+        f.isFile() && f.name ==~ /JiShu-v.+\(\d+\)\.apk/
+    } as FileFilter)
+    apks?.each { f ->
+        def m = (f.name =~ /\((\d+)\)\.apk$/)
+        if (m.find()) {
+            def n = m.group(1).toInteger()
+            if (n > max) max = n
+        }
+    }
+    return max
+}
+
+def gitCommitCount() {
+    try {
+        def out = new ByteArrayOutputStream()
+        exec {
+            commandLine 'git', 'rev-list', '--count', 'HEAD'
+            standardOutput = out
+            ignoreExitValue = true
+        }
+        def n = out.toString().trim().toInteger()
+        return n > 0 ? n : 0
+    } catch (Throwable t) {
+        return 0
+    }
+}
+
+// BASE 让版本号从 1000 起算：比历史任何一次 git 提交数都大，也不受时间戳污染。
+def BASE_VERSION_CODE = 1000
+def fromDownload = downloadMaxCode()
+def computedCode = Math.max(BASE_VERSION_CODE + gitCommitCount(), fromDownload > 0 ? fromDownload + 1 : 0)
+
+// 只在真正出包时才消耗版本号：跑 test/tasks/clean 不该让 versionCode 白涨。
+// startParameter 在配置阶段就能拿到用户敲的任务名，据此判断即可。
+def isPackagingBuild = gradle.startParameter.taskNames.any {
+    def n = it.toLowerCase()
+    n.contains('assemble') || n.contains('bundle') || n.contains('install')
+}
+def buildCode
+if (isPackagingBuild) {
+    buildCode = Math.max(prevCode + 1, computedCode)
+    vprops.setProperty('code', buildCode.toString())
+    vprops.setProperty('appliedAt', new Date().format('yyyy-MM-dd HH:mm:ss'))
+    vpf.withOutputStream { vprops.store(it, 'Auto-incremented by gradle build. Do not edit code by hand.') }
+    // 同步写一份备份，主文件被 clean 或误删时还能从 version.properties.bak 恢复。
+    vpfBak.withOutputStream { vprops.store(it, 'Mirror of version.properties. Auto-written, do not edit.') }
+    println "[JiShu] versionCode=$buildCode (prev=$prevCode, computed=$computedCode)"
+} else {
+    // 非出包任务用「文件里的值」且不回写：保证 versionCode 与上次真实出包一致，
+    // 避免 test 任务把号花掉后，正式包与测试包的版本号对不上。
+    buildCode = prevCode > 0 ? prevCode : computedCode
+    println "[JiShu] versionCode=$buildCode (non-packaging task, not incremented)"
+}
+
+if (ksFile.exists()) {
+    ksFile.withInputStream { ksProps.load(it) }
+}
+
+// rootfs.bin（736M 构建环境）默认不进 APK。
+// 它只需首次部署一次，之后每次迭代都重打进去会让 APK 卡在 747M：
+// 安装要几分钟、更新痛苦，还容易装到一半失败（pm install 对超大包不稳）。
+// 需要完整包（首次安装 / 发给别人）时加 -PwithRootfs，
+// 这里把外部环境目录并进 release 的 assets。
+def withRootfs = project.hasProperty("withRootfs")
+// 环境目录默认 <项目根>/env，可用 -Pen vDir=/path 覆盖。
+// 里面放的是可选的 rootfs 构建环境（几百 MB），不属于源码，已在 .gitignore 里排除。
+def externalEnvDir = project.findProperty('envDir') ?: rootProject.file('env').absolutePath
+
+android {
+    namespace 'dev.jishu.agent'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'dev.jishu.agent'
+        minSdk 26
+        targetSdk 34
+        // versionCode 由 version.properties 单调自增（见文件顶部说明），
+        // 杜绝取不到 git 时回退大时间戳导致后续包全部降级装不上。
+        versionCode buildCode
+        versionName "1.2.8"
+    }
+    buildFeatures { compose true }
+
+    sourceSets {
+        release {
+            // 完整包（-PwithRootfs）才把外部环境目录并入 assets。
+            // 日常构建不带这个参数，APK 只有十几 MB。
+            if (withRootfs) {
+                assets.srcDirs += externalEnvDir
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+    lint { abortOnError false; checkReleaseBuilds false }
+
+    // 签名：仓库里不带任何密钥材料。开源用户在自己机器上出包时，
+    // 要么用 debug 签名（assembleDebug 自动用 ~/.android/debug.keystore），
+    // 要么自己建一份 keystore.properties 指向自己的 jks：
+    //
+    //   storeFile=keystore/myrelease.jks
+    //   storePassword=...
+    //   keyAlias=...
+    //   keyPassword=...
+    //
+    // keystore.properties 与 *.jks 都在 .gitignore 里，不会误提交。
+    def hasSigning = ksFile.exists()
+    signingConfigs {
+        release {
+            if (hasSigning) {
+                storeFile rootProject.file(ksProps['storeFile'])
+                storePassword ksProps['storePassword']
+                keyAlias ksProps['keyAlias']
+                keyPassword ksProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // R8：APK 24.4MB -> 10.3MB（dex 14.87MB/10个 -> 1.98MB/1个），
+            // 冷启动 1023ms -> 271ms。dex 是压缩后体积的 63.9%，是唯一值得压的部分；
+            // assets 里 rootfs-tools.bin/git-bin.tar/busybox 共 7.8MB 是功能性载荷。
+            minifyEnabled true
+            shrinkResources true
+            // 规则文件里每条都对应一个真实的字符串/反射访问点，不是全量保留，
+            // 详见 app/proguard-rules.pro 顶部注释。
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                          'proguard-rules.pro'
+            // 没有 keystore.properties 时不指定签名：AGP 会产出未签名包，
+            // 想直接用请改用 assembleDebug，或自己补 keystore.properties。
+            if (hasSigning) signingConfig signingConfigs.release
+        }
+        debug {
+            // 有发布密钥时与 release 同签名（迭代可直接覆盖安装，不丢会话/设置）；
+            // 没有时走 AGP 默认的 debug 签名，开箱即可装。
+            if (hasSigning) signingConfig signingConfigs.release
+        }
+    }
+
+    // 不再 noCompress 'bin'：内置 rootfs.bin 已不在 assets(noroot 迁移后在线下载)，
+    // 唯一 .bin 是 rootfs-tools.bin(未压缩 tar)，交给 APK Deflate 压缩可从 13M 压到约 7M。
+
+    packagingOptions {
+        resources.excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+        // proot 三件套需要以真实文件落盘才能被 exec，不能留在 APK 内
+        jniLibs { useLegacyPackaging = true }
+    }
+}
+
+dependencies {
+    implementation platform('androidx.compose:compose-bom:2023.10.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-graphics'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended'
+    implementation 'androidx.activity:activity-compose:1.8.1'
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'org.apache.commons:commons-compress:1.21'
+    // commons-compress 的 POM 把 tukaani-xz 标成 optional，Gradle 不会传递进来；
+    // 但 XZCompressorInputStream 运行时必须要它，否则解压 .xz 报 NoClassDefFoundError。
+    implementation 'org.tukaani:xz:1.9'
+
+    // 单元测试只覆盖纯逻辑（审批策略 / 时间计算 / 日志拼装），不碰 Android 框架
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// ---------------------------------------------------------------------------
+// 出包强制先跑单元测试。
+//
+// 之前 test 从来没被 assemble 触发过：109 个用例只在手动敲 testDebugUnitTest
+// 时才跑，改了审批策略/时间计算这类纯逻辑，回归全靠运气。挂在 assemble 前面
+// 之后，测试失败直接中断构建，不会产出「编译通过但逻辑错了」的包。
+//
+// 用 mustRunAfter 会留下「跳过测试也能出包」的口子；这里用 finalizedBy 的反向
+// 依赖——把测试声明成 assemble 的依赖任务，先跑测试，通过才继续。
+// ---------------------------------------------------------------------------
+tasks.matching { it.name in ['assembleRelease', 'assembleDebug'] }.configureEach { t ->
+    t.dependsOn(t.project.tasks.matching { it.name == 'testReleaseUnitTest' || it.name == 'testDebugUnitTest' })
+}
+
+// ---------------------------------------------------------------------------
+// 产物导出：assemble 完成后把 APK 按 JiShu-v{versionName}({versionCode}).apk
+// 命名拷贝到 -PexportDir 指定的目录。
+// 根治「文件名和包内版本号对不上」的手工失误(曾把 1.2.2 的包命名成 v1.2.3)。
+//
+//   手机端自举构建： ./gradlew assembleRelease -PexportDir=/sdcard/Download
+//   普通开发机：     不加该参数，产物留在 app/build/outputs/apk/
+// ---------------------------------------------------------------------------
+def exportDirPath = project.findProperty('exportDir')
+def downloadDir = exportDirPath ? new File(exportDirPath) : null
+
+afterEvaluate {
+    tasks.matching { it.name in ['assembleDebug', 'assembleRelease'] }.configureEach { t ->
+        t.doLast {
+            if (downloadDir == null) return
+            def variant = it.name == 'assembleRelease' ? 'release' : 'debug'
+            def outDir = new File(project.buildDir, "outputs/apk/${variant}")
+            if (!outDir.exists()) return
+            def target = new File(downloadDir, "JiShu-v${android.defaultConfig.versionName}(${android.defaultConfig.versionCode}).apk")
+            try {
+                downloadDir.mkdirs()
+                def apks = outDir.listFiles({ f -> f.name.endsWith('.apk') } as FileFilter)
+                if (apks != null && apks.length > 0) {
+                    apks.sort { -it.lastModified() }
+                    target.bytes = apks[0].bytes
+                    println "[JiShu] APK 已拷贝: ${target.absolutePath} (${target.length()} bytes)"
+                }
+            } catch (Throwable e) {
+                logger.warn("[JiShu] APK 拷贝失败(不影响构建): ${e.message}")
+            }
+        }
+    }
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="jishu_bg">#FFEEF0F3</color>
+    <color name="jishu_card">#FFFFFFFF</color>
+    <color name="jishu_accent">#FF00A870</color>
+    <color name="ic_launcher_bg">#FF00A06C</color>
+</resources>

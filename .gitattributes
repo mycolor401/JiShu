@@ -1,0 +1,36 @@
+# 默认：文本文件统一 LF，避免 Windows 贡献者带进 CRLF 污染 diff
+* text=auto eol=lf
+
+# 二进制：禁止行尾转换与文本 diff，否则 git 会尝试"修复"这些文件导致损坏
+*.bin        binary
+*.so         binary
+*.jar        binary
+*.jks        binary
+*.keystore   binary
+*.apk        binary
+*.dex        binary
+*.png        binary
+*.webp       binary
+*.jpg        binary
+*.ttf        binary
+*.otf        binary
+
+# assets 里的三个功能性二进制载荷（busybox / git / build-tools）
+app/src/main/assets/busybox        binary
+app/src/main/assets/git-bin.tar.gz binary
+app/src/main/assets/rootfs-tools.bin binary
+app/src/main/assets/vd_daemon.dex   binary
+
+# shell 脚本必须 LF，否则在 Android/容器里 exec 报 "bad interpreter"
+*.sh       text eol=lf
+gradlew    text eol=lf
+
+# Windows 批处理必须 CRLF，改成 LF 会导致 cmd.exe 解析异常
+*.bat      text eol=crlf
+*.cmd      text eol=crlf
+
+# Gradle wrapper jar 是唯一允许入库的 jar（官方分发包）
+gradle/wrapper/gradle-wrapper.jar binary
+
+# 这些是自动生成/第三方文件，折叠在 GitHub diff 里不展开
+tools/legacy/build-release.log linguist-generated=true

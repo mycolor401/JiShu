@@ -1,0 +1,45 @@
+JiShu（机枢）
+Copyright 2026 The JiShu Authors
+
+This product includes software developed at the JiShu project
+(https://github.com/<your-account>/JiShu).
+
+---------------------------------------------------------------------------
+Bundled third-party components
+---------------------------------------------------------------------------
+
+1. AndroidX / Jetpack Compose / Kotlin standard library
+   Copyright The Android Open Source Project, JetBrains s.r.o.
+   Apache License 2.0
+
+2. OkHttp, Okio
+   Copyright Square, Inc.
+   Apache License 2.0
+
+3. Apache Commons Compress
+   Copyright The Apache Software Foundation
+   Apache License 2.0
+
+4. XZ for Java (org.tukaani:xz)
+   Public domain
+
+5. busybox (app/src/main/assets/busybox)
+   Static arm64 build, GPLv2. Source available at https://busybox.net/
+   Distributed here as an unmodified binary payload required at runtime.
+
+6. proot / talloc / libandroid-shmem (app/src/main/jniLibs/arm64-v8a/)
+   proot is GPLv2, talloc is LGPLv3. Source available from the respective
+   upstream projects (https://proot-me.github.io/, https://talloc.samba.org/).
+   Distributed as unmodified binaries required at runtime.
+
+7. Git for arm64 (app/src/main/assets/git-bin.tar.gz)
+   GPLv2. Source available at https://git-scm.com/
+
+8. Android SDK build-tools fragments (app/src/main/assets/rootfs-tools.bin)
+   aapt/aapt2/zipalign/aidl from the Android Open Source Project.
+   Apache License 2.0
+
+Note: components under GPLv2/LGPLv3 are included as separate, unmodified
+executable payloads that the application invokes at runtime; they do not
+link against JiShu's own code. If you redistribute a modified build, keep
+the corresponding source availability for these components.

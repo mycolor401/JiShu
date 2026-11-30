@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      浅色主题：状态栏与页面同色，图标用深色。
+      注意：android:windowLightNavigationBar 是 API 27 才有的属性，
+      写在 values/ 下会让 minSdk 26 的机器解析时报 NewApi 错误，
+      所以公共部分放 Base.Theme.JiShu，API 27+ 的属性放 values-v27/themes.xml。
+    -->
+    <style name="Base.Theme.JiShu" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/jishu_bg</item>
+        <item name="android:statusBarColor">@color/jishu_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/jishu_bg</item>
+        <item name="android:colorAccent">@color/jishu_accent</item>
+    </style>
+
+    <!-- 默认（API 26）：导航栏图标跟随系统，不做浅色处理 -->
+    <style name="Theme.JiShu" parent="Base.Theme.JiShu" />
+</resources>

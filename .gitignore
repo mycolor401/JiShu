@@ -1,0 +1,51 @@
+# ---- 构建产物 ----
+build/
+app/build/
+.gradle/
+.gradle-tmp/
+.kotlin/
+local.properties
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# ---- 签名材料：绝不允许入库 ----
+keystore/
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# ---- 运行时密钥 / 用户数据 ----
+github.token
+*.token
+secrets.properties
+memory.json
+memory.json.bak.*
+
+# ---- 编辑器与系统垃圾 ----
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# ---- 手工备份：历史遗留，统一交给 git 管理 ----
+*.bak
+*.bak-*
+*.bak2
+*.bak3
+*.orig
+*.rej
+version.properties.bak
+app/src/main/assets/skills.bak/
+
+# ---- 临时/草稿 ----
+.tmp_*
+*.log
+!tools/legacy/build-release.log
