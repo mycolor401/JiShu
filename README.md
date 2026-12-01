@@ -1,5 +1,9 @@
 # 机枢 JiShu
 
+[![Download](https://img.shields.io/github/v/release/mycolor401/JiShu?label=%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88&color=2ea44f&style=for-the-badge)](https://github.com/mycolor401/JiShu/releases/latest)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge)](LICENSE)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B%20%C2%B7%20arm64--v8a-3ddc84.svg?style=for-the-badge)](https://github.com/mycolor401/JiShu/releases/latest)
+
 **一台 Android 手机上的端侧智能体。** 它不是聊天框，是能真的操作这台手机的系统级代理：
 读屏幕、点控件、跑 shell、装 Linux 容器、编 APK、跨应用发消息。
 
@@ -7,6 +11,18 @@
 - 平台：Android 8.0+（minSdk 26），目标 API 34，仅 arm64-v8a
 - 依赖：无后端。所有推理都走你自己配的模型端点（DeepSeek / OpenAI / Anthropic / 通义 / 智谱 / 火山 / 本地 Ollama……）
 - 网络：只在调用模型和下载环境包时联网，无遥测、无上报
+
+## 下载安装
+
+**点上面的绿色徽章，或直接进 [Releases](https://github.com/mycolor401/JiShu/releases/latest) 下载 APK。**
+
+装完有三件事必须做，否则功能残废：
+
+1. **开启无障碍服务**（设置 → 无障碍 → 机枢）——读屏点屏的核心，不开这台手机就只能聊天
+2. **授予悬浮窗权限**——审批弹窗要用，不给的话工具调用流程会卡住
+3. **填模型端点**（设置 → 模型）——没后端，不填就没法用
+
+root 可选：只有 `sh` 工具在 `root=true` 时需要 su，其余功能不依赖。
 
 ```
 131 个 Kotlin 文件 / 38,352 行主代码 / 17 个单测 1,928 行
