@@ -5,6 +5,38 @@
 
 ## 1.2.8
 
+### 会话级模型绑定：判定口径收敛为一份实现（code 1231）
+
+「本会话该用哪个模型」原来有两份各写一遍的等价实现——引擎发请求用
+`AgentEngine.profileFor`，界面判能力用 `AppState.effectiveProfile`。看着一模一样，
+但它们是两次独立的实现，改一处忘一处就会长出这类查不出来的问题：
+
+- 界面按 A 档案判断「不支持图片」，引擎实际用支持图片的 B 发请求 → 用户白白放弃附图
+- 思考档位的协议提示按全局档案算 → 会话绑 anthropic 时提示反了
+- 余额去查全局那家厂商 → 显示的是另一家的余额，用户拿它当本会话花费看
+
+现在抽成纯函数 `core/SessionModel.kt` 的 `resolveSessionProfile()`，引擎、界面、
+余额查询三处共用同一行代码。规则按序短路：
+
+1. 会话未绑定 → 跟随全局
+2. 绑定的档案还在 → 用那个
+3. 绑定的档案被删了 → 回落全局
+
+规则 3 不是容错好看：`model_profile` 存的是档案 id，档案用户能随手删，删完库里就留着
+悬空 id，没有回落会在这里抛异常或拿到空档案。界面用 `isBindingDangling()` 区分
+「跟随全局」和「原模型被删了」——后者要提示用户，否则他会以为自己的选择还在，
+实际早被静默换掉了。
+
+- 新增 `core/SessionModel.kt`（49 行）、`test/core/SessionModelTest.kt`（76 行，
+  钉死空 / 命中 / 悬空 / 档案全删四种情形）
+- `SessionRepo.SessionMeta` 增加 `modelProfile` 字段，`listSessions` 的 SQL 带上
+  `model_profile` 列，列表页可显示每个会话用哪个模型
+- `BackupManager` 备份与恢复带上会话的模型绑定
+- `AgentEngine` / `AppState` / `BalanceState` / `ChatSession` / `ChatScreen` /
+  `SettingsScreen` 改为共用 `resolveSessionProfile`
+
+### 提示词层（code 1228）
+
 - 提示词层增加「反元评论」硬规则：禁止在交付物前加自我评估、禁止用「留白更有张力」
   之类的说法降级输出密度
 - 输出风格层增加创作例外：小说/剧本类交付不受「简洁、短句、列表」约束
