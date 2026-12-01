@@ -35,6 +35,9 @@ object BackupManager {
                 put("id", s.id)
                 put("title", s.title)
                 put("updatedAt", s.updatedAt)
+                // 会话绑定的模型档案：不导出的话「导回去全变跟随全局」，
+                // 用户为每个会话单独挑的模型在恢复后无声消失
+                put("modelProfile", s.modelProfile)
                 put("messages", msgs)
             })
         }
@@ -91,11 +94,17 @@ object BackupManager {
                 skipped++
                 continue
             }
+            // 绑定的档案必须真实存在：老备份没有该字段读成空串；
+            // 万一档案没跟着导进来（用户在备份里删过），置空回落全局，不留悬空 id
+            val boundProfile = so.optString("modelProfile")
+                .takeIf { it.isNotBlank() && prefs.profiles.any { p -> p.id == it } }
+                .orEmpty()
             repo.importSession(
                 id = sid,
                 title = so.optString("title").ifBlank { "导入会话" },
                 updatedAt = so.optLong("updatedAt", System.currentTimeMillis()),
                 messages = parseMessages(so.optJSONArray("messages")),
+                modelProfile = boundProfile,
             )
             imported++
         }

@@ -9,6 +9,7 @@ captures/
 *.apk
 *.aab
 *.ap_
+# 注意：.dex 默认排除，但 assets 里有一个是源码产物、必须入库（见文件末尾豁免）
 *.dex
 
 # ---- 签名材料：绝不允许入库 ----
@@ -48,4 +49,8 @@ app/src/main/assets/skills.bak/
 # ---- 临时/草稿 ----
 .tmp_*
 *.log
-!tools/legacy/build-release.log
+
+# ---- 例外：这些是源码产物，必须入库 ----
+# 虚拟屏 daemon 的 dex。Gradle 不编译它，由 tools/build_vd_daemon.sh 从
+# tools/vd_daemon/*.java 生成，APK 运行时直接加载。
+!app/src/main/assets/vd_daemon.dex

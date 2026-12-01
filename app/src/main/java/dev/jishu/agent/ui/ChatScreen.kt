@@ -136,6 +136,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.Attachment
+import dev.jishu.agent.core.isBindingDangling
 import java.util.Locale
 import dev.jishu.agent.core.Attachments
 import dev.jishu.agent.core.Images
@@ -722,7 +723,7 @@ fun ChatScreen(state: AppState) {
             onDismissRequest = { showModelPick = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("切换模型", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("本会话模型", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                     // 最近用过的排前面：模型一多，按配置顺序排等于每次都要在十几项里找同一个
@@ -731,18 +732,65 @@ fun ChatScreen(state: AppState) {
                         if (it.id in recent) recent.indexOf(it.id)
                         else recent.size + state.prefs.profiles.indexOf(it)
                     }
-                    // 「当前」以本会话生效模型为准；会话绑定失效时回落全局，和引擎的实际选择保持一致
-                    val effective = state.sessionModelId
-                        .takeIf { id -> state.prefs.profiles.any { it.id == id } }
-                        ?: state.prefs.activeProfileId
+                    // 三分支定「当前」：
+                    //  1) 会话绑了且档案还在 → 高亮那一项
+                    //  2) 会话没绑（空串）      → 高亮「跟随全局」
+                    //  3) 会话绑了但档案已删    → 高亮「跟随全局」，并在下方提示原模型没了
+                    val boundId = state.sessionModelId
+                    // 与引擎/AppState 共用 core.resolveSessionProfile 的同一套判定，
+                    // 弹窗高亮的「本会话」必须就是实际发请求用的那个档案
+                    val dangling = isBindingDangling(boundId, state.prefs.profiles)
+                    val boundValid = boundId.isNotBlank() && !dangling
+                    val followsGlobal = boundId.isBlank()
+                    val globalName = state.prefs.activeProfile.name
+
+                    // 「跟随全局」伪条目：解绑的唯一入口。没有它，绑过之后就只能绑另一个档案，
+                    // 再也回不到「跟着全局默认走」的状态。
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (followsGlobal || dangling) AccentSoft else Color.Transparent)
+                            .clickable {
+                                state.switchSessionModel("")
+                                showModelPick = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "跟随全局",
+                                color = if (followsGlobal || dangling) AccentDeep else TextMain,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                "全局默认：$globalName",
+                                color = TextDim, fontSize = 11.sp, maxLines = 1,
+                            )
+                        }
+                        if (followsGlobal || dangling) JChip("当前", Color.White, AccentDeep)
+                    }
+
+                    if (dangling) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "原来绑定的模型档案已被删除，本会话已回落到全局默认",
+                            color = Warn, fontSize = 11.sp, lineHeight = 15.sp,
+                        )
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
                     ordered.forEach { p ->
-                        val on = p.id == effective
+                        val on = boundValid && p.id == boundId
+                        val isGlobalDefault = p.id == state.prefs.activeProfileId
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (on) AccentSoft else Color.Transparent)
-                                .clickable { state.switchModel(p.id); showModelPick = false }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .clickable { state.switchSessionModel(p.id); showModelPick = false }
+                                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -754,7 +802,28 @@ fun ChatScreen(state: AppState) {
                                 )
                                 Text(p.model, color = TextDim, fontSize = 11.sp, maxLines = 1)
                             }
-                            if (on) JChip("当前", Color.White, AccentDeep)
+                            if (on) JChip("本会话", Color.White, AccentDeep)
+                            // 「设为默认」只改全局，不动本会话绑定。放在行尾而不是合并进点击：
+                            // 两个动作影响范围差一个数量级，混在一次点击里迟早误伤。
+                            if (!isGlobalDefault) {
+                                Text(
+                                    "设为默认",
+                                    color = AccentDeep,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            state.switchGlobalModel(p.id)
+                                            showModelPick = false
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            } else {
+                                Text(
+                                    "默认", color = TextDim, fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -804,10 +873,13 @@ fun ChatScreen(state: AppState) {
                         }
                     }
                     // 协议层不生效时说实话：切了档位请求体没变，光靠界面勾选会给假预期
-                    if (!Thinking.effective(state.prefs.activeProfile.apiType)) {
+                    // 用本会话生效的档案：会话绑 anthropic、全局 openai 时，
+                    // 读全局会把提示说反（该提示的不提示，不该提示的瞎提示）
+                    val apiType = state.effectiveProfile().apiType
+                    if (!Thinking.effective(apiType)) {
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            "当前档案是 " + state.prefs.activeProfile.apiType + " 协议，思考档位对它不生效。",
+                            "本会话模型是 " + apiType + " 协议，思考档位对它不生效。",
                             color = TextSub,
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
@@ -893,6 +965,11 @@ fun ChatScreen(state: AppState) {
                 }
             },
             characters = state.chars.characters,
+            // 空串 = 该会话跟随全局，直接显示全局当前模型名，让「跟随」在列表里也是可见的
+            modelNameOf = { id ->
+                state.prefs.profiles.firstOrNull { it.id == id }?.name
+                    ?: state.prefs.activeProfile.name
+            },
             onCompact = { showSessions = false; state.compressNow() },
             onNew = { showSessions = false; state.newSession() },
             onClose = { showSessions = false },

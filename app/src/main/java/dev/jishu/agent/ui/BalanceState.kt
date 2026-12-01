@@ -32,6 +32,14 @@ class BalanceState(
     private val prefs: Prefs,
     private val scope: CoroutineScope,
     private val now: () -> Long = { System.currentTimeMillis() },
+    /**
+     * 余额该查哪个档案。默认取全局，AppState 传入「本会话实际生效的档案」。
+     *
+     * 为什么不用 prefs.activeProfile：会话绑了别家模型（比如全局 DeepSeek、会话里换成
+     * 某家 Anthropic 兼容端点）时，余额会去查错厂商——要么查不到，要么更糟：
+     * 显示的是另一家的余额，用户拿它当本会话的花费看。
+     */
+    private val profileProvider: () -> dev.jishu.agent.core.ModelProfile = { prefs.activeProfile },
 ) : BalanceFields {
 
     override var balance by mutableStateOf<BalanceClient.Balance?>(null)
@@ -41,14 +49,14 @@ class BalanceState(
     /** 上次成功查询的时间戳；30 秒节流用。 */
     override var balanceAt by mutableStateOf(0L)
 
-    override fun balanceSupported(): Boolean = BalanceClient.supports(prefs.activeProfile.baseUrl)
+    override fun balanceSupported(): Boolean = BalanceClient.supports(profileProvider().baseUrl)
 
     /**
      * 刷新余额。默认 30 秒内不重复请求，避免进页面就刷、每轮对话又刷把接口打爆。
      * 失败不清空已有数值，只把原因放到 balanceError 里让界面提示。
      */
     override fun refreshBalance(force: Boolean) {
-        val prof = prefs.activeProfile
+        val prof = profileProvider()
         if (!BalanceClient.supports(prof.baseUrl)) {
             balance = null
             balanceError = ""

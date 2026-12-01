@@ -19,7 +19,9 @@ import dev.jishu.agent.core.ApprovalRequest
 import dev.jishu.agent.core.CrashGuard
 import dev.jishu.agent.core.AskBus
 import dev.jishu.agent.core.ChatMessage
+import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.resolveSessionProfile
 import dev.jishu.agent.core.COMPACT_NO_SAFE_CUT
 import dev.jishu.agent.core.COMPACT_TOO_FEW
 import dev.jishu.agent.runtime.Scheduler
@@ -176,7 +178,9 @@ class AppState(val ctx: Context) {
      * 转发写法调用点完全一样（state.balance / state.refreshBalance()），
      * 且 State 对象本身可以在别处独立构造、单测。
      */
-    val balanceState = BalanceState(prefs, scope)
+    // lambda 延迟求值：构造到这里时 sessionModelId 还没赋初值，
+    // 传值会固化成「全局档案」；传 lambda 则每次查余额都现取本会话生效档案
+    val balanceState = BalanceState(prefs, scope, profileProvider = { effectiveProfile() })
 
 
     // 冷启动懒加载：ProotEnv/EngineLog/角色 seed 全是重活(解压 busybox、翻 assets、
@@ -669,19 +673,52 @@ class AppState(val ctx: Context) {
 
 
     /**
-     * 切到某个已保存的模型档案（对话页顶部直接切，不必跑设置页）。
+     * 只切**本会话**的模型，不动全局默认。
      *
-     * 两件事同时做：
-     *  1) 改全局当前档案 —— 新建的会话从这里继承默认模型；
-     *  2) 把这个选择绑到当前会话 —— 回头翻旧会话时，它仍用当时那个模型，不会被你后来换的模型改掉口径。
-     * 也就是「全局是默认值，会话是就近覆盖」。
+     * 对话页顶栏 chip 走这条：用户在某个会话里换模型，本意是「这个会话换个脑子」，
+     * 不是「以后所有会话都换成它」。旧实现顺手改了全局档案，导致切换一个会话
+     * 会把所有跟随全局的会话一起换掉——每会话独立模型就名存实亡了。
+     *
+     * @param id 档案 id；传空串表示解绑，回到「跟随全局」
      */
-    fun switchModel(id: String) {
+    fun switchSessionModel(id: String) {
+        val target = if (id.isBlank()) "" else id
+        if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, target) }
+        sessionModelId = target
+        if (target.isNotBlank()) prefs.touchRecentProfile(target)
+        shell.bumpConfigVersion()
+        refreshSessions()
+    }
+
+    /**
+     * 改全局默认档案：影响所有「跟随全局」的会话，以及之后新建的会话。
+     *
+     * 与 [switchSessionModel] 分开之后，两条语义各自的入口都直白：
+     * 对话页 = 只改这个会话；设置页 / 弹窗里的「设为默认」= 改全局。
+     */
+    fun switchGlobalModel(id: String) {
+        if (id.isBlank()) return
         prefs.selectProfile(id)
         prefs.touchRecentProfile(id)
-        if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, id) }
-        sessionModelId = id
         shell.bumpConfigVersion()
+    }
+
+    /**
+     * 档案被删后清理所有指向它的会话绑定，并把当前会话的内存态一起纠正。
+     *
+     * 只改库不纠正 [sessionModelId] 会留下更隐蔽的问题：库里的绑定已经清空，
+     * 但当前会话的 chip 仍显示被删掉的模型名，直到重启或切会话才恢复——
+     * 这期间用户看到的模型名和实际发请求用的模型不是同一个。
+     *
+     * @return 受影响的会话数
+     */
+    fun clearProfileBindings(profileId: String): Int {
+        if (profileId.isBlank()) return 0
+        val n = runCatching { repo.clearModelBinding(profileId) }.getOrDefault(0)
+        if (sessionModelId == profileId) sessionModelId = ""
+        shell.bumpConfigVersion()
+        refreshSessions()
+        return n
     }
 
     /**
@@ -695,6 +732,17 @@ class AppState(val ctx: Context) {
 
     private fun refreshSessionModel() {
         sessionModelId = runCatching { repo.sessionBindings(session.sessionId).modelProfile }.getOrDefault("")
+    }
+
+    /**
+     * 当前会话**实际生效**的模型档案：会话绑定优先，空或档案已失效则回落全局。
+     *
+     * 与 [dev.jishu.agent.agent.AgentEngine.profileFor] 严格同口径——两处若不一致，
+     * 就会重现「界面按 A 判断能力、引擎实际用 B 发请求」这类鬼故事
+     * （图片开关误报、思考档位提示反了、余额查的是另一家）。
+     */
+    fun effectiveProfile(): ModelProfile {
+        return resolveSessionProfile(sessionModelId, prefs.profiles, prefs.activeProfile)
     }
 
     /** 当前会话实际生效的模型名：优先会话绑定，绑定失效则回落到全局。 */
@@ -1737,6 +1785,8 @@ class AppState(val ctx: Context) {
             val out = runCatching {
                 val sb = StringBuilder()
                 val client = dev.jishu.agent.llm.OpenAiClient(prefs)
+                // 跟随本会话的模型：翻译是会话内的辅助请求，用别的厂商去翻自己的思考
+                // 既可能没有对应端点，也可能因为人设差异翻得跑偏
                 client.stream(
                     listOf(
                         dev.jishu.agent.core.ChatMessage(
@@ -1747,6 +1797,7 @@ class AppState(val ctx: Context) {
                         dev.jishu.agent.core.ChatMessage(dev.jishu.agent.core.Role.USER, raw),
                     ),
                     emptyList(),
+                    effectiveProfile(),
                 ).collect { ev ->
                     if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
                 }
@@ -2251,7 +2302,9 @@ class AppState(val ctx: Context) {
             shell.notice = "请先在「设置」里填写 API 地址、密钥和模型"
             return
         }
-        if (images.isNotEmpty() && !prefs.activeProfile.vision) {
+        // 按本会话实际生效的档案判断图片能力：会话绑了视觉模型、全局是纯文本时，
+        // 读 prefs.activeProfile 会谎报「不支持图片」，让用户白白放弃附图
+        if (images.isNotEmpty() && !effectiveProfile().vision) {
             shell.notice = "当前模型未标记为「支持图片」，图片可能被忽略；可在设置里为该模型打开图片开关"
         } else {
             shell.notice = ""

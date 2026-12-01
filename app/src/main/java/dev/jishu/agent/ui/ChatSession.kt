@@ -183,6 +183,13 @@ internal fun SessionDialog(
     onRename: (Long, String) -> Unit,
     onBindRole: (Long, String) -> Unit,
     characters: List<CharacterCard>,
+    /**
+     * 档案 id → 显示名。空串（未绑定）返回全局默认名。
+     *
+     * 由调用方传 lambda 而不是在这里读 prefs：SessionDialog 是纯展示组件，
+     * 让它认识 Prefs 会把「模型档案在哪」这件事散到 UI 各处。
+     */
+    modelNameOf: (String) -> String,
     onCompact: () -> Unit,
     onNew: () -> Unit,
     onClose: () -> Unit,
@@ -245,7 +252,8 @@ internal fun SessionDialog(
                                             maxLines = 1,
                                         )
                                         Text(
-                                            "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条",
+                                            "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条 · " +
+                                                modelNameOf(s.modelProfile),
                                             color = TextDim,
                                             fontSize = 11.sp,
                                             maxLines = 1,

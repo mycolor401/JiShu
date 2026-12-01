@@ -296,7 +296,17 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 14) {
     }
 }
 
-data class SessionMeta(val id: Long, val title: String, val updatedAt: Long, val messageCount: Int, val branch: String = "main", val workdir: String = "", val characterId: String = "")
+data class SessionMeta(
+    val id: Long,
+    val title: String,
+    val updatedAt: Long,
+    val messageCount: Int,
+    val branch: String = "main",
+    val workdir: String = "",
+    val characterId: String = "",
+    /** 会话绑定的模型档案 id；空串 = 跟随全局默认。列表页据此显示每个会话用哪个模型 */
+    val modelProfile: String = "",
+)
 
 /** 搜索结果：会话 + 一句命中上下文（标题命中时为空） */
 data class SessionHit(val meta: SessionMeta, val snippet: String)
@@ -463,9 +473,11 @@ class SessionRepo(context: Context) {
     fun listSessions(): List<SessionMeta> {
         val out = mutableListOf<SessionMeta>()
         db.readableDatabase.rawQuery(
-            """SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.branch, s.workdir, s.character_id
+            """SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.branch, s.workdir, s.character_id,
+                      s.model_profile
                FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
-               GROUP BY s.id, s.title, s.updated_at, s.branch, s.workdir, s.character_id
+               GROUP BY s.id, s.title, s.updated_at, s.branch, s.workdir, s.character_id,
+                        s.model_profile
                ORDER BY s.updated_at DESC""",
             null
         ).use { c ->
@@ -475,6 +487,7 @@ class SessionRepo(context: Context) {
                     branch = c.getString(4) ?: "main",
                     workdir = c.getString(5) ?: "",
                     characterId = c.getString(6) ?: "",
+                    modelProfile = c.getString(7) ?: "",
                 )
             }
         }
@@ -541,7 +554,7 @@ class SessionRepo(context: Context) {
                       (SELECT m2.content FROM messages m2
                          WHERE m2.session_id = s.id AND m2.content LIKE ?
                          ORDER BY m2.id LIMIT 1) AS hit,
-                      s.branch, s.workdir, s.character_id
+                      s.branch, s.workdir, s.character_id, s.model_profile
                FROM sessions s
                WHERE $where
                ORDER BY s.updated_at DESC""",
@@ -551,7 +564,8 @@ class SessionRepo(context: Context) {
                 val meta = SessionMeta(c.getLong(0), c.getString(1), c.getLong(2), c.getInt(3),
                     branch = c.getString(5) ?: "main",
                     workdir = c.getString(6) ?: "",
-                    characterId = c.getString(7) ?: "")
+                    characterId = c.getString(7) ?: "",
+                    modelProfile = c.getString(8) ?: "")
                 out += SessionHit(meta, snippetAround(c.getString(4), query))
             }
         }
@@ -958,7 +972,14 @@ class SessionRepo(context: Context) {
      * 调用方需保证 id 不存在（主键冲突会抛 SQLiteConstraintException）。
      * 与 appendMessage 的区别：不 touchSession、created_at 用备份里的时间，保持历史原序。
      */
-    fun importSession(id: Long, title: String, updatedAt: Long, messages: List<ChatMessage>) {
+    fun importSession(
+        id: Long,
+        title: String,
+        updatedAt: Long,
+        messages: List<ChatMessage>,
+        /** 会话绑定的模型档案 id；老备份没有这个字段，传空串 = 跟随全局 */
+        modelProfile: String = "",
+    ) {
         val w = db.writableDatabase
         w.beginTransaction()
         try {
@@ -967,7 +988,7 @@ class SessionRepo(context: Context) {
                 put("title", title)
                 put("created_at", updatedAt)
                 put("updated_at", updatedAt)
-                put("model_profile", "")
+                put("model_profile", modelProfile)
             })
             messages.forEach { m ->
                 w.insert("messages", null, messageValues(id, m, updatedAt))
@@ -1088,6 +1109,23 @@ class SessionRepo(context: Context) {
     fun setSessionModel(sessionId: Long, profileId: String) {
         val cv = ContentValues().apply { put("model_profile", profileId) }
         db.writableDatabase.update("sessions", cv, "id=?", arrayOf(sessionId.toString()))
+    }
+
+    /**
+     * 档案被删除后清理指向它的会话绑定，返回受影响的会话数。
+     *
+     * 不清理的话这些会话会留着悬空 id：引擎的 profileFor 读不到档案就静默回落全局，
+     * 会话列表却仍显示一个已不存在模型名——用户看不出自己其实被换了模型。
+     * 清成空串等于回到「跟随全局」，语义最接近用户删除档案时的预期。
+     */
+    fun clearModelBinding(profileId: String): Int {
+        if (profileId.isBlank()) return 0
+        return db.writableDatabase.update(
+            "sessions",
+            ContentValues().apply { put("model_profile", "") },
+            "model_profile=?",
+            arrayOf(profileId)
+        )
     }
 
     // ---------------- 分支会话 ----------------

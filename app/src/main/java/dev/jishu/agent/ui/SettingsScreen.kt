@@ -1078,6 +1078,9 @@ fun SettingsScreen(app: AppState) {
             onDelete = if (profiles.any { it.id == origin.id }) {
                 {
                     p.deleteProfile(origin.id)
+                    // 档案没了，指向它的会话绑定就是悬空 id：引擎会静默回落全局，
+                    // 列表页却还显示一个不存在的模型名。这里一并清成「跟随全局」。
+                    app.clearProfileBindings(origin.id)
                     reloadModels()
                     editModel = null
                 }

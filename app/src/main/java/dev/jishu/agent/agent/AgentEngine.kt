@@ -13,6 +13,7 @@ import dev.jishu.agent.core.DiffUtil
 import dev.jishu.agent.core.EngineLog
 import dev.jishu.agent.core.MemoryStore
 import dev.jishu.agent.core.ModelProfile
+import dev.jishu.agent.core.resolveSessionProfile
 import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.PromptAssets
 import dev.jishu.agent.core.Risk
@@ -1303,12 +1304,14 @@ class AgentEngine(
      */
     fun resume(sessionId: Long): Flow<AgentEvent> = run(sessionId, "", emptyList(), appendUser = false)
 
-    /** 本会话该用的模型档案：会话绑了就用绑定的，没绑（或档案已删）就跟随全局。 */
-    private fun profileFor(sessionId: Long): ModelProfile {
-        val id = repo.sessionModel(sessionId)
-        if (id.isBlank()) return prefs.activeProfile
-        return prefs.profiles.firstOrNull { it.id == id } ?: prefs.activeProfile
-    }
+    /**
+     * 本会话该用的模型档案：会话绑了就用绑定的，没绑（或档案已删）就跟随全局。
+     *
+     * 判定规则抽在 [resolveSessionProfile] 里，与界面 [dev.jishu.agent.ui.AppState.effectiveProfile]
+     * 共用同一份实现——这一条一旦两边各写一遍，就会出现「界面按 A 判断能力、引擎用 B 发请求」。
+     */
+    private fun profileFor(sessionId: Long): ModelProfile =
+        resolveSessionProfile(repo.sessionModel(sessionId), prefs.profiles, prefs.activeProfile)
 
     /**
      * 写文件类工具在弹审批框前的改动预览。
