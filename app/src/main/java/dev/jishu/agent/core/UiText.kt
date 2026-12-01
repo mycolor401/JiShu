@@ -43,6 +43,35 @@ fun formatElapsed(ms: Long): String {
 fun formatCharCount(n: Int): String =
     if (n < 1000) "$n 字" else "${n / 1000}.${(n % 1000) / 100}k 字"
 
+/**
+ * token 数的短写法，用于副标题行这种宽度极紧的位置。
+ * 例：860 → "860"，12_800 → "12.8k"，1_234_567 → "1.23M"
+ *
+ * 为什么不复用 formatCharCount：那个带「字」后缀且固定一位小数（123456 → "123.4k 字"），
+ * 在副标题行里既太长又会被误读成「字数」。这里只给数字 + 量级，由调用方补单位。
+ *
+ * k 保留一位、M 保留两位：token 到了百万级时，一位小数（1.2M vs 1.23M）差的可能是几十万。
+ */
+fun formatTokens(n: Long): String {
+    val v = n.coerceAtLeast(0)
+    return when {
+        v < 1_000 -> "$v"
+        v < 1_000_000 -> String.format(Locale.US, "%.1fk", v / 1_000.0)
+        else -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
+    }
+}
+
+/** 金额短写：0.32 → "¥0.32"，12.0 → "¥12"，0.004 → "¥0.004"（小额不舍成 0，否则看起来免费）。 */
+fun formatCost(cny: Double): String {
+    if (cny <= 0.0) return "¥0"
+    return when {
+        cny < 0.01 -> String.format(Locale.US, "¥%.3f", cny)
+        // 整数金额不带小数点：¥12 比 ¥12.00 短两位，副标题行宽度紧张时这点很实际
+        cny < 100 -> if (cny % 1.0 == 0.0) "¥${cny.toLong()}" else String.format(Locale.US, "¥%.2f", cny)
+        else -> String.format(Locale.US, "¥%.0f", cny)
+    }
+}
+
 /** 内联渲染上限：Compose Constraints 用 18 位存尺寸，超长文本会直接崩（详见 ChatScreen 注释）。 */
 const val INLINE_TEXT_LIMIT: Int = 4000
 

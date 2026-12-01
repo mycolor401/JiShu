@@ -149,8 +149,10 @@ import dev.jishu.agent.core.TaskItem
 import dev.jishu.agent.core.TaskLogic
 import dev.jishu.agent.core.clipForRender
 import dev.jishu.agent.core.formatCharCount
+import dev.jishu.agent.core.formatCost
 import dev.jishu.agent.core.formatElapsed
 import dev.jishu.agent.core.formatThoughtMs
+import dev.jishu.agent.core.formatTokens
 import dev.jishu.agent.core.formatToolMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1089,9 +1091,15 @@ internal fun ChatHeader(
                 SwitchChip("思考：" + thinkLabel(state.prefs.thinkingLevel)) { onShowThinkPick() }
             }
         },
-        // 余额放在副标题后、往右让出一段距离，视觉上正好落在模型 chip 下方
+        // 余额放在副标题后、往右让出一段距离，视觉上正好落在模型 chip 下方。
+        // 本会话 token 排在余额左边：两者都是「这一轮花了多少」的量，放一起才成句；
+        // 且宽度预算只够一个短标签（见 SessionUsageTag 注释里的实测核算）。
         subtitleTrailing = {
-            if (showBalance) BalanceTag(state)
+            SessionUsageTag(state)
+            if (showBalance) {
+                Spacer(Modifier.width(8.dp))
+                BalanceTag(state)
+            }
         },
     ) {
         if (state.turn.stepPaused) {

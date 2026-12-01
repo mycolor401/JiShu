@@ -67,7 +67,19 @@ object Usage {
         prefs.rawSp.edit().putString(KEY, o.toString()).apply()
     }
 
+    /*
+     * 并发安全：下面几个方法都是「读整份 JSON → 改 → 整份写回」，
+     * 中间没有原子性。而多 Agent 团队会并行跑多个子引擎
+     * （AppState.scheduleTeamTask 里 scope.launch 起的任务各自 new 一个 AgentEngine），
+     * 它们同时调 recordModel/recordTool 时，后写的会把先写的整份覆盖掉，计数字段静默丢失。
+     *
+     * 加 @Synchronized（object 内方法，JVM 层互斥）即可：记录本身是毫秒级的本地操作，
+     * 用不着换成 SQLite 或引入锁对象。snapshot/reset 也一起加，否则读到「写了一半」的
+     * SharedPreferences 值虽不至于崩，但会让界面上闪一下明显偏小的数字。
+     */
+
     /** 每次模型请求成功收到 usage 时记一笔 */
+    @Synchronized
     fun recordModel(prefs: Prefs, promptTokens: Int, completionTokens: Int, cachedTokens: Int = 0) {
         val p = promptTokens.coerceAtLeast(0)
         val c = completionTokens.coerceAtLeast(0)
@@ -87,6 +99,7 @@ object Usage {
     }
 
     /** 每次工具执行完记一笔（含失败），用来算失败率 */
+    @Synchronized
     fun recordTool(prefs: Prefs, ok: Boolean) {
         val o = load(prefs)
         rollDay(o)
@@ -96,6 +109,7 @@ object Usage {
         save(prefs, o)
     }
 
+    @Synchronized
     fun snapshot(prefs: Prefs): UsageSnapshot {
         val o = load(prefs)
         val sameDay = o.optString("day") == today()
@@ -114,6 +128,7 @@ object Usage {
         )
     }
 
+    @Synchronized
     fun reset(prefs: Prefs) {
         prefs.rawSp.edit().remove(KEY).apply()
     }

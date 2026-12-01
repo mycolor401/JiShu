@@ -28,6 +28,17 @@ import java.util.UUID
 internal fun stableId(prefix: String, vararg parts: String): String =
     prefix + "_" + Integer.toHexString(parts.joinToString("\u0000").hashCode())
 
+/**
+ * 单价收敛：负数、NaN、Infinity 一律当 0（= 不估算成本）。
+ *
+ * 抽成独立函数是为了可单测：JSON 解析逻辑在 JVM 单测里跑不起来
+ * （org.json 是 Android 框架的桩，未 mock 会抛 RuntimeException），
+ * 而这段校验恰恰是最需要钉住的——单价错了不会报错，只会默默算出个看着合理的数。
+ * 解析层只负责取值，校验规则放这里，测试直接打这个函数。
+ */
+internal fun sanitizePrice(v: Double): Double =
+    if (v.isNaN() || v.isInfinite() || v <= 0.0) 0.0 else v
+
 data class ModelProfile(
     val id: String = newId(),
     val name: String = "新模型",
@@ -55,7 +66,33 @@ data class ModelProfile(
      * 现在统一由档案决定：填了就在三家协议里都发出去，留空就谁都不发、吃端点默认。
      */
     val maxOutput: Int = 0,
+    /**
+     * 输入单价（元 / 百万 token）。**0 = 不显示成本**。
+     *
+     * 为什么不预填厂商价格：模型价格变动频繁，写死在代码里必然过期，
+     * 而过期的价格比没有价格更糟——用户会按错的数字估算花费。
+     * 这里只提供算式，单价由用户在档案里自己填。
+     */
+    val priceIn: Double = 0.0,
+    /** 输出单价（元 / 百万 token）。0 = 不显示成本。 */
+    val priceOut: Double = 0.0,
 ) {
+    /** 档案是否填了足够算成本的单价（任一为 0 都算不出完整成本）。 */
+    val hasPricing: Boolean get() = priceIn > 0.0 || priceOut > 0.0
+
+    /**
+     * 按本档案单价估算成本（元）。
+     *
+     * 只填了一侧单价时，另一侧按 0 计——宁可少算也不要用错价，
+     * 用户看到「¥0.12」会以为是全额，比看到「输入侧未计价」更容易误解。
+     */
+    fun estimateCost(promptTokens: Long, completionTokens: Long): Double {
+        if (!hasPricing) return 0.0
+        val inCost = promptTokens * priceIn / 1_000_000.0
+        val outCost = completionTokens * priceOut / 1_000_000.0
+        return inCost + outCost
+    }
+
     /** 实际使用的窗口：档案填了就听档案，填 0 就按模型名推断。 */
     val resolvedContextWindow: Int
         get() = if (contextWindow > 0) contextWindow else inferContextWindow(model, baseUrl)
@@ -80,6 +117,8 @@ data class ModelProfile(
         put("apiType", apiType)
         put("contextWindow", contextWindow)
         put("maxOutput", maxOutput)
+        put("priceIn", priceIn)
+        put("priceOut", priceOut)
     }
 
     companion object {
@@ -100,6 +139,10 @@ data class ModelProfile(
             // 同上：缺字段（旧数据）= 0 = 跟随端点默认，不要兜成 8192，
             // 否则升级后所有老档案都被钉死在 8K 输出（长回答会被硬截断）。
             maxOutput = o.optInt("maxOutput", 0).coerceAtLeast(0),
+            // 缺字段（旧数据）= 0 = 不显示成本，不要兜成任何默认单价：
+            // 猜一个单价等于替用户编造花费，比不显示更误导。
+            priceIn = sanitizePrice(o.optDouble("priceIn", 0.0)),
+            priceOut = sanitizePrice(o.optDouble("priceOut", 0.0)),
         )
 
         fun listFromJson(raw: String): List<ModelProfile> = runCatching {

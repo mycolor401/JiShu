@@ -975,6 +975,16 @@ class AgentEngine(
                         lastCachedTokens = ev.cachedTokens
                         EngineLog.log("stream", "iter=$iterations usage prompt=${ev.promptTokens} cached=${ev.cachedTokens}")
                         Usage.recordModel(prefs, ev.promptTokens, ev.completionTokens, ev.cachedTokens)
+                        // 会话级账本：全局那份只能回答「今天花了多少」，
+                        // 回答不了「这个会话花了多少」——多会话/团队并行时那是两个问题。
+                        runCatching {
+                            repo.addSessionUsage(
+                                sessionId,
+                                ev.promptTokens.toLong(),
+                                ev.completionTokens.toLong(),
+                                ev.cachedTokens.toLong(),
+                            )
+                        }
                     }
                     is StreamEvent.Finished -> {
                         assistant = ev.message

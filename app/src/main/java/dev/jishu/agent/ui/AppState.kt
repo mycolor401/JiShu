@@ -38,6 +38,7 @@ import dev.jishu.agent.mcp.McpStatus
 import dev.jishu.agent.runtime.AndroidToolRuntime
 import dev.jishu.agent.store.SessionMeta
 import dev.jishu.agent.store.SessionRepo
+import dev.jishu.agent.store.SessionUsage
 import dev.jishu.agent.store.TeamRepo
 import dev.jishu.agent.store.TeamTask
 import dev.jishu.agent.tools.DispatchTeamTool
@@ -732,6 +733,45 @@ class AppState(val ctx: Context) {
 
     private fun refreshSessionModel() {
         sessionModelId = runCatching { repo.sessionBindings(session.sessionId).modelProfile }.getOrDefault("")
+        refreshSessionUsage()
+    }
+
+    /**
+     * 本会话累计用量（token / 请求数）。
+     *
+     * 与全局账本的分工：全局那份回答「今天总共花了多少」，这份回答「**这个**会话花了多少」。
+     * 长任务烧几十万 token 时，全局数字分不清是哪个会话烧的，尤其团队子任务并行时更是如此。
+     *
+     * 缓存成状态字段而不是每次重组查库：副标题行在每次重组都要读它。
+     */
+    var sessionUsage by mutableStateOf(SessionUsage())
+        private set
+
+    /**
+     * 重读本会话用量。
+     *
+     * 调用时机：切会话/新建会话/冷启动恢复，以及每轮模型请求结束后。
+     * 查库是单行主键定位，代价可忽略；不必为此做防抖。
+     */
+    fun refreshSessionUsage() {
+        val sid = session.sessionId
+        sessionUsage = runCatching {
+            if (sid > 0) repo.sessionUsage(sid) else SessionUsage()
+        }.getOrDefault(SessionUsage())
+    }
+
+    /**
+     * 本会话的估算成本（元）；档案没填单价时返回 null。
+     *
+     * 返回 null 而不是 0.0：0 会被显示成「¥0.00」，用户会以为这一轮真的没花钱；
+     * null 让界面直接不显示成本，语义才是「算不出来」。
+     */
+    fun sessionCost(): Double? {
+        val prof = effectiveProfile()
+        if (!prof.hasPricing) return null
+        val u = sessionUsage
+        if (u.isEmpty) return null
+        return prof.estimateCost(u.promptTokens, u.completionTokens)
     }
 
     /**
@@ -1586,6 +1626,8 @@ class AppState(val ctx: Context) {
                 // currentCharacterId 是空的，角色人设拼不进系统提示，机枢用默认身份回。
                 engine.currentCharacterId = b.second
                 sessionModelId = b.third
+                // 冷启动恢复的会话也要带上它自己的用量，否则副标题会先显示 0 再跳变
+                refreshSessionUsage()
                 syncSessionCharacterName()
                 loading = false
                 reload()
@@ -1979,6 +2021,8 @@ class AppState(val ctx: Context) {
         val binds = repo.sessionBindings(newId)
         engine.currentCharacterId = binds.characterId
         sessionModelId = binds.modelProfile
+        // 新会话用量必为 0，但必须显式重置：否则会残留上一个会话的 token 数字
+        sessionUsage = SessionUsage()
         syncSessionCharacterName()
         session.replaceMessages(emptyList())
         // 新会话确实是空的，该显示空会话引导。若沿用上一次的 loading=true，
@@ -2028,6 +2072,8 @@ class AppState(val ctx: Context) {
         val binds = repo.sessionBindings(id)
         engine.currentCharacterId = binds.characterId
         sessionModelId = binds.modelProfile
+        // 切会话必须立刻换成目标会话的用量：留着旧值会让副标题短暂显示别的会话的数字
+        refreshSessionUsage()
         syncSessionCharacterName()
         // 会话级放行不跨会话：切走就作废，避免在 A 会话放行的危险操作在 B 会话静默生效
         engine.resetSessionAllowances()
@@ -2688,6 +2734,11 @@ class AppState(val ctx: Context) {
                     }
                     // 一轮对话结束余额会变，顺手刷新（refreshBalance 内部有 30 秒节流）
                     runCatching { balanceState.refreshBalance() }
+                    // 本会话用量：引擎在流式过程中已经累加进库，这里重读一次让副标题跟上。
+                    // 不放在 finally 之外，是因为中断/报错结束时也必须更新——那同样花了 token。
+                    runCatching {
+                        if (sid == session.sessionId) refreshSessionUsage()
+                    }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
                     refreshSessions()
                     /*

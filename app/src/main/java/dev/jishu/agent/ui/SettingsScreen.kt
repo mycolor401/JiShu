@@ -1389,6 +1389,15 @@ private fun ModelEditorDialog(
     var maxOut by remember {
         mutableStateOf(if (initial.maxOutput > 0) initial.maxOutput.toString() else "")
     }
+    // 单价：0/留空 = 不显示成本。用 Double 是因为单价常是 0.5、2.14 这类小数。
+    // 这两个框刻意不用 JField 的 number=true：那个键盘是 KeyboardType.Number，
+    // 部分输入法（含本机实测的搜狗）在数字键盘上没有小数点键，用户根本打不出 0.5。
+    var priceIn by remember {
+        mutableStateOf(if (initial.priceIn > 0) trimNum(initial.priceIn) else "")
+    }
+    var priceOut by remember {
+        mutableStateOf(if (initial.priceOut > 0) trimNum(initial.priceOut) else "")
+    }
     val scope = rememberCoroutineScope()
     // 从端点拉回来的模型清单：点一下直接填进「模型名」，不用背
     var models by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -1502,6 +1511,26 @@ private fun ModelEditorDialog(
                         else "当前生效：$v 个 token。填太大会被端点 400，填太小长回答会被截断。"
                     }
                 )
+                Spacer(Modifier.height(10.dp))
+                // 单价：留空 = 不显示成本。刻意不预填任何厂商价格——
+                // 模型调价频繁，写死的价格必然过期，而过期的价格比没有价格更误导。
+                JField("输入单价（元/百万 token）", priceIn, { priceIn = it }, "留空 = 不估算成本")
+                Spacer(Modifier.height(8.dp))
+                JField("输出单价（元/百万 token）", priceOut, { priceOut = it }, "留空 = 不估算成本")
+                JHint(
+                    run {
+                        val pin = parsePrice(priceIn)
+                        val pout = parsePrice(priceOut)
+                        if (pin <= 0 && pout <= 0) {
+                            "填了单价后，对话页会按本会话实际 token 估算花费。不填就不显示成本，不会编数字。"
+                        } else {
+                            // 只填一侧时明说另一侧按 0 计，否则用户会以为成本是全额的
+                            val warn = if (pin <= 0 || pout <= 0) "（只填了一侧，另一侧按 0 计）" else ""
+                            "例：本会话用 100 万输入 + 10 万输出 ≈ " +
+                                String.format(java.util.Locale.US, "¥%.2f", pin + pout * 0.1) + warn
+                        }
+                    }
+                )
                 Spacer(Modifier.height(6.dp))
                 JHint("任意 OpenAI 兼容端点都行（DeepSeek、通义、Kimi、GLM、vLLM、Ollama）。需要支持 function calling。")
             }
@@ -1520,6 +1549,10 @@ private fun ModelEditorDialog(
                         contextWindow = parseCount(ctxWin)?.takeIf { it > 0 }?.coerceIn(8_000, 2_000_000) ?: 0,
                         // 0 = 跟随端点默认；上限给到 2M 是为了兼容极端模型，实际以端点为准
                         maxOutput = parseCount(maxOut)?.takeIf { it > 0 }?.coerceIn(1, 2_000_000) ?: 0,
+                        // 留空/非法 = 0 = 不估算成本。不做上限收敛：
+                        // 天价模型（如某些推理模型）真实单价可能很高，拦下来会让成本算错。
+                        priceIn = parsePrice(priceIn),
+                        priceOut = parsePrice(priceOut),
                     )
                 )
             }
@@ -1768,6 +1801,25 @@ private fun CollapsibleHint(text: String) {
             Text("更多", color = AccentDeep, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
+}
+
+/**
+ * 单价的回显写法：去掉无意义的尾零。
+ * 2.0 → "2"，0.5 → "0.5"，0.1234 → "0.1234"
+ *
+ * 不用 toString()：Double 的 toString 会给 2.0 回显成 "2.0"，
+ * 用户填的明明是「2」，再打开看到「2.0」会以为被改过。
+ */
+private fun trimNum(v: Double): String {
+    if (v <= 0) return ""
+    val s = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
+    return s
+}
+
+/** 解析单价：接受空、小数、整数；非法/负数一律当 0（= 不显示成本）。 */
+private fun parsePrice(raw: String): Double {
+    val v = raw.trim().toDoubleOrNull() ?: return 0.0
+    return if (v.isNaN() || v < 0) 0.0 else v
 }
 
 /** 窗口的短写法：1000000 → "1M"，128000 → "128k"，8_000 → "8k"。 */

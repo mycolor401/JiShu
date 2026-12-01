@@ -23,7 +23,7 @@ import java.util.Locale
  * 手写持久化（离线环境无 Room）。
  * 三张表：sessions / messages / checkpoints —— 对应 TaiXu 的「可恢复会话 + 文件 checkpoint」。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 14) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
 
     companion object {
         /**
@@ -131,8 +131,33 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 14) {
             )"""
         )
         db.execSQL("CREATE INDEX idx_task_session ON tasks(session_id, id)")
+        // v15：会话级用量账本（新装库与 onUpgrade 共用同一段 DDL，见 createSessionUsageTable）
+        createSessionUsageTable(db)
         // v7：全文检索索引（外部内容表 + 触发器同步），新装库直接建好
         createFtsIndex(db)
+    }
+
+    /**
+     * 会话级用量账本。
+     *
+     * 为什么不复用全局那份 SharedPreferences JSON：那一份只能回答「今天总共花了多少」，
+     * 回答不了「**这个**会话花了多少」。用户跑一个长任务烧掉几十万 token 时，
+     * 需要知道是哪个会话烧的——尤其多个团队子任务并行烧完，全局数字毫无分辨力。
+     *
+     * 为什么不往 messages 表加 token 列：一次请求的 prompt_tokens 含整段历史，
+     * 摊到单条消息上没有意义。按「会话 × 累计」存，语义才对得上用户的问题。
+     */
+    private fun createSessionUsageTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS session_usage(
+                session_id INTEGER PRIMARY KEY,
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_tokens INTEGER NOT NULL DEFAULT 0,
+                requests INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )"""
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -244,6 +269,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 14) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN compact_upto INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE sessions ADD COLUMN compact_digest TEXT NOT NULL DEFAULT ''")
         }
+        // v15：会话级用量账本。只加新表、不动旧表，老会话照常打开；
+        // 存量会话没有对应行 = 用量 0，与「这个会话还没花过」语义一致，不需要回填。
+        if (oldVersion < 15) {
+            createSessionUsageTable(db)
+        }
     }
 
     /**
@@ -325,6 +355,27 @@ data class SessionBindings(
     val workdir: String = "",
     val exists: Boolean = false
 )
+
+/**
+ * 一个会话累计消耗的 token。
+ *
+ * 没有对应行的会话返回全 0，语义就是「这个会话还没花过 token」，
+ * 不区分「没记录」和「花了 0」——两者对用户是同一件事。
+ */
+data class SessionUsage(
+    val promptTokens: Long = 0,
+    val completionTokens: Long = 0,
+    val cachedTokens: Long = 0,
+    val requests: Long = 0,
+) {
+    val totalTokens: Long get() = promptTokens + completionTokens
+
+    /** 缓存命中率（%）；没有输入 token 时返回 -1 表示「暂无数据」，与 [dev.jishu.agent.core.UsageSnapshot] 同口径 */
+    val cacheHitRate: Int
+        get() = if (promptTokens <= 0L) -1 else ((cachedTokens * 100) / promptTokens).toInt()
+
+    val isEmpty: Boolean get() = requests <= 0L && totalTokens <= 0L
+}
 
 class SessionRepo(context: Context) {
 
@@ -634,6 +685,8 @@ class SessionRepo(context: Context) {
         db.writableDatabase.delete("checkpoints", "session_id=?", arrayOf(sessionId.toString()))
         // 任务属于会话：会话删了还留着任务行，会在下次同 id 复用时串到新会话里
         db.writableDatabase.delete("tasks", "session_id=?", arrayOf(sessionId.toString()))
+        // 用量同理：留着会在 id 复用时把上一个会话的花费算到新会话头上
+        db.writableDatabase.delete("session_usage", "session_id=?", arrayOf(sessionId.toString()))
         db.writableDatabase.delete("sessions", "id=?", arrayOf(sessionId.toString()))
     }
 
@@ -1109,6 +1162,67 @@ class SessionRepo(context: Context) {
     fun setSessionModel(sessionId: Long, profileId: String) {
         val cv = ContentValues().apply { put("model_profile", profileId) }
         db.writableDatabase.update("sessions", cv, "id=?", arrayOf(sessionId.toString()))
+    }
+
+    // ---------------- 会话级用量 ----------------
+
+    /**
+     * 累加一个会话的用量。不做「读出来再写回去」。
+     *
+     * 为什么必须原子累加：团队模式下多个子 Agent 并行跑，且同一会话内也可能有并发写入。
+     * 先读后写会丢计数，这正是全局账本原先的毛病，新表不能重复同一个错误。
+     *
+     * 为什么不用 `ON CONFLICT DO UPDATE`（那是最简洁的写法）：
+     * upsert 语法要 SQLite 3.24+，而本项目 minSdk 26 = Android 8.0，
+     * 它自带 SQLite 3.18；Android 9 是 3.22。在那些机器上这条语句会抛 SQLiteException
+     * ——本机跑 Android 15 完全看不出来，等于给自己埋一颗只在老机型炸的雷。
+     * 改成「INSERT OR IGNORE 建行 + UPDATE 累加」两条，放进同一事务，语义等价且全版本可用。
+     */
+    fun addSessionUsage(sessionId: Long, promptTokens: Long, completionTokens: Long, cachedTokens: Long) {
+        if (sessionId <= 0L) return
+        val now = System.currentTimeMillis()
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            // 第一次记这个会话：只建行、值全 0，真正的累加交给下面的 UPDATE，
+            // 这样两条路径共用同一套加法，不会一份数据两处算法
+            w.execSQL(
+                "INSERT OR IGNORE INTO session_usage(session_id, prompt_tokens, completion_tokens, cached_tokens, requests, updated_at) VALUES(?,0,0,0,0,?)",
+                arrayOf(sessionId, now)
+            )
+            w.execSQL(
+                """UPDATE session_usage SET
+                     prompt_tokens     = prompt_tokens     + ?,
+                     completion_tokens = completion_tokens + ?,
+                     cached_tokens     = cached_tokens     + ?,
+                     requests          = requests          + 1,
+                     updated_at        = ?
+                   WHERE session_id = ?""",
+                arrayOf(promptTokens, completionTokens, cachedTokens, now, sessionId)
+            )
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+    }
+
+    /** 读一个会话的累计用量；没有记录返回全 0（= 这个会话还没花过 token）。 */
+    fun sessionUsage(sessionId: Long): SessionUsage {
+        if (sessionId <= 0L) return SessionUsage()
+        db.readableDatabase.rawQuery(
+            "SELECT prompt_tokens, completion_tokens, cached_tokens, requests FROM session_usage WHERE session_id=?",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            if (c.moveToFirst()) {
+                return SessionUsage(
+                    promptTokens = c.getLong(0),
+                    completionTokens = c.getLong(1),
+                    cachedTokens = c.getLong(2),
+                    requests = c.getLong(3),
+                )
+            }
+        }
+        return SessionUsage()
     }
 
     /**

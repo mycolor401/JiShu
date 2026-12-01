@@ -5,6 +5,44 @@
 
 ## 1.2.8
 
+### 会话级用量与成本估算（code 1233）
+
+**问题**：全局账本只能回答「今天总共花了多少」，回答不了「**这个**会话花了多少」。
+用户跑一个长任务烧掉几十万 token 时，需要知道是哪个会话烧的——尤其团队多个子任务
+并行烧完，全局数字毫无分辨力。
+
+**为什么不往 messages 表加 token 列**：一次请求的 `prompt_tokens` 含整段历史，
+摊到单条消息上没有意义。按「会话 × 累计」存，语义才对得上用户的问题。
+
+- 新增 `session_usage` 表（`SessionRepo`，DB 升到 v15），新装库与 `onUpgrade`
+  共用同一段 DDL，主键是 `session_id`
+- `AppState` 增加 `sessionUsage` 状态字段与 `refreshSessionUsage()`：切会话 /
+  新建 / 冷启动 / 每轮请求结束后重读。查库是单行主键定位，不做防抖
+- `core/Config.kt`：`ModelProfile` 增加 `priceIn` / `priceOut`（元/百万 token）、
+  `hasPricing`、`estimateCost()`
+- `core/UiText.kt`：`formatTokens()`（`12.8k` / `1.20M`）、`formatCost()`
+  （小额不摁成 0，否则看起来免费）
+- `ChatComposer` 新增 `SessionUsageTag`，`ChatScreen` 副标题行接上
+- `SettingsScreen` 档案编辑加两个单价输入框
+
+**成本这块的三个刻意选择**：
+
+1. **不预填任何厂商价格**。模型调价频繁，写死在代码里必然过期，而过期的价格比
+   没有价格更糟——用户会按错的数字估预算。这里只提供算式，单价用户自己填。
+2. **只填一侧时另一侧按 0 计**，并在界面上明说。宁可不完整也不要用错价，
+   用户看到「¥0.12」会以为是全额。
+3. **没填单价返回 0.0 且 `hasPricing` 为 false**，调用方据此决定根本不显示成本，
+   而不是显示一个「¥0.00」。
+
+**顺手修的并发问题**（`core/Usage.kt`）：`recordModel` / `recordTool` / `snapshot` /
+`reset` 都是「读整份 JSON → 改 → 整份写回」，中间没有原子性。多 Agent 团队会并行跑
+多个子引擎，同时调 `recordModel` 时后写的会把先写的整份覆盖掉，计数字段静默丢失。
+加 `@Synchronized` 即可——记录本身是毫秒级本地操作，用不着换 SQLite 或引入锁对象。
+
+- 新增 `test/core/CostEstimateTest.kt`，钉死三处最容易错的地方：单位（每百万 token
+  少除或多除 1000 倍都会得到一个「合理的」小数）、只填一侧时另一侧必须按 0 算、
+  没填单价必须能区分出「算不出来」而不是返回 `¥0.00`
+
 ### 会话级模型绑定：判定口径收敛为一份实现（code 1231）
 
 「本会话该用哪个模型」原来有两份各写一遍的等价实现——引擎发请求用

@@ -136,6 +136,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.Attachment
+import dev.jishu.agent.core.formatCost
+import dev.jishu.agent.core.formatTokens
 import java.util.Locale
 import dev.jishu.agent.core.Attachments
 import dev.jishu.agent.core.Images
@@ -401,6 +403,40 @@ internal fun BalanceTag(state: AppState) {
     Text(
         text,
         color = if (b != null && b.available) TextSub else Warn,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+    )
+}
+
+/**
+ * 副标题行上的「本会话用量」标签：`12.8k` 或 `12.8k · ¥0.32`。
+ *
+ * 宽度预算（实测这台机器 1440px / density 640 = 360dp 宽）：
+ *   JHeader 左右 padding 32dp → 副标题行可用 328dp
+ *   运行中副标题「第 3 轮  2:22」≈70dp + Spacer 34dp + 余额 ¥10.39 ≈42dp = 146dp
+ *   余约 180dp。本标签在最坏情况「12.8k · ¥0.32」≈100dp，仍留 80dp 给副标题。
+ *
+ * 因此这里刻意不写单位「tokens」：加了约 +30dp，在分支会话
+ * （「砚青 · 第 3 轮 · feature/xxx（未提交）」已有 200dp+）会挤掉副标题末尾。
+ * 位置固定、数字随轮次增长，用户看两次就知道是 token。
+ *
+ * 三档显示：
+ *  - 会话还没花过 token（新会话）→ 整个不渲染，不占位置不留空档
+ *  - 档案没填单价（[AppState.sessionCost] 返回 null）→ 只显示 token
+ *  - 填了单价 → token + 估算成本
+ */
+@Composable
+internal fun SessionUsageTag(state: AppState) {
+    val u = state.sessionUsage
+    if (u.isEmpty) return
+    val cost = state.sessionCost()
+    val text = if (cost != null) "${formatTokens(u.totalTokens)} · ${formatCost(cost)}"
+    else formatTokens(u.totalTokens)
+    Text(
+        text,
+        // 用 TextSub 而不是 TextDim：这一行里 TextDim 已被余额的「不可用」态占用，
+        // 正常数字跟着一起发灰会读成「出问题了」。
+        color = TextSub,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
     )
