@@ -178,13 +178,26 @@ import android.graphics.Bitmap
 
 /** 顶部可点小 chip：文字 + 下拉箭头，点开弹选框。 */
 @Composable
-internal fun SwitchChip(label: String, onClick: () -> Unit) {
+/**
+ * 标题行上的可点 chip。
+ *
+ * @param modifier 由调用方传 `Modifier.weight(1f, fill = false)`：
+ *   绑了子模型后模型 chip 文案变成「buddy · qwenwork/…」这类长串，
+ *   原先只有 widthIn(max=130.dp) 而没有 weight，两个 chip 一起把行内剩余空间吃光，
+ *   标题「对话」被压成竖排两行（实测截图）。weight + fill=false 的语义是
+ *   「最多可以占这么多，但内容短时不撑满」，长文案时按权重分配并 Ellipsis 截断。
+ */
+internal fun SwitchChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(9.dp),
         color = CardAlt,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         // 标题行里位置有限：模型名过长时截断，不挤压右侧的余额 / 会话按钮
-        modifier = Modifier.widthIn(max = 130.dp).clickable(onClick = onClick),
+        modifier = modifier.widthIn(max = 130.dp).clickable(onClick = onClick),
     ) {
         Text(
             label + " ▾",
@@ -409,36 +422,92 @@ internal fun BalanceTag(state: AppState) {
 }
 
 /**
- * 副标题行上的「本会话用量」标签：`12.8k` 或 `12.8k · ¥0.32`。
+ * 本会话用量明细：点副标题上的 token 数字打开。
  *
- * 宽度预算（实测这台机器 1440px / density 640 = 360dp 宽）：
- *   JHeader 左右 padding 32dp → 副标题行可用 328dp
- *   运行中副标题「第 3 轮  2:22」≈70dp + Spacer 34dp + 余额 ¥10.39 ≈42dp = 146dp
- *   余约 180dp。本标签在最坏情况「12.8k · ¥0.32」≈100dp，仍留 80dp 给副标题。
- *
- * 因此这里刻意不写单位「tokens」：加了约 +30dp，在分支会话
- * （「砚青 · 第 3 轮 · feature/xxx（未提交）」已有 200dp+）会挤掉副标题末尾。
- * 位置固定、数字随轮次增长，用户看两次就知道是 token。
- *
- * 三档显示：
- *  - 会话还没花过 token（新会话）→ 整个不渲染，不占位置不留空档
- *  - 档案没填单价（[AppState.sessionCost] 返回 null）→ 只显示 token
- *  - 填了单价 → token + 估算成本
+ * 为什么要这个弹窗：副标题行放不下成本与细分（见 [SessionUsageTag] 注释里的宽度核算），
+ * 但「这个会话花了多少、缓存省了多少」是用户真会看的信息。
+ * 收进弹窗后，主界面只留一个数字，信息一条不丢。
  */
 @Composable
-internal fun SessionUsageTag(state: AppState) {
+internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
+    val u = state.sessionUsage
+    val cost = state.sessionCost()
+    val prof = state.effectiveProfile()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Card,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("本会话用量", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    JStat(formatTokens(u.totalTokens), "合计 token", Modifier.weight(1f))
+                    JStat(u.requests.toString(), "请求数", Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(10.dp))
+                JInfoRow("输入", "${u.promptTokens} tokens")
+                JInfoRow("输出", "${u.completionTokens} tokens")
+                JInfoRow(
+                    "输入缓存命中",
+                    if (u.cacheHitRate < 0) "暂无数据（端点未返回缓存字段）"
+                    else "${u.cacheHitRate}% · 命中 ${u.cachedTokens} / ${u.promptTokens} tokens",
+                )
+                // 成本只在档案填了单价时才有意义：没填就说明怎么算，而不是显示 ¥0
+                JInfoRow(
+                    "估算成本",
+                    if (cost != null) {
+                        formatCost(cost) + "（按「${prof.name}」单价：输入 " +
+                            trimNum(prof.priceIn) + " 元/百万，输出 " + trimNum(prof.priceOut) + " 元/百万）"
+                    } else {
+                        "未填单价，算不出成本。可在「设置 → 模型档案」里为该档案填输入/输出单价"
+                    },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭", color = AccentDeep, fontSize = 13.sp)
+            }
+        },
+    )
+}
+
+/** 单价的回显写法：去掉无意义的尾零（2.0 → "2"）。弹窗里复用，与设置页同一口径。 */
+private fun trimNum(v: Double): String =
+    if (v <= 0) "0" else if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
+
+/**
+ * 副标题行上的「本会话用量」标签：只显示 token 数（`12.8k`），点开看明细。
+ *
+ * 为什么不在这里显示成本：副标题行已经被 7 个片段占满——角色名 + 轮次 + 分支 + 未提交标记
+ * + 间隔 + 余额 + 用量，最宽情形（分支会话 + 余额 + 成本）实测约 386dp，
+ * 而可用宽度只有 328dp，Ellipsis 会把尾部裁掉，被裁的正是余额和用量。
+ * 而余额与成本又都是「钱」，挨在一起重复感最强。成本还依赖用户手填单价，多数人看不到却占最宽。
+ *
+ * 所以：副标题只留「状态 + 一个数字」，成本与细分（输入/输出/缓存/请求数）进点开的明细
+ * （见 [UsageDetailDialog]）。信息一条不丢，行宽从 386dp 降到约 300dp。
+ *
+ * 三档：
+ *  - 会话还没花过 token → 整个不渲染，不占位置不留空档
+ *  - 有消耗 → 显示 token，可点
+ */
+@Composable
+internal fun SessionUsageTag(state: AppState, onClick: () -> Unit) {
     val u = state.sessionUsage
     if (u.isEmpty) return
-    val cost = state.sessionCost()
-    val text = if (cost != null) "${formatTokens(u.totalTokens)} · ${formatCost(cost)}"
-    else formatTokens(u.totalTokens)
     Text(
-        text,
-        // 用 TextSub 而不是 TextDim：这一行里 TextDim 已被余额的「不可用」态占用，
-        // 正常数字跟着一起发灰会读成「出问题了」。
-        color = TextSub,
+        formatTokens(u.totalTokens),
+        // 比余额轻一档（Normal + TextDim，余额是 Medium + TextSub）：
+        // 同样是 Medium 时纯数字比带「¥」的金额视觉上重得多，放一起像两种字。
+        // 让余额当锚点、token 做附注，扫读时先看到「还剩多少钱」再看「用了多少」。
+        color = TextDim,
         fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.Normal,
+        // 可点：这里只放得下一个数字，细分与成本得有个去处
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 3.dp, vertical = 2.dp),
     )
 }
 

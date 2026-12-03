@@ -1228,6 +1228,10 @@ class SessionRepo(context: Context) {
     /**
      * 档案被删除后清理指向它的会话绑定，返回受影响的会话数。
      *
+     * 绑定列可能是纯 `id` 或 `id|model`（见 core.encodeSessionBinding），两种都要清。
+     * LIKE 的 `_` 是单字符通配，档案 id 里恰好有下划线（`m_xxxxxxxx`）——必须 ESCAPE，
+     * 否则 `m_a` 会匹配到 `mx a` 之类不相干的串。
+     *
      * 不清理的话这些会话会留着悬空 id：引擎的 profileFor 读不到档案就静默回落全局，
      * 会话列表却仍显示一个已不存在模型名——用户看不出自己其实被换了模型。
      * 清成空串等于回到「跟随全局」，语义最接近用户删除档案时的预期。
@@ -1237,10 +1241,12 @@ class SessionRepo(context: Context) {
         return db.writableDatabase.update(
             "sessions",
             ContentValues().apply { put("model_profile", "") },
-            "model_profile=?",
-            arrayOf(profileId)
+            "model_profile = ? OR model_profile LIKE ? ESCAPE '\\'",
+            arrayOf(profileId, escapeLike(profileId) + "|%")
         )
     }
+
+    private fun escapeLike(s: String): String = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     // ---------------- 分支会话 ----------------
 

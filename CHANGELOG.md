@@ -5,6 +5,78 @@
 
 ## 1.2.8
 
+### 一个档案下挂多个模型，会话可择一绑定（code 1249）
+
+**需求**：同一个 API key 下往往能用好几个模型（同一家的快模型与强模型、同价位的不同规格）。
+以前一个档案只能填一个模型名，想切换就得复制整个档案，`baseUrl` / `apiKey` 重复填两遍。
+
+- `ModelProfile.models` 新增可选清单，空 = 只有 `model` 一个，旧档案不需要迁移
+- 会话绑定串从「纯档案 id」扩成 `id|model`（`core/SessionModel.kt` 的
+  `encodeSessionBinding` / `decodeSessionBinding`）。分隔符选 `|`：档案 id 是 `m_` + hex、
+  模型名是 `[a-zA-Z0-9._:-]`，两边都不会出现竖线。旧数据不含竖线，按「用档案默认模型」解析
+- `SessionRepo` 清绑定改 `LIKE ... ESCAPE`：档案 id 里有下划线（`m_xxxxxxxx`），
+  不转义的话 `m_a` 会匹配到 `mx a` 之类不相干的串
+- `BackupManager` 恢复时校验绑定：只校验档案 id 存在，子模型名失效由
+  `resolveSessionProfile` 回落到档案默认
+- 对话页标题栏的模型 chip 改为可点展开：一次只展开一个档案，展开后列出该档案下的所有可选模型
+
+**顺手修的一个 bug**：设置页从端点拉回模型清单后，点选会把 `models` 清空
+（`clickable { model = id; models = emptyList() }`），保存处 `if (models.isNotEmpty()) models
+else initial.models` 于是回落到空，清单白拉。
+
+### 配置写入失败现在会告诉你（code 1249）
+
+**事故**：`jishu.xml` 被外部进程改成 SELinux `unlabeled` 标签后，SharedPreferences 每次
+保存都在 rename 那一步失败——而 `apply()` 返回 void，失败只在 logcat 打一行
+`E SharedPreferencesImpl: Couldn't rename file ...`。结果是所有设置改完都静默丢失，
+界面一切正常、重启就还原，持续了十二小时没人发现，用户以为是机枢自己的 bug。
+
+- `Prefs.diagnoseWriteFailure()`：不只信 `commit()` 返回值——rename 失败时它可能仍返回成功
+- 启动时自检一次，失败用 Toast 明确告知（用 Toast 而不是 `notice`：全项目没有任何地方
+  渲染 notice，只赋值不展示，写进去等于石沉大海）
+- `Prefs` 的 `ctx` 从裸构造参数改成 `private val` 属性：`diagnoseWriteFailure` 等方法体里
+  要用它拼 `shared_prefs` 路径，而方法体捕获不到裸构造参数
+- **新增 `core/ConfigSnapshot.kt`**：每天把 `jishu.xml` 留一份副本，保留最近 7 份。
+  原先只备份会话和模型档案（`BackupManager`），不含 MCP 服务器、主题、环境选择、
+  思考等级这些同样存在 `jishu.xml` 里的东西，这类「某次写入丢键」的事故毫无自愈能力。
+  全部 IO 用 `runCatching` 包住，快照失败绝不反噬启动流程
+
+### 无障碍「有时候显示没开」（code 1249）
+
+原来只看两处：服务已 bind 到本进程、`getEnabledAccessibilityServiceList`。
+后者的坑是它查「现在连着的」而不是「设置里勾了的」——服务被系统回收后设置项通常还勾着，
+但列表已经空了，于是 UI 报「无障碍未开启」，用户去系统设置页翻一圈什么也找不到。
+
+第三源 `Settings.Secure.enabled_accessibility_services` 直接读设置项本身，
+不受 bind 状态影响，能把「用户没开」与「开了但被回收」区分开：后者报 ENABLED，
+UI 提示「唤醒」而不是「去开启」。有 root 时直接给「唤醒服务」按钮，不让人去系统页找
+一个本来就勾着的开关。
+
+### 流中断不再丢掉已经生成的思考与正文（code 1249）
+
+旧实现在流式响应中途断开、且 `assistant == null` 时直接 `emit(Error)` + `break`，
+用户看到「想了半天然后对话断了」——推理模型的思考内容全丢，尤其推理耗时长、
+正文还没开始就断的情况最伤。
+
+现在只要有任何产出（正文或思考），就包成 `assistant` 走正常收尾流程，并打上 `truncated`
+标记，复用 UI 已有的「被截断 → 给继续入口」逻辑。
+
+### 步级进度（code 1249）
+
+轮次粒度太粗：一轮里跑 5 个工具，UI 的「第 3 轮」几秒不动，看起来像卡住。
+`AgentEvent.Progress` 新增 `step` / `stepTotal`，引擎在模型回复后与每个工具结束时各推一次，
+`TurnState` 存下来给副标题画「第 3 轮 · 步骤 2/5」。`stepTotal = 0` 表示还在流式产出、
+没进工具阶段，界面不显示步数。
+
+### UI 修复：标题被 chip 挤成竖排（code 1249）
+
+绑了子模型后 chip 文案变成「buddy · qwenwork/…」约 130 dp，两个 chip 一起把行内剩余空间
+吃光，标题「对话」被压到不足一个字宽，竖排成两行（实测截图）。
+
+原来是标题设 `weight(1f, fill=false)`、chip 只有 `widthIn(max=130.dp)`。改成标题不设
+weight、chip 设 `weight(1f, fill=false)`：短文案时 chip 收缩到内容宽，标题仍是自然宽度；
+长文案时 chip 在 130 dp 上限内截断，标题寸土不失。
+
 ### 会话级用量与成本估算（code 1233）
 
 **问题**：全局账本只能回答「今天总共花了多少」，回答不了「**这个**会话花了多少」。

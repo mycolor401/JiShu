@@ -147,12 +147,11 @@ import dev.jishu.agent.core.StepState
 import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.TaskItem
 import dev.jishu.agent.core.TaskLogic
+import dev.jishu.agent.core.decodeSessionBinding
 import dev.jishu.agent.core.clipForRender
 import dev.jishu.agent.core.formatCharCount
-import dev.jishu.agent.core.formatCost
 import dev.jishu.agent.core.formatElapsed
 import dev.jishu.agent.core.formatThoughtMs
-import dev.jishu.agent.core.formatTokens
 import dev.jishu.agent.core.formatToolMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -243,6 +242,8 @@ fun ChatScreen(state: AppState) {
     // 顶部「模型 / 思考等级」两个切换弹窗
     var showModelPick by remember { mutableStateOf(false) }
     var showThinkPick by remember { mutableStateOf(false) }
+    // 本会话用量明细（点副标题的 token 数字打开）
+    var showUsageDetail by remember { mutableStateOf(false) }
     // 「添加未来任务」对话框开关：任务面板未来 Tab 的 + 按钮触发
     var showAddTask by remember { mutableStateOf(false) }
     val focusMgr = LocalFocusManager.current
@@ -533,6 +534,7 @@ fun ChatScreen(state: AppState) {
             onShowThinkPick = { showThinkPick = true },
             onShowSessions = { showSessions = true },
             onAddTask = { showAddTask = true },
+            onShowUsageDetail = { showUsageDetail = true },
         )
 
         // 任务面板固定在消息列表上方：对话翻滚后也能看到做到第几步。
@@ -735,16 +737,19 @@ fun ChatScreen(state: AppState) {
                         else recent.size + state.prefs.profiles.indexOf(it)
                     }
                     // 三分支定「当前」：
-                    //  1) 会话绑了且档案还在 → 高亮那一项
+                    //  1) 会话绑了且档案还在 → 高亮那一项（子模型也高亮）
                     //  2) 会话没绑（空串）      → 高亮「跟随全局」
                     //  3) 会话绑了但档案已删    → 高亮「跟随全局」，并在下方提示原模型没了
-                    val boundId = state.sessionModelId
+                    val boundRaw = state.sessionModelId
+                    val (boundId, boundModel) = decodeSessionBinding(boundRaw)
                     // 与引擎/AppState 共用 core.resolveSessionProfile 的同一套判定，
                     // 弹窗高亮的「本会话」必须就是实际发请求用的那个档案
-                    val dangling = isBindingDangling(boundId, state.prefs.profiles)
+                    val dangling = isBindingDangling(boundRaw, state.prefs.profiles)
                     val boundValid = boundId.isNotBlank() && !dangling
-                    val followsGlobal = boundId.isBlank()
+                    val followsGlobal = boundRaw.isBlank()
                     val globalName = state.prefs.activeProfile.name
+                    // 当前展开中的档案 id：一个档案下有多个模型时点开看子列表，一次只展开一个
+                    var expandedId by remember { mutableStateOf(boundId) }
 
                     // 「跟随全局」伪条目：解绑的唯一入口。没有它，绑过之后就只能绑另一个档案，
                     // 再也回不到「跟着全局默认走」的状态。
@@ -785,46 +790,101 @@ fun ChatScreen(state: AppState) {
                     Spacer(Modifier.height(4.dp))
 
                     ordered.forEach { p ->
+                        // 本会话绑的就是这个档案（不管指定了哪个子模型）→ 档案行高亮
                         val on = boundValid && p.id == boundId
                         val isGlobalDefault = p.id == state.prefs.activeProfileId
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (on) AccentSoft else Color.Transparent)
-                                .clickable { state.switchSessionModel(p.id); showModelPick = false }
-                                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    p.name,
-                                    color = if (on) AccentDeep else TextMain,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                Text(p.model, color = TextDim, fontSize = 11.sp, maxLines = 1)
-                            }
-                            if (on) JChip("本会话", Color.White, AccentDeep)
-                            // 「设为默认」只改全局，不动本会话绑定。放在行尾而不是合并进点击：
-                            // 两个动作影响范围差一个数量级，混在一次点击里迟早误伤。
-                            if (!isGlobalDefault) {
-                                Text(
-                                    "设为默认",
-                                    color = AccentDeep,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            state.switchGlobalModel(p.id)
-                                            showModelPick = false
+                        // 这个档案下能选的模型：默认模型永远在清单首位，清单里其余项去重后跟上
+                        val choices = (listOf(p.model) + p.models).filter { it.isNotBlank() }.distinct()
+                        val hasSub = choices.size > 1
+                        val expanded = hasSub && expandedId == p.id
+                        // 绑定了子模型时把实际用的模型名显示出来，不然用户看不出选了哪个。
+                        // 提到 Column 外：子模型列表（Column 层）也要用它判高亮，放内层 Row 里访问不到
+                        val shown = if (on && boundModel.isNotBlank() && boundModel != p.model) boundModel else p.model
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (on && !expanded) AccentSoft else Color.Transparent)
+                                    // 有子模型时点档案行 = 展开/收起，不直接绑定（直接绑默认模型会让人误选）
+                                    // 没有子模型时点档案行 = 绑定它的默认模型，与原行为一致
+                                    .clickable {
+                                        if (hasSub) expandedId = if (expanded) "" else p.id
+                                        else { state.switchSessionModel(p.id); showModelPick = false }
+                                    }
+                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            p.name,
+                                            color = if (on) AccentDeep else TextMain,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        if (hasSub) {
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                "${choices.size} 个模型 " + (if (expanded) "▲" else "▼"),
+                                                color = TextDim, fontSize = 10.sp,
+                                            )
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                )
-                            } else {
-                                Text(
-                                    "默认", color = TextDim, fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                )
+                                    }
+                                    // shown 已提到 Column 外（子模型列表共用）
+                                    Text(shown, color = TextDim, fontSize = 11.sp, maxLines = 1)
+                                }
+                                if (on) JChip("本会话", Color.White, AccentDeep)
+                                // 「设为默认」只改全局，不动本会话绑定。放在行尾而不是合并进点击：
+                                // 两个动作影响范围差一个数量级，混在一次点击里迟早误伤。
+                                if (!isGlobalDefault) {
+                                    Text(
+                                        "设为默认",
+                                        color = AccentDeep,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                state.switchGlobalModel(p.id)
+                                                showModelPick = false
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                } else {
+                                    Text(
+                                        "默认", color = TextDim, fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                    )
+                                }
+                            }
+                            // 子模型列表：缩进一层，点一项就把 (档案, 模型) 编码进绑定
+                            if (expanded) {
+                                choices.forEach { m ->
+                                    val subOn = on && m == shown
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(start = 16.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (subOn) AccentSoft else Color.Transparent)
+                                            .clickable {
+                                                state.switchSessionModel(p.id, if (m == p.model) "" else m)
+                                                showModelPick = false
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            m,
+                                            color = if (subOn) AccentDeep else TextSub,
+                                            fontSize = 12.sp,
+                                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (m == p.model) {
+                                            Text("默认", color = TextDim, fontSize = 10.sp, modifier = Modifier.padding(end = 6.dp))
+                                        }
+                                        if (subOn) JChip("当前", Color.White, AccentDeep)
+                                    }
+                                }
                             }
                         }
                     }
@@ -895,6 +955,12 @@ fun ChatScreen(state: AppState) {
                 }
             },
         )
+    }
+
+    // 本会话用量明细：副标题只放得下一个数字（见 SessionUsageTag 宽度核算），
+    // 成本与细分收在这里。点副标题的 token 数字唤起。
+    if (showUsageDetail) {
+        UsageDetailDialog(state) { showUsageDetail = false }
     }
 
     if (attachMenu) {
@@ -968,9 +1034,12 @@ fun ChatScreen(state: AppState) {
             },
             characters = state.chars.characters,
             // 空串 = 该会话跟随全局，直接显示全局当前模型名，让「跟随」在列表里也是可见的
-            modelNameOf = { id ->
-                state.prefs.profiles.firstOrNull { it.id == id }?.name
-                    ?: state.prefs.activeProfile.name
+            modelNameOf = { raw ->
+                // 绑定列可能是 `id` 或 `id|model`：解出档案名，绑了子模型时把模型名也带上
+                val (pid, m) = dev.jishu.agent.core.decodeSessionBinding(raw)
+                val prof = state.prefs.profiles.firstOrNull { it.id == pid }
+                    ?: state.prefs.activeProfile
+                if (m.isNotBlank() && m != prof.model) "${prof.name} · $m" else prof.name
             },
             onCompact = { showSessions = false; state.compressNow() },
             onNew = { showSessions = false; state.newSession() },
@@ -1023,6 +1092,8 @@ internal fun ChatHeader(
     onShowThinkPick: () -> Unit,
     onShowSessions: () -> Unit,
     onAddTask: () -> Unit,
+    /** 点副标题上的 token 数字：打开用量明细。弹窗状态在 ChatScreen 里，故以回调下传 */
+    onShowUsageDetail: () -> Unit,
 ) {
     // 模型与思考等级并到标题行里（余额两侧），正文少占一行空白。
     // 读一下 configVersion，切换后这里才会跟着重组（prefs 本身不是 Compose 状态）。
@@ -1049,6 +1120,14 @@ internal fun ChatHeader(
                 val spent = if (started > 0 && now > started) now - started else 0L
                 buildString {
                     if (it2 > 0) append("第 ").append(it2).append(" 轮")
+                    // 步级进度：一轮里跑多个工具时「第 3 轮」几秒不动，看起来像卡住。
+                    // 带 step 的 Progress 才显示，流式产出阶段 stepTotal=0 不显示。
+                    val st = state.turn.progressStep
+                    val stt = state.turn.progressStepTotal
+                    if (stt > 0 && st > 0) {
+                        if (isNotEmpty()) append("  ")
+                        append("步骤 ").append(st).append('/').append(stt)
+                    }
                     // 耗时只给数字，不带「已用」二字：顶上就这两个值，位置固定，
                     // 用户看两次就知道后面那个是时间，加词头反而把一行撑长。
                     if (spent > 0) {
@@ -1086,20 +1165,24 @@ internal fun ChatHeader(
         // 和另外三页的标题位置对不上。余额改放副标题行（见 subtitleTrailing）。
         titleTrailing = {
             if (hasProfiles) {
-                SwitchChip(state.currentModelName()) { onShowModelPick() }
+                // 模型 chip 拿弹性空间（fill=false：内容短就不撑满），思考 chip 保持自然宽。
+                // 绑了子模型后模型 chip 文案是「buddy · qwenwork/flash」这种长串，
+                // 两个 chip 都不给 weight 时会互相抢空间、把标题「对话」压成竖排两行（实测截图）。
+                // 现在长文案由模型 chip 独自 Ellipsis 截断吸收，标题寸土不失。
+                SwitchChip(state.currentModelName(), Modifier.weight(1f, fill = false)) { onShowModelPick() }
                 Spacer(Modifier.width(7.dp))
                 SwitchChip("思考：" + thinkLabel(state.prefs.thinkingLevel)) { onShowThinkPick() }
             }
         },
-        // 余额放在副标题后、往右让出一段距离，视觉上正好落在模型 chip 下方。
-        // 本会话 token 排在余额左边：两者都是「这一轮花了多少」的量，放一起才成句；
-        // 且宽度预算只够一个短标签（见 SessionUsageTag 注释里的实测核算）。
+        // 副标题行只放「状态 + 一个数字」：余额带「¥」是完整单位，占先位；
+        // 纯数字的 token 跟在后面做附注。成本与细分进点开的明细（见 UsageDetailDialog）——
+        // 全塞这一行的话，分支会话最宽情形约 386dp > 可用 328dp，尾部会被裁掉。
         subtitleTrailing = {
-            SessionUsageTag(state)
             if (showBalance) {
-                Spacer(Modifier.width(8.dp))
                 BalanceTag(state)
+                Spacer(Modifier.width(8.dp))
             }
+            SessionUsageTag(state, onShowUsageDetail)
         },
     ) {
         if (state.turn.stepPaused) {

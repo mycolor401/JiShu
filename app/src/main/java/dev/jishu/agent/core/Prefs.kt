@@ -11,10 +11,55 @@ import android.content.SharedPreferences
  * 老的单模型字段（base_url / api_key / model）保留为「当前档案的读写代理」，
  * 首次启动时若发现只有老字段没有 profiles，自动迁移成一条档案，不丢用户已填的密钥。
  */
-class Prefs(ctx: Context) {
+/**
+ * @param ctx 必须是属性而不是裸构造参数：`diagnoseWriteFailure` 等方法体里要用它拼
+ *   shared_prefs 路径。属性初始化器（如 githubStore 的 lazy）能捕获构造参数，
+ *   普通方法体捕获不到——写成裸参数会编译报 Unresolved reference。
+ *   本类对外从不暴露 ctx，故 private。
+ */
+class Prefs(private val ctx: Context) {
 
     /** 给同包的统计模块用的原始句柄（不含业务语义，只做读写）。 */
     internal val rawSp: SharedPreferences get() = sp
+
+    /**
+     * 配置能否真正落盘的自检。
+     *
+     * 为什么必须有：SharedPreferences 的 apply() 返回 void，写入失败它只在 logcat 打一行
+     * `E SharedPreferencesImpl: Couldn't rename file ...`，App 侧完全感知不到。
+     * 实测踩过：jishu.xml 被外部进程改成 SELinux `unlabeled` 标签后，App 无权重命名/写入，
+     * 于是**所有设置改完都静默丢失**——界面显示正常、重启就还原，持续了十二小时没人发现，
+     * 用户以为是「模型配置被重置」的机枢 bug。
+     *
+     * 判定不能只看 commit() 返回值：rename 失败时它可能仍返回成功。
+     * 这里用「写探针 → 读回磁盘文件确认」：磁盘内容里看不到探针，就说明内存写了、盘上没落。
+     *
+     * @return null = 正常；非 null = 给用户看的原因
+     */
+    fun diagnoseWriteFailure(): String? {
+        val probeKey = "__jishu_write_probe"
+        val stamp = System.currentTimeMillis().toString()
+        return runCatching {
+            // 1) commit 是同步落盘，比 apply 更能反映真实结果
+            val committed = sp.edit().putString(probeKey, stamp).commit()
+            if (!committed) return "配置文件写入被拒绝（commit 失败）"
+
+            // 2) 读回磁盘上的真实内容：内存缓存会让 getString 读到值，必须看文件
+            val dir = java.io.File(ctx.applicationInfo.dataDir, "shared_prefs")
+            val f = java.io.File(dir, "jishu.xml")
+            val onDisk = runCatching { f.readText() }.getOrNull()
+            // 3) 清理探针，别把它留在用户配置里
+            sp.edit().remove(probeKey).commit()
+
+            when {
+                onDisk == null -> "配置文件读不出来：${f.absolutePath}"
+                !onDisk.contains(probeKey) ->
+                    "配置写不进磁盘（改动会在重启后丢失）。常见原因是本应用数据目录的" +
+                        "文件权限/SELinux 标签异常，可用 root 执行：restorecon -R ${dir.absolutePath}"
+                else -> null
+            }
+        }.getOrElse { "配置自检异常：${it.message ?: it.javaClass.simpleName}" }
+    }
 
     companion object {
         /**
@@ -22,6 +67,25 @@ class Prefs(ctx: Context) {
          * 所以锁必须是全局的，实例级锁挡不住另一边的覆盖。
          */
         private val LOCK = Any()
+
+        /**
+         * 模型档案的内存缓存（跨实例共享，理由见 [profiles] getter 的注释）。
+         *
+         * 为什么必须有：getter 原先每次都走 JSON 解析，而 fromJson 里每个档案的 apiKey
+         * 都要过 SecretStore.open（Keystore AES-GCM 解密，Cipher.getInstance 每次新建）。
+         * 读它的地方偏偏很热：ChatHeader 每秒因 clockTick 重组一次 → showBalance →
+         * balanceSupported() → effectiveProfile() → profiles。等于主线程上每秒一次 Keystore 解密，
+         * 一次几到十几毫秒——这是「对话页不流畅」最大的单一来源。
+         *
+         * 失效策略：所有写入点（setter、老字段迁移）写完同步置空，下次读重新解析。
+         * 写入频率极低（用户在设置页改档案），读取频率极高，缓存全是净赚。
+         *
+         * 不用 OnSharedPreferencesChangedListener：它是主线程异步投递，写完立刻读会读到旧缓存，
+         * 不如在写入点同步失效来得确定。返回的 List 当只读用；要改走 upsertProfile / deleteProfile，
+         * 它们内部都是 toMutableList / filterNot 出新列表再整体 set，不会就地改缓存对象。
+         */
+        @Volatile
+        private var profilesCache: List<ModelProfile>? = null
 
         /**
          * 阅读位置最多记多少个会话。
@@ -108,12 +172,28 @@ class Prefs(ctx: Context) {
 
     /* ---------------- 模型档案 ---------------- */
 
+    /*
+     * 缓存必须放在 companion（全局），不能是实例字段。
+     *
+     * 实测本项目有多个 Prefs 实例：AppState 一个，设置页 remember(ctx) 另建一个
+     * （SettingsScreen.kt:2007），RunnerService / ScheduleReceiver / EnvTool 各自还有。
+     * 而它们背后是同一份 jishu.xml（GetSharedPreferences 同名返回同实例）。
+     * 如果缓存挂在实例上：设置页 upsertProfile 只清它自己的缓存，AppState 那份仍留着旧列表 →
+     * 表现为「设置页改了模型，对话页还在用旧的」，要杀进程才恢复。
+     * 与同文件里 LOCK 的理由完全一致：跨实例共享的东西就必须全局。
+     */
     var profiles: List<ModelProfile>
         get() {
             migrateIfNeeded()
-            return ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
+            profilesCache?.let { return it }
+            val list = ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
+            profilesCache = list
+            return list
         }
-        set(v) = sp.edit().putString("profiles", ModelProfile.listToJson(v)).apply()
+        set(v) {
+            sp.edit().putString("profiles", ModelProfile.listToJson(v)).apply()
+            profilesCache = null
+        }
 
     var activeProfileId: String
         get() {
@@ -125,9 +205,9 @@ class Prefs(ctx: Context) {
     /** 当前生效的模型档案；一个都没有时返回空白档案，避免各处判空。 */
     val activeProfile: ModelProfile
         get() {
-            migrateIfNeeded()
-            val list = ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
-            val id = sp.getString("active_profile", "") ?: ""
+            // 走带缓存的 profiles，不再自己解析一遍 JSON
+            val list = profiles
+            val id = activeProfileId
             return list.firstOrNull { it.id == id } ?: list.firstOrNull() ?: ModelProfile()
         }
 
@@ -623,6 +703,8 @@ class Prefs(ctx: Context) {
             .remove("api_key")
             .remove("model")
             .apply()
+        // 这里绕过了 setter 直写 sp：不手动失效的话，首次迁移那一轮读到的是空缓存
+        profilesCache = null
     }
 
     /* ---------------- 最近使用 ---------------- */

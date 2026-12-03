@@ -69,6 +69,18 @@ class TurnState(private val scope: CoroutineScope) {
     var progressIteration by mutableStateOf(0)
     var progressMax by mutableStateOf(0)
 
+    /**
+     * 本轮内的步级进度：已完成步数 / 本轮预计总步数。
+     *
+     * 轮次粒度太粗——一轮里跑 5 个工具，UI 的「第 3 轮」几秒不动，用户以为卡住了。
+     * 引擎在模型回复后与每个工具结束时都推一次（见 AgentEvent.Progress），这里存下来给副标题用。
+     * stepTotal=0 表示还没进入工具阶段（流式产出中），界面不显示步数。
+     */
+    var progressStep by mutableStateOf(0)
+    var progressStepTotal by mutableStateOf(0)
+    /** 最近一步在跑什么工具（空 = 模型回复阶段） */
+    var progressStepLabel by mutableStateOf("")
+
     /** 本回合开始时间（0 表示没有回合在跑）：等待条算「已用时」用 */
     var turnStartedAt by mutableStateOf(0L)
 
@@ -162,6 +174,9 @@ class TurnState(private val scope: CoroutineScope) {
         toolStartedAt = 0L
         progressIteration = 0
         progressMax = 0
+        progressStep = 0
+        progressStepTotal = 0
+        progressStepLabel = ""
         turnLimitHit = false
         lastTruncated = false
         stepPaused = false
@@ -173,6 +188,9 @@ class TurnState(private val scope: CoroutineScope) {
         runningToolCount = 0
         progressIteration = 0
         progressMax = 0
+        progressStep = 0
+        progressStepTotal = 0
+        progressStepLabel = ""
         toolStartedAt = 0L
         turnStartedAt = 0L
         stopClock()

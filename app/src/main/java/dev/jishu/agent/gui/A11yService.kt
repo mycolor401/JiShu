@@ -515,12 +515,31 @@ class A11yService : AccessibilityService() {
          */
         fun ready(): Boolean = instance != null
 
+        /**
+         * 三源判定服务状态。
+         *
+         * 原先只看两处：[instance]（服务已 bind 到本进程）与
+         * getEnabledAccessibilityServiceList（系统**此刻**已 bind 的服务）。
+         * 后者的坑：它查的是「现在连着的」，不是「设置里勾了的」。
+         * 服务被系统回收后设置项通常还勾着，但这个列表已经空了，
+         * 于是 UI 报「无障碍未开启」——用户去系统设置页翻一圈什么也找不到，这就是「有时候显示没开」。
+         *
+         * 第三源 Settings.Secure.enabled_accessibility_services 直接读设置项本身，
+         * 不受 bind 状态影响，能把「用户没开」与「开了但被回收」区分开：
+         * 后者报 ENABLED，UI 据此提示「唤醒」而不是「去开启」。
+         */
         fun state(ctx: Context): State {
             if (instance != null) return State.CONNECTED
             val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
-                ?: return State.OFF
-            val enabled = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-                .any { it.resolveInfo?.serviceInfo?.packageName == ctx.packageName }
+            val bound = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                ?.any { it.resolveInfo?.serviceInfo?.packageName == ctx.packageName } == true
+            if (bound) return State.ENABLED
+            val enabled = runCatching {
+                android.provider.Settings.Secure.getString(
+                    ctx.contentResolver,
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                )
+            }.getOrNull()?.contains(ctx.packageName) == true
             return if (enabled) State.ENABLED else State.OFF
         }
 

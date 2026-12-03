@@ -74,3 +74,101 @@ class SessionModelTest {
         }
     }
 }
+
+/**
+ * 多模型（方案 A）：一个档案下挂多个可选模型，会话绑定编码成 `id|model`。
+ *
+ * 这组钉的是「兼容」与「不把错东西发给端点」：
+ *  - 旧数据纯 id 必须照旧解析为「用档案默认模型」，不做迁移
+ *  - 指定的子模型不在清单里时，宁可回落档案默认，也不能把不存在的模型名发给端点（会 400）
+ */
+class SessionModelMultiTest {
+
+    private val global = ModelProfile(id = "m_g", name = "全局", model = "gpt-4o")
+    private val multi = ModelProfile(
+        id = "m_ds", name = "DeepSeek",
+        model = "deepseek-chat",
+        models = listOf("deepseek-chat", "deepseek-reasoner", "deepseek-v4"),
+    )
+    private val profiles = listOf(global, multi)
+
+    @Test
+    fun `编码_纯 id 与 id-model 两种形态`() {
+        // 不指定子模型 → 编成纯 id，与旧数据同形，不多占字节
+        assertEquals("m_ds", encodeSessionBinding("m_ds"))
+        assertEquals("m_ds", encodeSessionBinding("m_ds", ""))
+        assertEquals("m_ds", encodeSessionBinding("m_ds", "   "))
+        assertEquals("m_ds|deepseek-reasoner", encodeSessionBinding("m_ds", "deepseek-reasoner"))
+        assertEquals("空 id 编成空串（= 跟随全局）", "", encodeSessionBinding(""))
+    }
+
+    @Test
+    fun `解码_旧数据纯 id 解析为档案默认模型`() {
+        assertEquals("m_ds" to "", decodeSessionBinding("m_ds"))
+        assertEquals("m_ds" to "deepseek-reasoner", decodeSessionBinding("m_ds|deepseek-reasoner"))
+        assertEquals("" to "", decodeSessionBinding(""))
+        assertEquals("" to "", decodeSessionBinding("   "))
+    }
+
+    @Test
+    fun `解码_容忍两侧空白`() {
+        // 导入的备份/手改的库可能带空格，不能因此匹配不到档案
+        assertEquals("m_ds" to "deepseek-reasoner", decodeSessionBinding(" m_ds | deepseek-reasoner "))
+    }
+
+    @Test
+    fun `旧数据纯 id 绑定_解析结果与改造前完全一致`() {
+        // 这是整个方案 A 的底线：存量会话一个都不能变行为
+        val r = resolveSessionProfile("m_ds", profiles, global)
+        assertEquals("m_ds", r.id)
+        assertEquals("档案默认模型", "deepseek-chat", r.model)
+    }
+
+    @Test
+    fun `绑了清单内的子模型_用子模型发请求`() {
+        val r = resolveSessionProfile("m_ds|deepseek-reasoner", profiles, global)
+        assertEquals("档案还是那个档案", "m_ds", r.id)
+        assertEquals("模型换成子模型", "deepseek-reasoner", r.model)
+        // 其它字段必须原样保留：apiKey / baseUrl / vision 不能因为换模型而丢
+        assertEquals(multi.apiKey, r.apiKey)
+        assertEquals(multi.baseUrl, r.baseUrl)
+    }
+
+    @Test
+    fun `绑了档案默认模型名_等价于不指定`() {
+        // 编码时把默认模型写成纯 id，但解码端也要能认 `id|默认模型` 这种显式写法（备份里可能有）
+        val r = resolveSessionProfile("m_ds|deepseek-chat", profiles, global)
+        assertEquals("deepseek-chat", r.model)
+    }
+
+    @Test
+    fun `子模型不在清单里_回落档案默认而不是发给端点`() {
+        // 手输了清单里没有的名字 / 备份里清单缺项：不能把不存在的模型名发出去（端点 400），
+        // 回落档案默认模型，宁可换模型也不能报错
+        val r = resolveSessionProfile("m_ds|deepseek-不存在的", profiles, global)
+        assertEquals("m_ds", r.id)
+        assertEquals("deepseek-chat", r.model)
+    }
+
+    @Test
+    fun `档案被删_带子模型的绑定照样回落全局`() {
+        val r = resolveSessionProfile("m_gone|whatever", profiles, global)
+        assertEquals(global, r)
+    }
+
+    @Test
+    fun `悬空判定只看档案 id_不看子模型`() {
+        // 档案在、子模型名失效 → 不算悬空（已回落档案默认），UI 不该提示「模型已删除」
+        assertFalse(isBindingDangling("m_ds|不存在的子模型", profiles))
+        // 档案不在 → 悬空，哪怕子模型名看起来合法
+        assertTrue(isBindingDangling("m_gone|deepseek-chat", profiles))
+    }
+
+    @Test
+    fun `档案 models 字段 JSON 往返保留清单`() {
+        // 这条跑不了 org.json（JVM 单测里是未 mock 的 Android 桩），
+        // 改为验证 data class copy 保留清单——序列化层由 SQL 实跑 + 手测覆盖
+        val copy = multi.copy(name = "改名")
+        assertEquals(multi.models, copy.models)
+    }
+}

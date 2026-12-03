@@ -857,7 +857,6 @@ class AgentEngine(
 
             // 长任务可观测性：先把「第几轮」推给 UI，用户才知道它是在干活还是卡住了
             emit(AgentEvent.Progress(iterations, prefs.maxIterations))
-
             /*
              * 用户「插话」的注入点：每轮开头取一条，写进历史，下一轮请求模型就能看见。
              *
@@ -1008,6 +1007,29 @@ class AgentEngine(
                     is StreamEvent.Failure -> {
                         failure = ev.message
                         EngineLog.log("stream", "iter=$iterations FAILURE ${ev.message}")
+                        // 流中断时把已有内容当一次完整回复接住，而不是让整轮就此终止。
+                        // 典型场景：推理模型思考了很久，正文还没开始（或刚开始）连接就断了。
+                        // 旧实现到这里 assistant==null → 直接 emit(Error) + break，用户看到
+                        // 「想了半天然后对话断了」，思考内容全丢。现在：只要有任何产出
+                        // （正文或思考），就包成 assistant 让下面的正常收尾流程处理，
+                        // 并打上 truncated 标记，UI 据此给「继续」入口。
+                        if (assistant == null && (contentBuf.isNotBlank() || reasoningBuf.isNotBlank())) {
+                            assistant = ChatMessage(
+                                Role.ASSISTANT,
+                                contentBuf.toString(),
+                                reasoning = reasoningBuf.toString(),
+                            )
+                            // 用 Finish 的截断标记复用 UI 已有的「被截断→给继续入口」逻辑
+                            finMeta = StreamEvent.Finished(
+                                message = assistant!!,
+                                finishReason = "stream_interrupted",
+                                truncated = true,
+                            )
+                            EngineLog.log(
+                                "stream",
+                                "iter=$iterations interrupted-but-salvaged contentLen=${contentBuf.length} reasonLen=${reasoningBuf.length}"
+                            )
+                        }
                     }
                     is StreamEvent.Retry -> {
                         EngineLog.log("stream", "iter=$iterations retry ${ev.hint}")
@@ -1028,8 +1050,12 @@ class AgentEngine(
                 EngineLog.log("run", "break failure iter=$iterations")
                 break
             }
-            // 已经有内容但流中途断了：旧代码只靠 Notice 静默兜底，用户看不到「为什么停了」
-            if (failureMsg != null) emit(AgentEvent.Notice(failureMsg))
+            // 已经有内容但流中途断了：旧代码只靠 Notice 静默兜底，用户看不到「为什么停了」。
+            // 被 Failure 分支接住并标了 stream_interrupted 的情况不在这里重复报：
+            // 下面 finMeta 消费点已经带着原因发了一条「已保留…点继续」，再说一遍是两条叠在一起。
+            if (failureMsg != null && finMeta?.finishReason != "stream_interrupted") {
+                emit(AgentEvent.Notice(failureMsg))
+            }
             val msg = assistant
             if (msg == null) {
                 // 流已中断但有部分内容：当作一次普通回复落盘，避免丢内容
@@ -1061,8 +1087,20 @@ class AgentEngine(
                 if (meta.badChunks > 0) {
                     emit(AgentEvent.Notice("本轮有 ${meta.badChunks} 个数据分片解析失败，回答可能不完整。"))
                 }
+                // 两种截断都走同一句式：UI 的 handleEvent 靠「点「继续」」这四个字
+                // 打开 lastTruncated 入口（见 AppState.handleEvent），措辞变了入口就不出来
                 if (meta.finishReason == "length") {
                     emit(AgentEvent.Notice("回答触到长度上限被截断，点「继续」可以接着写。"))
+                } else if (meta.finishReason == "stream_interrupted") {
+                    // 流中途断开但接住了已产出的部分（见 StreamEvent.Failure 分支）。
+                    // 思考了很久正文还没出来的那种断法最伤人：不接住就是整轮白跑。
+                    emit(
+                        AgentEvent.Notice(
+                            "连接在回答完成前断开了，已保留已写出的部分" +
+                                (if (failureMsg != null) "（${failureMsg.take(60)}）" else "") +
+                                "。点「继续」可以接着写。"
+                        )
+                    )
                 }
             }
 
@@ -1128,6 +1166,8 @@ class AgentEngine(
             val callKeys = approved.map { i -> keyArgOf(calls[i].name, calls[i].arguments) }
             // 本轮真正执行了的工具结果（监督器逐个观测成败）
             val executed = ArrayList<ToolResult>(approved.size)
+            // 本轮已完成的步数：模型回复算第 1 步，之后每个工具完事 +1，用于步级进度
+            var stepDone = 1
             val parallelSafe = approved.size > 1 && approved.all { i ->
                 val c = calls[i]
                 registry.effectiveRisk(c.name, c.arguments) == Risk.LOW && c.name !in SERIAL_ONLY
@@ -1135,6 +1175,8 @@ class AgentEngine(
 
             if (parallelSafe) {
                 approved.forEach { i -> emit(AgentEvent.ToolStarted(calls[i].name, previewOf(calls[i].arguments))) }
+                // 并行批次先报一次「1/N」：否则并行期间用户只看到几个工具同时在转、进度不动
+                emit(AgentEvent.Progress(iterations, prefs.maxIterations, "并行执行 ${approved.size} 个工具", stepDone, approved.size + 1))
                 val results = coroutineScope {
                     // 只读工具并发上限：模型偶尔一轮吐十几个 read/grep，
                     // 全放开只会把「IO 等待重叠」变成「线程与 fd 堆积」，反而更慢更易触发 EMFILE
@@ -1189,6 +1231,18 @@ class AgentEngine(
                     executed += result
                     EngineLog.log("tool", "iter=$iterations end ${result.name} ok=${result.ok} ms=${result.ms} outLen=${result.output.length}")
                     emit(AgentEvent.ToolFinished(result))
+                    // 串行批次：每个工具完事都推一步进度，用户能看到「步骤 2/5 → 3/5」在走，
+                    // 而不是盯着一个几秒不动的「第 3 轮」以为卡死了。
+                    //
+                    // 最后一步（stepDone == total）刻意不报：那时本批已经跑完，接下来是等模型
+                    // 下一轮回复，轮次还不变，这个「3/3」会一直冻在副标题上——既不再提供进度，
+                    // 又和当初「第 3 轮卡着不动」是同一个毛病。
+                    // 顺带解决单工具情形：total=2，唯一一次 emit 就是完成态，跳过之后整个
+                    // 单工具轮次不再显示步数（本来也没信息量）。
+                    stepDone += 1
+                    if (stepDone < approved.size + 1) {
+                        emit(AgentEvent.Progress(iterations, prefs.maxIterations, result.name, stepDone, approved.size + 1))
+                    }
                 }
             }
 

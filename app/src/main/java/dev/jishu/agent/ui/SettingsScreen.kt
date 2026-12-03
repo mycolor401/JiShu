@@ -374,6 +374,16 @@ fun SettingsScreen(app: AppState) {
                                     fontFamily = FontFamily.Monospace,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
+                                // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
+                                val extra = prof.models.count { it.isNotBlank() && it != prof.model }
+                                if (extra > 0) {
+                                    Text(
+                                        "另有 $extra 个模型可在对话页切换",
+                                        color = TextDim,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.padding(top = 1.dp),
+                                    )
+                                }
                             }
                             TextButton(onClick = { editModel = prof }) {
                                 Text("编辑", color = TextSub, fontSize = 11.5.sp)
@@ -1399,8 +1409,16 @@ private fun ModelEditorDialog(
         mutableStateOf(if (initial.priceOut > 0) trimNum(initial.priceOut) else "")
     }
     val scope = rememberCoroutineScope()
-    // 从端点拉回来的模型清单：点一下直接填进「模型名」，不用背
-    var models by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 从端点拉回来的模型清单：点一下填进「模型名」，保存时整份写进档案的 models。
+    // 它同时是「持久化来源」，所以绝不能像原先那样点选后清空——那会导致保存时拿不到清单：
+    // 实测 bug 就是 `clickable { model = id; models = emptyList() }` 把清单清了，
+    // 保存处 `if (models.isNotEmpty()) models else initial.models` 于是回落到空，
+    // 结果「点了获取可用模型、选了一个、保存 → models 仍是 []」，对话页永远只有一个可选。
+    var fetched by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 纯 UI 的展开/收起开关，与「是否持有清单」解耦
+    var showList by remember { mutableStateOf(false) }
+    // 可选池：拉过就用拉回来的，没拉过就用档案里已存的（重开编辑器也能直接挑，不用再拉一次）
+    val pool = fetched.ifEmpty { initial.models }
     var fetching by remember { mutableStateOf(false) }
     var fetchErr by remember { mutableStateOf("") }
 
@@ -1438,31 +1456,37 @@ private fun ModelEditorDialog(
                             val r = onFetchModels(baseUrl.trim(), apiKey.trim())
                             fetching = false
                             r.onSuccess { list ->
-                                models = list
+                                // 拉回来的清单存进 fetched（保存时写入档案的 models），不只是当下选一下：
+                                // 之后在对话页切换弹窗里就能直接从这个档案下挑别的模型，不用再拉一次
+                                fetched = list
+                                showList = list.isNotEmpty()
                                 if (list.isEmpty()) fetchErr = "端点没返回模型，检查地址或该 key 的模型权限"
                             }.onFailure { fetchErr = it.message ?: "获取失败" }
                         }
                     }
-                    if (models.isNotEmpty()) {
+                    if (pool.isNotEmpty()) {
                         Text(
-                            "  ${models.size} 个可选",
+                            "  ${pool.size} 个可选" + (if (showList) "" else "（点此处展开）"),
                             color = TextDim, fontSize = 11.sp,
+                            modifier = Modifier.clickable { showList = !showList },
                         )
                     }
                 }
                 if (fetchErr.isNotBlank()) JHint(fetchErr)
-                if (models.isNotEmpty()) {
+                if (pool.isNotEmpty() && showList) {
                     Column(
                         Modifier
                             .heightIn(max = 150.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(top = 6.dp),
                     ) {
-                        models.forEach { id ->
+                        pool.forEach { id ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clickable { model = id; models = emptyList() }
+                                    // 点选只改「当前模型名」，绝不清空清单——
+                                    // 清单是保存时写进档案 models 的数据来源，清掉就存不进去了
+                                    .clickable { model = id }
                                     .background(
                                         if (id == model) AccentSoft else Color.Transparent,
                                         RoundedCornerShape(8.dp),
@@ -1553,6 +1577,9 @@ private fun ModelEditorDialog(
                         // 天价模型（如某些推理模型）真实单价可能很高，拦下来会让成本算错。
                         priceIn = parsePrice(priceIn),
                         priceOut = parsePrice(priceOut),
+                        // pool = 拉取到的清单，没拉过则回落到档案原有清单 → 两者都不会把已存的冲成空。
+                        // 拉取过就以拉取结果为准（用户可能换了端点，旧清单已失效）。
+                        models = pool,
                     )
                 )
             }

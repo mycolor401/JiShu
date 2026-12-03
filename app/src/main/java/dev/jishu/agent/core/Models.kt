@@ -184,6 +184,16 @@ sealed class AgentEvent {
         val iteration: Int,
         val maxIterations: Int,
         val label: String = "",
+        /**
+         * 本轮内已完成的步数（模型回复 + 每个工具执行各算一步）。
+         *
+         * 为什么需要：原先进度只在循环头报一次，一轮里跑 5 个工具 UI 都显示「第 3 轮」不动，
+         * 用户看到的就是「重复好几步才推进」——实际引擎在干活，只是没把步级进度告诉界面。
+         * UI 用 step / stepTotal 画「第 3 轮 · 步骤 2/5」，让每一小步都有反馈。
+         */
+        val step: Int = 0,
+        /** 本轮预计总步数（工具批次数）；0 = 未知（流式产出中） */
+        val stepTotal: Int = 0,
     ) : AgentEvent()
     /**
      * 用户的「插话」已被引擎接收，并作为一条正式用户消息注入当前任务。

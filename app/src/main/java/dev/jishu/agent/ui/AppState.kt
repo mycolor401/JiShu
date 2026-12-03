@@ -21,6 +21,8 @@ import dev.jishu.agent.core.AskBus
 import dev.jishu.agent.core.ChatMessage
 import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.decodeSessionBinding
+import dev.jishu.agent.core.encodeSessionBinding
 import dev.jishu.agent.core.resolveSessionProfile
 import dev.jishu.agent.core.COMPACT_NO_SAFE_CUT
 import dev.jishu.agent.core.COMPACT_TOO_FEW
@@ -243,6 +245,35 @@ class AppState(val ctx: Context) {
             }
             // 上次脚本运行日志：扫 scripts/ 逐个解析，属于纯磁盘活，放 IO 协程补加载
             runCatching { loadLastScriptLog() }
+
+            // 配置能否真正落盘：启动时自检一次。
+            //
+            // 为什么必须查：SharedPreferences 写入失败是**静默**的（只在 logcat 打一行
+            // `E SharedPreferencesImpl: Couldn't rename file ...`，apply() 返回 void）。
+            // 实测踩过：jishu.xml 被外部进程改成 SELinux `unlabeled` 标签后，所有设置改完都丢，
+            // 界面一切正常、重启就还原，持续十二小时没人发现——用户以为是机枢自己的 bug。
+            // 这类故障必须显式告诉用户，否则「改了没生效」会被误判成功能坏了。
+            //
+            // 用 Toast 而不是 shell.notice：全项目没有任何地方渲染 notice（只赋值不展示），
+            // 写进去等于石沉大海。Toast 与设置页备份提示的做法一致。
+            runCatching {
+                val bad = prefs.diagnoseWriteFailure()
+                if (bad != null) {
+                    dev.jishu.agent.core.EngineLog.log("config", "WRITE_FAIL $bad")
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            ctx,
+                            "配置保存失败：$bad",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+
+            // 配置快照：把当前 jishu.xml 存一份按日期的副本（保留最近 7 份）。
+            // 下次再遇到这类「配置被清空/标签损坏」的事故，至少有一份可回退的现场，
+            // 而不是像这次只能翻到十天前外人留下的 .bak。
+            runCatching { dev.jishu.agent.core.ConfigSnapshot.rotate(ctx) }
         }
     }
 
@@ -680,13 +711,15 @@ class AppState(val ctx: Context) {
      * 不是「以后所有会话都换成它」。旧实现顺手改了全局档案，导致切换一个会话
      * 会把所有跟随全局的会话一起换掉——每会话独立模型就名存实亡了。
      *
-     * @param id 档案 id；传空串表示解绑，回到「跟随全局」
+     * @param id    档案 id；传空串表示解绑，回到「跟随全局」
+     * @param model 这个档案下要用的模型名；空 = 用档案自己的默认模型。
+     *              编码成 `id|model` 存进绑定列（见 [encodeSessionBinding]），老数据纯 id 照常解析
      */
-    fun switchSessionModel(id: String) {
-        val target = if (id.isBlank()) "" else id
+    fun switchSessionModel(id: String, model: String = "") {
+        val target = if (id.isBlank()) "" else encodeSessionBinding(id, model)
         if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, target) }
         sessionModelId = target
-        if (target.isNotBlank()) prefs.touchRecentProfile(target)
+        if (id.isNotBlank()) prefs.touchRecentProfile(id)
         shell.bumpConfigVersion()
         refreshSessions()
     }
@@ -715,8 +748,9 @@ class AppState(val ctx: Context) {
      */
     fun clearProfileBindings(profileId: String): Int {
         if (profileId.isBlank()) return 0
+        // 绑定列现在可能是 `id|model`：LIKE 'id|%' 把带子模型的一并清掉
         val n = runCatching { repo.clearModelBinding(profileId) }.getOrDefault(0)
-        if (sessionModelId == profileId) sessionModelId = ""
+        if (decodeSessionBinding(sessionModelId).first == profileId) sessionModelId = ""
         shell.bumpConfigVersion()
         refreshSessions()
         return n
@@ -785,11 +819,19 @@ class AppState(val ctx: Context) {
         return resolveSessionProfile(sessionModelId, prefs.profiles, prefs.activeProfile)
     }
 
-    /** 当前会话实际生效的模型名：优先会话绑定，绑定失效则回落到全局。 */
+    /**
+     * 当前会话实际生效的模型名（顶栏 chip 用），优先会话绑定，绑定失效则回落到全局。
+     *
+     * 绑定串可能是 `id` 或 `id|model`（见 [encodeSessionBinding]）：先解出档案 id 再查，
+     * 绑了子模型时把模型名也带上——`DeepSeek · deepseek-reasoner`，
+     * 否则同一档案下切了子模型，chip 看不出变化。
+     */
     fun currentModelName(): String {
-        val id = sessionModelId
-        if (id.isNotBlank()) {
-            prefs.profiles.firstOrNull { it.id == id }?.let { return it.name }
+        if (sessionModelId.isNotBlank()) {
+            val (pid, m) = decodeSessionBinding(sessionModelId)
+            prefs.profiles.firstOrNull { it.id == pid }?.let { p ->
+                return if (m.isNotBlank() && m != p.model) "${p.name} · $m" else p.name
+            }
         }
         return prefs.activeProfile.name
     }
@@ -1684,10 +1726,41 @@ class AppState(val ctx: Context) {
         AskBus.cancel()
     }
 
+    /** 正在探测服务是否已连上：onResume 与进能力页的 LaunchedEffect 常同时触发，防重复起协程 */
+    private var a11yProbing = false
+
+    /**
+     * 重查无障碍状态。
+     *
+     * 查到「未连接」不能就此下结论：从系统设置页返回、覆盖安装后，系统的已启用列表是立即更新的，
+     * 但本进程的 onServiceConnected 要晚几十到几百毫秒。这个窗口里界面显示「待连接」，
+     * 读起来就是「没开」——这是「有时候显示无障碍没开」的第二个成因（第一个见 A11yService.state）。
+     * 所以连探三次、每次隔 300ms，任一次连上立刻翻状态。
+     */
     fun refreshA11y() {
         val st = A11yService.state(ctx)
         shell.a11yEnabled = st != A11yService.State.OFF
         shell.a11yReady = st == A11yService.State.CONNECTED
+        if (shell.a11yReady || a11yProbing) return
+        a11yProbing = true
+        scope.launch {
+            try {
+                repeat(3) {
+                    kotlinx.coroutines.delay(300)
+                    if (A11yService.ready(ctx)) {
+                        shell.a11yReady = true
+                        shell.a11yEnabled = true
+                        return@launch
+                    }
+                }
+                // 探测期间用户可能去设置页关掉了：以最终系统状态为准，不留过期的 true
+                val fin = A11yService.state(ctx)
+                shell.a11yEnabled = fin != A11yService.State.OFF
+                shell.a11yReady = fin == A11yService.State.CONNECTED
+            } finally {
+                a11yProbing = false
+            }
+        }
     }
 
     /**
@@ -2429,10 +2502,20 @@ class AppState(val ctx: Context) {
             is AgentEvent.Progress -> {
                 turn.progressIteration = ev.iteration
                 turn.progressMax = ev.maxIterations
+                // 带 step 的 Progress 才写步级进度；循环头那次（stepTotal=0）必须**清空**步级字段。
+                //
+                // 原先这里是「stepTotal>0 才覆盖」，想着避免清空时闪一下，但那是错的：
+                // 循环头 = 新一轮开始，不清就会把上一轮的残留数带进新轮。
+                // 实测场景：第 1 轮跑 3 个工具（终值 3/4），第 2 轮模型直接回答、不调工具，
+                // 副标题会显示「第 2 轮 · 步骤 3/4」——一个根本不属于这一轮的进度。
+                turn.progressStep = ev.step
+                turn.progressStepTotal = ev.stepTotal
+                turn.progressStepLabel = ev.label
                 // 悬浮胶囊同步轮次进度：用户切出去后靠这一条知道「第几轮/共几轮」
+                val stepPart = if (ev.stepTotal > 0) " · 步骤 ${ev.step}/${ev.stepTotal}" else ""
                 dev.jishu.agent.core.CapsuleBus.update(
                     title = "机枢工作中",
-                    detail = if (ev.maxIterations > 0) "第 ${ev.iteration}/${ev.maxIterations} 轮" else "",
+                    detail = (if (ev.maxIterations > 0) "第 ${ev.iteration}/${ev.maxIterations} 轮" else "") + stepPart,
                     progress = if (ev.maxIterations > 0)
                         (ev.iteration.toFloat() / ev.maxIterations).coerceIn(0f, 1f) else -1f,
                 )
@@ -2723,6 +2806,9 @@ class AppState(val ctx: Context) {
                         turn.runningToolCount = 0
                         turn.progressIteration = 0
                         turn.progressMax = 0
+                        turn.progressStep = 0
+                        turn.progressStepTotal = 0
+                        turn.progressStepLabel = ""
                         turn.stepPaused = false
                         turn.toolStartedAt = 0L
                         turn.turnStartedAt = 0L

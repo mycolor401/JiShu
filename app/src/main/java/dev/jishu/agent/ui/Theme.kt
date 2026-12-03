@@ -157,6 +157,13 @@ fun JHeader(
             // 实测在 591px 宽的屏上会把三者挤成一条，右侧按钮再压上来就局促了。
             // 标题与 chip 按基线对齐：原来用 CenterVertically，24sp 大字和 28dp 高的
             // chip 各自居中会让上沿参差不齐（实测截图里 chip 顶比标题高出一截）。
+            //
+            // 标题不设 weight、chip 设 weight(1f, fill=false)：
+            // 原先是反过来的（标题 weight(1f, fill=false)），chip 只有 widthIn(max=130.dp)。
+            // 绑了子模型后 chip 文案变成「buddy · qwenwork/…」≈130dp，两个 chip 一起把
+            // 行内剩余空间吃光，标题被压到不足一个字宽，「对话」竖排成两行（实测截图）。
+            // weight 让 chip 拿剩余空间但 fill=false 不强制撑满：短文案时 chip 收缩到内容宽，
+            // 标题仍是自然宽度；长文案时 chip 在 130dp 上限内截断，标题寸土不失。
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     title,
@@ -165,7 +172,7 @@ fun JHeader(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.3.sp,
                     // 底部留 2dp，让文字基线略高于 chip 下沿，视觉上齐平
-                    modifier = Modifier.weight(1f, fill = false).padding(bottom = 2.dp),
+                    modifier = Modifier.padding(bottom = 2.dp),
                 )
                 Spacer(Modifier.width(12.dp))
                 titleTrailing()

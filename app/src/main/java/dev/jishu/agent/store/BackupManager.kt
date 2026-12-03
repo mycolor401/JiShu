@@ -94,10 +94,11 @@ object BackupManager {
                 skipped++
                 continue
             }
-            // 绑定的档案必须真实存在：老备份没有该字段读成空串；
-            // 万一档案没跟着导进来（用户在备份里删过），置空回落全局，不留悬空 id
+            // 绑定的档案必须真实存在，且格式认 `id` 与 `id|model` 两种（见 core.encodeSessionBinding）：
+            // 老备份没有该字段读成空串；万一档案没跟着导进来（用户在备份里删过），
+            // 置空回落全局，不留悬空 id。只校验档案 id，子模型名失效由 resolveSessionProfile 回落到档案默认
             val boundProfile = so.optString("modelProfile")
-                .takeIf { it.isNotBlank() && prefs.profiles.any { p -> p.id == it } }
+                .takeIf { it.isNotBlank() && prefs.profiles.any { p -> p.id == dev.jishu.agent.core.decodeSessionBinding(it).first } }
                 .orEmpty()
             repo.importSession(
                 id = sid,

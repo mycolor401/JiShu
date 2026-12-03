@@ -210,7 +210,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 subtitle = "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
                     when {
                         app.shell.a11yReady -> "无障碍已就绪"
-                        app.shell.a11yEnabled -> "无障碍已启用 · 服务未连接"
+                        // 「已启用·未连接」对外行话：用户只关心能不能用、不能用的原因是什么
+                        app.shell.a11yEnabled -> "无障碍服务待唤醒"
                         else -> "无障碍未开启"
                     },
                 subtitleColor = if (app.shell.a11yReady) TextDim else Warn,
@@ -235,7 +236,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 badge = {
                     when {
                         app.shell.a11yReady -> JChip("已就绪", AccentDeep, AccentSoft)
-                        app.shell.a11yEnabled -> JChip("待连接", Warn, WarnSoft)
+                        app.shell.a11yEnabled -> JChip("待唤醒", Warn, WarnSoft)
                         else -> JChip("未开启", Warn, WarnSoft)
                     }
                 },
@@ -244,11 +245,13 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
             ) {
                 if (!app.shell.a11yReady) {
                     if (app.shell.a11yEnabled) {
-                        // 系统里勾上了但实例没起来：覆盖安装/进程刚重启时最常见，
-                        // 这时说「未开启」是错的，用户会去系统页反复找。
+                        // 走到这里 = 设置项还在、服务进程没起来（见 A11yService.state 的三源判定）。
+                        // 两种可能：刚绑定还在连（等一下就好）、被系统回收了（要重新唤醒）。
+                        // 有 root 时直接给唤醒，不让人去系统页找——设置项本来就勾着，去找什么也找不到。
                         JMonoHint(
-                            "系统里已勾选本服务，但服务进程还没连上（多是覆盖安装或进程刚重启）。" +
-                                "切出去再回来，或点下面的「重新检查状态」。",
+                            "系统里本服务是开着的，但服务进程没连上。" +
+                                if (rootOk) "多半是被系统回收了，点下面「唤醒服务」即可，不用去系统设置。"
+                                else "刚开完/刚升级请等两三秒再点「重新检查状态」；仍不行就到系统设置里关掉再开一次。",
                             Warn,
                         )
                     }
@@ -256,9 +259,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                     // 两个开启入口并排摆着，用户反而要犹豫点哪个。
                     if (rootOk) {
                         MenuRow(
-                            "用 root 一键开启",
+                            "唤醒服务",
                             if (busyA11y) "正在写入系统设置…"
-                            else "把本服务补回系统启用列表。覆盖升级后系统会把它踢掉，这里一键补，不动你已开的其它服务",
+                            else "重新下发启用设置让系统重连服务。已在列表里就只重写一遍；覆盖升级被踢掉的话会补回来，不动你已开的其它服务",
                             enabled = !busyA11y,
                         ) {
                             busyA11y = true
@@ -271,8 +274,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                                 delay(1200)
                                 app.refreshA11y()
                                 report = when {
-                                    app.shell.a11yReady -> "已就绪 · $msg"
-                                    app.shell.a11yEnabled -> "已写入系统设置，服务正在连接… · $msg"
+                                    app.shell.a11yReady -> "服务已连上，可以操作界面了"
+                                    // 设置项在、进程没起：refreshA11y 还在后台连探三次，这里别把话说死
+                                    app.shell.a11yEnabled -> "设置已写入，服务正在连接（后台会再探测约 1 秒）… · $msg"
                                     else -> msg
                                 }
                                 busyA11y = false
@@ -298,8 +302,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                         app.refreshA11y()
                         report = when {
                             app.shell.a11yReady -> "服务连接正常"
-                            app.shell.a11yEnabled -> "系统已启用，但服务还没连上；等两三秒再点一次"
-                            else -> "仍未连接，请确认系统里已打开"
+                            app.shell.a11yEnabled -> "设置是开着的，服务还没连上；正在后台重探，稍等一下状态会自己变"
+                            else -> "系统里没开：请在下方开启"
                         }
                     }
                 } else {
@@ -325,8 +329,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                         app.refreshA11y()
                         report = when {
                             app.shell.a11yReady -> "服务连接正常"
-                            app.shell.a11yEnabled -> "系统已启用，但服务还没连上；等两三秒再点一次"
-                            else -> "仍未连接，请确认系统里已打开"
+                            app.shell.a11yEnabled -> "设置是开着的，服务还没连上；正在后台重探，稍等一下状态会自己变"
+                            else -> "系统里没开：请在下方开启"
                         }
                     }
                     MenuRow(

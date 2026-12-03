@@ -76,6 +76,19 @@ data class ModelProfile(
     val priceIn: Double = 0.0,
     /** 输出单价（元 / 百万 token）。0 = 不显示成本。 */
     val priceOut: Double = 0.0,
+    /**
+     * 这个端点下可选的模型名清单。**空 = 只有 [model] 一个**。
+     *
+     * 为什么把它放档案里而不是拆成「供应商/模型」两张表：同一个 key 下的多个模型
+     * 共享 baseUrl / apiKey，而 vision / contextWindow / maxOutput / 单价这些属性
+     * 在实际使用里多半是整组一致的（同一家的几个模型窗口、价格档通常一样）。
+     * 拆表要迁移 profiles JSON、会话绑定、备份格式、余额查询——改动面大一个量级，
+     * 换来的只是「每个模型单独填窗口」。先用清单，不够再拆。
+     *
+     * 清单只是「可选项」，真正发请求的永远是 [model]；会话绑定可以指定清单里的
+     * 另一个名字，由 [resolveSessionProfile] 用 copy(model=) 覆盖。
+     */
+    val models: List<String> = emptyList(),
 ) {
     /** 档案是否填了足够算成本的单价（任一为 0 都算不出完整成本）。 */
     val hasPricing: Boolean get() = priceIn > 0.0 || priceOut > 0.0
@@ -119,6 +132,7 @@ data class ModelProfile(
         put("maxOutput", maxOutput)
         put("priceIn", priceIn)
         put("priceOut", priceOut)
+        put("models", JSONArray(models))
     }
 
     companion object {
@@ -143,6 +157,12 @@ data class ModelProfile(
             // 猜一个单价等于替用户编造花费，比不显示更误导。
             priceIn = sanitizePrice(o.optDouble("priceIn", 0.0)),
             priceOut = sanitizePrice(o.optDouble("priceOut", 0.0)),
+            // 缺字段（旧档案）= 空清单 = 只有 model 一个，不需要迁移。
+            // 过滤空串与去重：手输/导入可能带进重复项或空白，列表里出现两个一样的很难看
+            models = runCatching {
+                val arr = o.optJSONArray("models") ?: JSONArray()
+                (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
+            }.getOrDefault(emptyList()).distinct(),
         )
 
         fun listFromJson(raw: String): List<ModelProfile> = runCatching {
