@@ -5,6 +5,77 @@
 
 ## 1.2.8
 
+### 悬浮胶囊改成步骤流（code 1260）
+
+原先 `CapsuleBus.State` 里只有一个 `detail` 字符串，用户切出去后只能看到「当前在做什么」这一句，
+看不到「已经做完哪几步、还剩几步」。一句话表达不了实时进展，步骤流才能。
+
+- `CapsuleBus` 新增 `Step`（`name` / `state` / `detail` / `startedAt` / `endedAt`）与
+  `begin` / `update` / `stepXxx` / `end` 一族接口
+- `CapsuleOverlay` 展开卡片里画步骤流，收起态仍是状态栏那颗胶囊
+- 步骤行**复用不重建**：预建 `LinearLayout` 行，按状态改文本；展开态的 RUNNING 行跟着跳秒，
+  否则一行挂 3 分钟看着像卡死
+- 胶囊宽度参与布局的元素会把它撑宽，所以进度线画在 `PanelDrawable` 里而不是做成子 View
+
+### 实时 token 估算（code 1260）
+
+胶囊底栏显示「8.3k tok」。为什么不直接用引擎回来的 usage：那是整轮结束才有的真值，
+中途拿不到，而胶囊要表达的是「实时进展」。
+
+`TurnState.addOutput()` 按 `estimateTokens` **逐段累加**：单段估算再求和，与整段估算只差
+取整误差；不像「按字符数乘系数」那样会随中英比例变化越漂越远。思考也算产出——模型在想
+就是在干活，胶囊上该看到数字在动。
+
+### 百炼新一代媒体模型路由（code 1260）
+
+qwen-image 系列和 wanx 系列走两个完全不同的端点，判错会 400 `url error`，
+而且这是运行时才知道的错误、编译期查不出来。实测踩过：拿 `qwen-image-3.0-pro`
+打老的 `text2image/image-synthesis` 就报 `url error, please check url!`。
+
+- `isQwenImageModel()` / `isWan3VideoModel()` 抽成纯函数以便单测：只按前缀判断、忽略大小写，
+  官方命名是 `qwen-image-3.0-pro` / `qwen-image-2.1-turbo`，未来出 4.0 也能自动命中
+- `wan3.0-video` 参数体系与 `wan2.x` 完全不同：首帧图走 `input.media[{type,url}]`、
+  `parameters` 用 `resolution` / `ratio` / `duration` / `audio`（不再是 `size`）
+- 默认模型跟进：`dashscope` 分支默认改为 `qwen-image-3.0-pro` 与 `wan3.0-video`
+- 新增 `test/core/MediaGenRoutingTest.kt` 把分流规则钉死
+
+### 截图快 222ms：token 缓存（code 1260）
+
+截图工具（`UiTools`）自己抄了一份 `sfTokenOf`，与 `VirtualDisplayControl` 里的逐字相同、
+且没有缓存。两份实现各自跑 `dumpsys display`（96KB）+ `dumpsys SurfaceFlinger`（389KB），
+每次截图白付约 222ms。
+
+统一走 `VirtualDisplayControl.tokenFor(rt, displayId)`（30 秒缓存）。token 在一屏生命周期内
+不变，缓存完全安全。
+
+### 虚拟屏预览的 bitmap 回收（code 1260）
+
+- 旧帧**延迟一代回收**：`Image(asImageBitmap)` 的绘制发生在 RenderThread，Compose 记录更新
+  到真正绘制之间隔着一帧，当帧回收会撞 `Canvas: trying to use a recycled bitmap` 直接崩。
+  也不指望 GC：16fps、1/3 下采样时一帧 1.1 MB，不回收就是每秒约 18 MB 垃圾，
+  预览越久越卡
+- 连续失败计数与延迟回收槽都用**普通数组**而不是 `mutableStateOf`：它们不参与重组，
+  做成 state 会让每次失败都触发一次无谓重组
+
+### daemon 自适应轮询（code 1260）
+
+`VdDaemon` 原先固定 `sleep(12)`：一条命令的额外延迟平均 6ms、最坏 12ms，而一次 launch
+要连发 8 条左右，光通道等待就吃掉约 100ms。但直接改成 5ms 又会把常驻进程推到 200Hz 唤醒，
+空闲时白耗电。
+
+改成两档：最近 2 秒内有命令流过用 5ms（连发场景快），否则 20ms（空闲 50Hz，可忽略）。
+命令是「一条接一条」来的，所以第一次慢 20ms 之后，后续几条都能吃到 5ms 的档。
+
+### UI：副标题行三方抢宽（code 1260）
+
+Row 里非 weight 元素先按自然宽测量，weight 元素拿剩下的。原先副标题没给 weight，
+右侧余额和用量数字又没设 `maxLines`，三方互相抢宽谁都不肯让——实测截图里「92.05M」
+被挤成两行数字，把副标题行撑高。
+
+- 副标题加 `Modifier.weight(1f, fill = false)`：让右侧数字先拿到完整宽度
+- 余额与用量文本加 `maxLines = 1` + `softWrap = false`：空间紧张时先截副标题，
+  完整单位不能被拆成两行
+
 ### 一个档案下挂多个模型，会话可择一绑定（code 1249）
 
 **需求**：同一个 API key 下往往能用好几个模型（同一家的快模型与强模型、同价位的不同规格）。

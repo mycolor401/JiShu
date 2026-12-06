@@ -4,6 +4,7 @@ import android.content.Context
 import dev.jishu.agent.core.CapsuleBus
 import dev.jishu.agent.core.MediaError
 import dev.jishu.agent.core.MediaGen
+import dev.jishu.agent.core.MediaStage
 import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
@@ -56,7 +57,13 @@ class ImageGenTool(private val ctx: Context, private val prefs: Prefs) : Tool {
         if (!wasCapsule) CapsuleBus.begin("机枢正在生图", prompt.take(30))
 
         val bytes = try {
-            MediaGen.image(cfg, prompt, size) { stage -> CapsuleBus.update(detail = stage) }
+            MediaGen.image(cfg, prompt, size) { st ->
+                // 同一阶段的重复回报（轮询每几秒一次）= 同一步的进展，只改秒数不新增行；
+                // 换了阶段（提交 → 等待 → 下载）才推进到新的一步，并把上一步收成完成。
+                val stepName = st.label
+                if (!CapsuleBus.updateStepDetail(stepName, stageDetail(st)))
+                    CapsuleBus.advanceStep(stepName, stageDetail(st))
+            }
         } catch (e: MediaError) {
             throw ToolError(e.message ?: "生图失败")
         } finally {
@@ -130,7 +137,11 @@ class VideoGenTool(private val ctx: Context, private val prefs: Prefs) : Tool {
         if (!wasCapsule) CapsuleBus.begin("机枢正在生视频", prompt.take(30))
 
         val bytes = try {
-            MediaGen.video(cfg, prompt, img, duration, size) { stage -> CapsuleBus.update(detail = stage) }
+            MediaGen.video(cfg, prompt, img, duration, size) { st ->
+                val stepName = st.label
+                if (!CapsuleBus.updateStepDetail(stepName, stageDetail(st)))
+                    CapsuleBus.advanceStep(stepName, stageDetail(st))
+            }
         } catch (e: MediaError) {
             throw ToolError(e.message ?: "生视频失败")
         } finally {
@@ -144,3 +155,12 @@ class VideoGenTool(private val ctx: Context, private val prefs: Prefs) : Tool {
             "（视频内容我看不到，需要确认画面请让用户看完告诉我，或抽帧后再用 read 看）"
     }
 }
+
+/**
+ * 阶段快照 → 步骤行右侧明细。
+ *
+ * 只有「等待生成」这类轮询阶段带秒数；提交/下载是一次性的一枪，留空让卡片
+ * 在完成后统一显示真实耗时，比中途硬塞一个 0s 更准确。
+ */
+private fun stageDetail(st: MediaStage): String =
+    if (st.waitedSec > 0) "${st.waitedSec}s" else ""

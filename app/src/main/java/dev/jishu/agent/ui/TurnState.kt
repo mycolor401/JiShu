@@ -63,6 +63,22 @@ class TurnState(private val scope: CoroutineScope) {
     /** 当前工具开始时间（0 表示没有工具在跑）：执行中卡片算实时耗时用 */
     var toolStartedAt by mutableStateOf(0L)
 
+    /**
+     * 本回合已产出正文/思考的**估算 token 数**，悬浮胶囊底栏用它显示「8.3k tok」。
+     *
+     * 为什么不直接用引擎回来的 usage：那是整轮结束才有的真值，中途拿不到；
+     * 而胶囊要「实时进展」，中途一个数字都不给等于这一步没做。
+     * 这里按 [estimateTokens] 逐段累加：单段估算再求和，与整段估算结果只差取整误差，
+     * 不会越跑越漂（不像「按字符数乘系数」那种会随中英比例变化越漂越远）。
+     */
+    var estTokens by mutableStateOf(0)
+        private set
+
+    /** 累加产出。思考也算产出——模型在想就是在干活，胶囊上该看到数字在动。 */
+    fun addOutput(text: String) {
+        if (text.isNotEmpty()) estTokens += dev.jishu.agent.core.estimateTokens(text)
+    }
+
     /* ---------------- 轮次进度 ---------------- */
 
     /** 长任务进度：当前轮次 / 轮次上限（0 表示未在跑）。用于顶部细进度条与文案 */
@@ -169,6 +185,7 @@ class TurnState(private val scope: CoroutineScope) {
     /** 一轮开始时调用：重置全部轮内状态，避免上一轮的残留串到这一轮。 */
     fun beginTurn(now: Long) {
         resetStream()
+        estTokens = 0
         turnStartedAt = now
         runningToolCount = 0
         toolStartedAt = 0L
@@ -186,6 +203,7 @@ class TurnState(private val scope: CoroutineScope) {
     /** 一轮结束时调用：把进度与时钟归零（保留 streamingText，由调用方决定何时 resetStream）。 */
     fun endTurn() {
         runningToolCount = 0
+        estTokens = 0
         progressIteration = 0
         progressMax = 0
         progressStep = 0

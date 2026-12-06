@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +87,27 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     var auto by remember { mutableStateOf(true) }
     // live 通道已消费到的帧序号：相同就说明没有新帧，跳过重绘
     var liveSeq by remember { mutableStateOf(-1L) }
+    /**
+     * 上一帧的托管槽：用来「延迟一代回收」旧 Bitmap。
+     *
+     * 为什么不直接 recycle 刚被换下的那一张：`Image(asImageBitmap)` 的绘制发生在
+     * RenderThread，Compose 记录更新到真正绘制之间隔着一帧。当帧回收会撞
+     * "Canvas: trying to use a recycled bitmap" 直接崩。
+     *
+     * 也不指望 GC：16fps、1/3 下采样时一帧 1.1MB，不回收就是每秒 ~18MB 垃圾，
+     * GC 会被追着跑，预览越久越卡。留一代刚好——Compose 最多持有当前帧，
+     * 上一帧此刻已经没有任何绘制引用。
+     *
+     * 用数组而不是 mutableStateOf：这个槽不参与重组，没必要多触发一次。
+     */
+    val retired = remember { arrayOfNulls<Bitmap>(1) }
+    /**
+     * 连续取帧失败计数（跨重组保留）。
+     *
+     * 用数组而不是 mutableStateOf：它只被 grab() 读写、不参与任何渲染，
+     * 做成 state 会让每次失败都触发一次无谓重组。
+     */
+    val shotFail = remember { intArrayOf(0) }
     var pickerOpen by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     // 预览框的实际尺寸（px）：点击坐标要按它和图片原尺寸换算
@@ -101,6 +123,45 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
         }
     }
 
+    /** 换帧的唯一入口：负责回收上一帧，别处不要再直接给 bmp 赋值。 */
+    fun setFrame(nb: Bitmap) {
+        val old = bmp
+        bmp = nb
+        if (old != null && old !== nb) {
+            retired[0]?.recycle()
+            retired[0] = old
+        }
+        shotAt = System.currentTimeMillis()
+    }
+
+    /**
+     * 清空画面（关屏 / 改尺寸时用）。
+     *
+     * 必须连「延迟一代」那个槽一起回收：只把 bmp 置空的话，retired 里那张会一直
+     * 挂在组合作用域上直到页面销毁，改几次尺寸就攒几张全尺寸位图。
+     * 这里两张都是确定不再绘制的（界面已经走空态分支），可以立刻回收。
+     */
+    fun clearFrame() {
+        /*
+         * 只置空、不主动 recycle。
+         *
+         * 上一版这里写了 `retired[0]?.recycle()`，有崩溃风险：
+         * clearFrame 由「关屏 / 改尺寸」触发，那是主线程上的按钮回调。
+         * 此时 Compose 已经提交了「bmp = null」这帧的重组，但 RenderThread
+         * 可能还在绘制**上一次**提交的图层——那张图层引用的正是被我们换下来的
+         * bitmap。主线程此刻 recycle，RenderThread 下一帧就会撞
+         * "Canvas: trying to use a recycled bitmap" 直接崩。
+         *
+         * 这个风险不值得为省两张大图去冒：clearFrame 是低频操作（关屏、改尺寸），
+         * 一次漏回收两张 2MB 的位图，交给 GC 完全能处理；
+         * 而崩溃是用户直接撞见的。高频路径（setFrame 每帧换图）仍然延迟一代回收，
+         * 那里才是真正需要省的地方。
+         */
+        bmp = null
+        retired[0] = null
+        shotAt = 0L
+    }
+
     /**
      * 取一帧用于预览。
      *
@@ -112,6 +173,12 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
      *
      * 所以：**先判 daemon 死活，死了就立刻返回**，不要走任何昂贵兜底。
      * 兜底路径只留给「用户手动点刷新」这种明确意图的场景。
+     *
+     * 另外：连续两次取不到帧就自动暂停刷新。
+     * 心跳活着但 ImageReader 卡住（daemon 假活）时，alive() 是 true，
+     * 每轮仍要白等 snapshotBitmap(6s) + snapshotViaFile(6s) = 12 秒，
+     * 而外层 1.2 秒就来一次 —— 这跟「daemon 死掉」是同一个 ANR 场景，只是
+     * 闸门判不出来。连续两次失败基本可以断定不是偶发抖动，此时停下比继续烧 IO 好。
      */
     suspend fun grab() {
         val d = info ?: return
@@ -124,8 +191,18 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             }.getOrNull()
         }
         if (out != null) {
-            bmp = out
-            shotAt = System.currentTimeMillis()
+            shotFail[0] = 0
+            setFrame(out)
+            return
+        }
+        // 计数放在 remember 的数组里：它不参与重组，没必要做成 state
+        shotFail[0] += 1
+        if (shotFail[0] >= 2) {
+            auto = false
+            msg = if (!VirtualDisplayControl.alive(rt))
+                "daemon 已停止响应，已暂停自动刷新。可点「刷新」重试，或关掉虚拟屏重开。"
+            else "连续取不到画面（daemon 在跑但不出帧），已暂停自动刷新。"
+            shotFail[0] = 0
         }
     }
 
@@ -149,10 +226,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     }
             }.getOrNull()
         }
-        if (out != null) {
-            bmp = out
-            shotAt = System.currentTimeMillis()
-        }
+        if (out != null) setFrame(out)
     }
 
     /**
@@ -166,8 +240,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             runCatching { VirtualDisplayControl.liveFrame(rt, liveSeq) }.getOrNull()
         } ?: return false
         liveSeq = r.first
-        bmp = r.second
-        shotAt = System.currentTimeMillis()
+        setFrame(r.second)
         return true
     }
 
@@ -192,11 +265,21 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     /**
      * 预览刷新。
      *
-     * 有 live 通道就走 live（daemon 按 fps 推帧、App 直接读文件），16fps 轮询即可；
+     * 有 live 通道就走 live（daemon 按 fps 推帧、App 直接读文件），6fps 轮询即可；
      * live 不可用时退回原来的「每 1.2 秒抓一帧」，保证任何情况下都有画面。
      *
+     * 为什么是 6fps 而不是原先的 10fps：
+     * daemon 的推帧是**同步写闪存**的，本机屏 1440x3168、scale=3 时一帧
+     * 480x1056x4 = 2.0MB。10fps 就是持续 20MB/s 的写入，预览开久了既费电又伤 UFS。
+     * 降到 6fps 后约 12MB/s，肉眼几乎看不出差别（手机界面本身的动画普遍也就 6~8 帧
+     * 的观感需求），但写放大直接砍掉四成。
+     *
+     * scale 保持 3 不动：再降档（scale=4 → 360x792）写入能到 6.7MB/s，但预览框
+     * 高 420dp、在 640dpi 上约 1120px，360 宽的图放大后界面文字会糊得没法用。
+     * 降帧只损失流畅度，降分辨率损失可读性——预览页要看清控件，所以只能降帧。
+     *
      * 关键点：live 开启/关闭必须在切屏、切自动刷新、离开页面时都配对执行，
-     * 否则 daemon 会一直按帧率往闪存写裸帧（每秒约 1MB），既耗电又伤存储。
+     * 否则 daemon 会一直按帧率往闪存写裸帧，既耗电又伤存储。
      */
     LaunchedEffect(info?.displayId, auto) {
         val d = info ?: return@LaunchedEffect
@@ -204,16 +287,18 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             withContext(Dispatchers.IO) { runCatching { VirtualDisplayControl.setLive(rt, 0) } }
             return@LaunchedEffect
         }
-        // 开 live：10fps、1/3 下采样（1080p → 360x792，一帧约 1.1MB）
+        // 开 live：6fps、1/3 下采样（1440x3168 → 480x1056，一帧约 2.0MB）
         val liveOn = withContext(Dispatchers.IO) {
-            runCatching { VirtualDisplayControl.setLive(rt, 10, 3) }.getOrDefault(false)
+            runCatching { VirtualDisplayControl.setLive(rt, 6, 3) }.getOrDefault(false)
         }
         if (liveOn) {
             // 先抓一帧兜底，避免 live 首帧还没写盘时画面空着
             grab()
             while (auto) {
+                // 轮询间隔略小于帧间隔（1000/6 ≈ 167ms）：太密只是空转读文件，
+                // 太疏就会攒帧——daemon 只保留最新一帧，攒了也白攒，但会看着掉帧。
                 val got = grabLive()
-                delay(if (got) 60L else 120L)
+                delay(if (got) 120L else 180L)
             }
             withContext(Dispatchers.IO) { runCatching { VirtualDisplayControl.setLive(rt, 0) } }
         } else {
@@ -265,7 +350,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 }.getOrElse { it.message ?: it.javaClass.simpleName }
             }
             refreshList()
-            bmp = null
+            clearFrame()
             busy = false
             msg = if (err != null) "操作失败：$err" else if (was == null) {
                 "已开启虚拟屏。选个应用丢进去，就能在这里操作它。"
@@ -284,7 +369,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     .getOrElse { "err " + (it.message ?: "未知") }
             }
             refreshList()
-            bmp = null
+            clearFrame()
             busy = false
             msg = if (r.startsWith("ok")) "画面尺寸已改为 ${w}x$h" else "改尺寸失败：$r"
         }
@@ -410,45 +495,60 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                             })
                         }
                         val shown = bmp
+                        /*
+                         * 手势用 pointerInput(Unit) + rememberUpdatedState 取最新值。
+                         *
+                         * 为什么不能把 shown / boxW / boxH 放进 key：preview 每帧换一张新
+                         * Bitmap，key 跟着变，PointerInputScope 会被整个重建。16fps 下就是
+                         * 每秒重建 16 次手势识别器（每次都要重新挂 suspend 协程 + hit 检测链），
+                         * 纯属白烧。这些值只需要在「手指抬起那一刻」读一次，包进
+                         * rememberUpdatedState 就能既不重建、也不读到旧帧。
+                         *
+                         * 顺带去掉了原先的 `if (shown != null)`：那时第一帧到达会让 Modifier
+                         * 链整体换一次，现在手势常驻，判空放在回调里。
+                         */
+                        val curBmp = rememberUpdatedState(shown)
+                        val curDisplay = rememberUpdatedState(info?.displayId)
+                        val curW = rememberUpdatedState(boxW)
+                        val curH = rememberUpdatedState(boxH)
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 180.dp, max = 420.dp)
                                 .background(Color(0xFF14161A), RoundedCornerShape(10.dp))
                                 .onSizeChanged { boxW = it.width; boxH = it.height }
-                                .then(
-                                    if (shown != null) Modifier.pointerInput(shown, info?.displayId, boxW, boxH) {
-                                        detectTapGestures { off ->
-                                            val d = info ?: return@detectTapGestures
-                                            if (boxW <= 0 || boxH <= 0) return@detectTapGestures
-                                            // ContentScale.Fit：先算图片在框里的实际绘制区域，再折算成屏幕坐标
-                                            val sx = boxW.toFloat() / shown.width
-                                            val sy = boxH.toFloat() / shown.height
-                                            val s = minOf(sx, sy)
-                                            val dw = shown.width * s
-                                            val dh = shown.height * s
-                                            val ox = (boxW - dw) / 2f
-                                            val oy = (boxH - dh) / 2f
-                                            val px = (off.x - ox) / s
-                                            val py = (off.y - oy) / s
-                                            if (px < 0 || py < 0 || px > shown.width || py > shown.height) {
-                                                return@detectTapGestures
-                                            }
-                                            val tx = px.toInt()
-                                            val ty = py.toInt()
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    rt.shell(
-                                                        "input -d ${d.displayId} tap $tx $ty",
-                                                        true, 30, null,
-                                                    )
-                                                }
-                                                delay(500)
-                                                grab()
-                                            }
+                                .pointerInput(Unit) {
+                                    detectTapGestures { off ->
+                                        val img = curBmp.value ?: return@detectTapGestures
+                                        val did = curDisplay.value ?: return@detectTapGestures
+                                        val bw = curW.value
+                                        val bh = curH.value
+                                        if (bw <= 0 || bh <= 0) return@detectTapGestures
+                                        // ContentScale.Fit：先算图片在框里的实际绘制区域，再折算成屏幕坐标
+                                        val s = minOf(bw.toFloat() / img.width, bh.toFloat() / img.height)
+                                        val dw = img.width * s
+                                        val dh = img.height * s
+                                        val ox = (bw - dw) / 2f
+                                        val oy = (bh - dh) / 2f
+                                        val px = (off.x - ox) / s
+                                        val py = (off.y - oy) / s
+                                        if (px < 0 || py < 0 || px > img.width || py > img.height) {
+                                            return@detectTapGestures
                                         }
-                                    } else Modifier
-                                ),
+                                        val tx = px.toInt()
+                                        val ty = py.toInt()
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                rt.shell(
+                                                    "input -d $did tap $tx $ty",
+                                                    true, 30, null,
+                                                )
+                                            }
+                                            delay(500)
+                                            grab()
+                                        }
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             if (shown != null) {

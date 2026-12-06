@@ -2367,7 +2367,8 @@ private fun MediaSection(app: AppState) {
         onCfg = { img = it; p.imageCfg = it },
         defaults = mapOf(
             "zhipu" to "cogview-3-flash",
-            "dashscope" to "wanx2.1-t2i-turbo",
+            // 千问图像新一代模型已成为主流，走新的多模态端点（见 MediaGen.image 的 dashscope 分支）
+            "dashscope" to "qwen-image-3.0-pro",
             "ark" to "doubao-seedream-3-0-t2i-250415",
             "openai" to "gpt-image-1",
         ),
@@ -2382,7 +2383,8 @@ private fun MediaSection(app: AppState) {
         onCfg = { vid = it; p.videoCfg = it },
         defaults = mapOf(
             "zhipu" to "cogvideox-flash",
-            "dashscope" to "wan2.5-t2v-preview",
+            // wan3.0-video 是百炼当前主推的全能视频模型（文生/首帧/参考生一体）
+            "dashscope" to "wan3.0-video",
             "ark" to "doubao-seedance-1-0-lite-t2v-250428",
         ),
         video = true,

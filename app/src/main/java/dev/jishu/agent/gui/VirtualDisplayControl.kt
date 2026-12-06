@@ -132,6 +132,15 @@ object VirtualDisplayControl {
         return VirtualDisplay.parseSfVirtualTokens(sf).firstOrNull { it.second == name }?.first
     }
 
+    /**
+     * 带 30 秒缓存的 token 查询。对外只暴露这一个，别让调用方自己去跑 dumpsys。
+     *
+     * 为什么必须公开：截图工具（UiTools）原先自己抄了一份一模一样的 sfTokenOf，
+     * 两份实现各自跑 dumpsys display(96KB) + dumpsys SurfaceFlinger(389KB)，
+     * 每次截图白付 ~222ms。token 在一屏生命周期内不变，缓存完全安全。
+     */
+    fun tokenFor(rt: ToolRuntime, displayId: Int): Long? = cachedToken(rt, displayId)
+
     // ------------------------------------------------------------------ 通道
 
     /**
@@ -416,16 +425,42 @@ object VirtualDisplayControl {
      */
     fun killStrayDaemons(rt: ToolRuntime) {
         closeSocket()
+        /*
+         * 杀掉所有 daemon 进程，并在**同一条 shell 里**等它们真正消失。
+         *
+         * 为什么等待逻辑必须放进这条命令：
+         *
+         * ① 不能用「status 文件消失」当判据。kill -9 是 SIGKILL，进程没有机会跑
+         *    halt()，也就不会写 idle 心跳或删 status —— 那个文件会原封不动留在原地。
+         *    （上一版就是这么写的，判据永远不成立，等于必然空转满 300ms，
+         *    比原来直接 sleep(300) 还多一层轮询开销。）
+         *
+         * ② 也不能在 Kotlin 侧轮询 `/proc/<pid>`：App 在 untrusted_app 域，
+         *    看别的 uid（这里是 root）的 /proc 目录要 fork su，每轮一次往返，
+         *    反而比直接睡更慢。
+         *
+         * 所以：kill 完立刻在同一进程里 `while [ -d /proc/$p ]` 自旋，
+         * 确认 pid 目录消失就退出（实测 SIGKILL 后进程很快被 init 回收，通常 <50ms），
+         * 最多等 300ms 兜底。全程一次 su，不再有额外往返。
+         *
+         * 标记写成 "Vd""Daemon" 两段拼接：本命令自身的 cmdline 里只会出现
+         * `"Vd""Daemon"` 这个字面量，不会出现完整的 VdDaemon，
+         * 因此 grep 不会匹配到执行它的这个 shell（早期直接写全名会把脚本自己杀掉，exit 137）。
+         */
         rt.shell(
             "P=\"Vd\"\"Daemon\"; " +
                 "for f in \$(grep -l -a \"\$P\" /proc/[0-9]*/cmdline 2>/dev/null); do " +
                 "p=\${f#/proc/}; p=\${p%/cmdline}; " +
                 "case \"\$p\" in ''|*[!0-9]*) continue;; esac; " +
                 "kill -9 \"\$p\" 2>/dev/null; " +
+                // 等这个 pid 真正消失。sleep 0.01 在 toybox 上可用，但每次 spawn 实测 ~25ms，
+                // 所以 12 轮 ≈ 300ms 上限（不是按 10ms 算的 120ms）。
+                // 注意：Kotlin 的字符串拼接表达式里只能用 // 注释，写 shell 的 # 会编译不过。
+                "n=0; while [ -d /proc/\$p ] && [ \$n -lt 12 ]; do " +
+                "n=\$((n+1)); sleep 0.01 2>/dev/null || break; done; " +
                 "done; true",
             true, 20, null,
         )
-        Thread.sleep(300)
         tokenCache.clear()
     }
 
@@ -694,6 +729,8 @@ object VirtualDisplayControl {
         // 0x08000000 = FLAG_ACTIVITY_MULTIPLE_TASK, 0x10000000 = FLAG_ACTIVITY_NEW_TASK
         val flags = if (alreadyHere) "" else "-f 0x18000000 "
         val r = rt.shell("am start --display $displayId ${flags}-n $comp", true, 40, null)
+        // am start 一定改了 task 栈，缓存立刻作废（不靠 TTL 兜底）
+        invalidateStackCache()
         if (r.code != 0 && !r.stdout.contains("Starting:")) {
             return "启动失败：${r.stderr.ifBlank { r.stdout }}"
         }
@@ -707,22 +744,75 @@ object VirtualDisplayControl {
      *
      * 只处理「不在目标屏上的这个包」：不碰其它应用的任务，避免误伤。
      * move-stack 比重新 am start 温和：不会重建界面、不丢应用内状态。
+     *
+     * 首轮**不 sleep**：绝大多数应用（QQ、设置、浏览器实测都不跑）压根不会自己
+     * 跳回主屏，无条件先等 600ms 等于每次 launch 白贴半秒。改成「先扫一遍，
+     * 扫到了才进等待循环」——没有跑掉的包立即返回，有跑掉的再按 600ms 节奏复查。
      */
     fun rescueToDisplay(rt: ToolRuntime, displayId: Int, pkg: String, waitMs: Long = 3500): Boolean {
-        val deadline = System.currentTimeMillis() + waitMs
+        // 第一次检查不等待：给了标志位就说明刚 am start 完，栈里已经有它的 task
         var moved = false
+        for (stackId in stackIdsOfPkgNotOn(rt, displayId, pkg)) {
+            rt.shell("am display move-stack $stackId $displayId", true, 25, null)
+            invalidateStackCache()
+            moved = true
+        }
+        // 没有跑掉的包 = 这条路径对它是多余的，立即收工（省掉整个 waitMs 窗口）
+        if (!moved && stackIdsOfPkgNotOn(rt, displayId, pkg).isEmpty()) return false
+
+        val deadline = System.currentTimeMillis() + waitMs
         while (System.currentTimeMillis() < deadline) {
             Thread.sleep(600)
+            var any = false
             for (stackId in stackIdsOfPkgNotOn(rt, displayId, pkg)) {
                 rt.shell("am display move-stack $stackId $displayId", true, 25, null)
-                moved = true
+                invalidateStackCache()
+                any = true
             }
+            if (any) moved = true
             if (moved) {
                 Thread.sleep(400)
                 if (stackIdsOfPkgNotOn(rt, displayId, pkg).isEmpty()) return true
             }
         }
         return moved
+    }
+
+    /**
+     * `am stack list` 的短缓存（150ms）。
+     *
+     * 实测这条命令 61~83ms、输出 28KB / 105 行。而一次 launch 的调用链会反复要它：
+     * hasTaskOnDisplay 一次、rescueToDisplay 里每轮一两次。不改的话一条 am start
+     * 背后能压上 8 次、约 560ms 的纯 shell 开销。
+     *
+     * TTL 取 150ms：比任何一次「改完栈再复查」的实际间隔都短
+     * （复查前至少 sleep(400~600)），所以不会读到过时的 task 布局；
+     * 真正的写操作（am start / am display move-stack / am stack remove）在发起后
+     * 立刻 [invalidateStackCache]，不靠 TTL 兜底。
+     *
+     * 只缓存 shell 输出、不缓存解析结果：解析 105 行不到 1ms，
+     * 而 hasPkg 字段是「按包过滤」的产物，缓存解析结果就得为每个包存一份。
+     */
+    @Volatile
+    private var stacksText: String? = null
+    @Volatile
+    private var stacksTextAt = 0L
+    private const val STACKS_TTL_MS = 150L
+
+    private fun invalidateStackCache() {
+        stacksText = null
+        stacksTextAt = 0L
+    }
+
+    /** 取 `am stack list` 的原始输出（走 150ms 缓存）。 */
+    private fun stackListText(rt: ToolRuntime): String {
+        val now = System.currentTimeMillis()
+        val c = stacksText
+        if (c != null && now - stacksTextAt < STACKS_TTL_MS) return c
+        val out = rt.shell("am stack list", true, 30, null).stdout
+        stacksText = out
+        stacksTextAt = System.currentTimeMillis()
+        return out
     }
 
     /**
@@ -733,7 +823,7 @@ object VirtualDisplayControl {
      * 一处改漏就会出现「判定有 task、实际没有」的不一致。
      */
     private fun scanStacks(rt: ToolRuntime, pkg: String?): List<Triple<Int, Int, Boolean>> {
-        val out = rt.shell("am stack list", true, 30, null).stdout
+        val out = stackListText(rt)
         if (out.isBlank()) return emptyList()
         val res = ArrayList<Triple<Int, Int, Boolean>>()
         var curId = -1
@@ -776,12 +866,23 @@ object VirtualDisplayControl {
         for (id in ids) {
             rt.shell("am stack remove $id", true, 25, null)
         }
+        /*
+         * 每次 remove 之后主动失效栈缓存。
+         *
+         * 当前循环里的 sleep(250) 恰好比 STACKS_TTL_MS(150) 长，TTL 会自然过期，
+         * 所以不加这行「碰巧」也能跑对。但那是依赖两个常量之间的数值巧合：
+         * 以后谁把 sleep 改小到 100ms，复查就会读到 remove 之前的栈，
+         * 表现为「明明删了还说有残留」，进而多补几刀、甚至删错 id。
+         * 写操作一律主动失效，不靠 TTL 兜底 —— 这是 scanStacks 缓存的基本约定。
+         */
+        invalidateStackCache()
         // 给它一点时间真正移除，再确认一次；还有残留就补一刀
         repeat(3) {
             Thread.sleep(250)
             val left = scanStacks(rt, null).filter { it.second == displayId }.map { it.first }.distinct()
             if (left.isEmpty()) return ids
             for (id in left) rt.shell("am stack remove $id", true, 25, null)
+            invalidateStackCache()
         }
         return ids
     }
@@ -797,11 +898,11 @@ object VirtualDisplayControl {
     /**
      * 打开/关闭 daemon 的磁盘双缓冲推帧。
      *
-     * 预览页打开时开、离开时关。不能常驻：daemon 会按 fps 持续写
-     * 每秒约 1MB 的裸帧到闪存，既耗电又伤存储寿命。
+     * 预览页打开时开、离开时关。不能常驻：daemon 会按 fps 持续写裸帧到闪存
+     * （本机 1440x3168、scale=3 时一帧 2.0MB，6fps 就是约 12MB/s），既耗电又伤存储寿命。
      *
      * @param fps 0 表示关闭
-     * @param scale 整数下采样倍数，3 表示 1/3 边长（1080p → 360x792）
+     * @param scale 整数下采样倍数，3 表示 1/3 边长（1440x3168 → 480x1056）
      */
     fun setLive(rt: ToolRuntime, fps: Int, scale: Int = 3): Boolean {
         if (fps <= 0) {
@@ -893,6 +994,12 @@ object VirtualDisplayControl {
      *
      * stridePx 会带对齐填充（1080 宽实测 stridePx=1088），
      * 所以位图要按 stridePx 建、再裁到 w，否则画面会斜切。
+     *
+     * 像素缓冲是**复用的**，每帧不再 new ByteArray：
+     * 1440x3168 的屏按 scale=3 出帧是 480x1056，一帧 2.0MB；预览跑 6fps 时
+     * 每帧新 alloc 就是 12MB/s 的 Java 堆垃圾，GC 会被追着跑（这也是预览越开越卡的元凶之一）。
+     * Bitmap 本身不复用：UI 侧要同时持有当前帧与上一帧做双缓冲，
+     * 复用同一实例会把正在绘制的帧画花；而且 Bitmap 内存在 native heap，不吃 Java GC。
      */
     fun decodeRaw(file: File): Bitmap? {
         if (!file.isFile || file.length() < 16) return null
@@ -910,21 +1017,42 @@ object VirtualDisplayControl {
                 if (w <= 0 || h <= 0 || stridePx < w) return null
                 if (raf.length() < stridePx.toLong() * h * 4) return null
 
-                val pixels = ByteArray(stridePx * h * 4)
-                raf.readFully(pixels)
+                val need = stridePx * h * 4
+                /*
+                 * 整段（分配 + 读文件 + 建 Bitmap）必须在一把锁里。
+                 *
+                 * 为什么不只是「取缓冲」加锁：liveFrame（预览循环）与 snapshotViaFile
+                 * （手动刷新 / 工具截图）可能在各自线程同时进来。若像一开始那样
+                 * 「锁内取引用、锁外读文件」，两条线程会拿同一块缓冲各自 readFully，
+                 * 后读的把先读的覆盖掉，出来的是两张互相踩花的图。
+                 *
+                 * 缓冲只增不减：resize 换了尺寸就按新尺寸重分配，缩小时保留大块。
+                 * resize 是低频操作，不值得为省几 MB 再加一套收缩逻辑。
+                 */
+                synchronized(pxLock) {
+                    if (pxBuf.size < need) pxBuf = ByteArray(need)
+                    val pixels = pxBuf
+                    raf.readFully(pixels, 0, need)
 
-                val full = Bitmap.createBitmap(stridePx, h, Bitmap.Config.ARGB_8888)
-                full.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels))
-                if (stridePx == w) {
-                    full
-                } else {
-                    val cropped = Bitmap.createBitmap(full, 0, 0, w, h)
-                    full.recycle()
-                    cropped
+                    val full = Bitmap.createBitmap(stridePx, h, Bitmap.Config.ARGB_8888)
+                    // ByteBuffer 只包前 need 字节：缓冲比这帧大时不能把尾部旧数据也读进去
+                    full.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels, 0, need))
+                    if (stridePx == w) {
+                        full
+                    } else {
+                        // 裁到真实宽度，否则画面斜切
+                        val cropped = Bitmap.createBitmap(full, 0, 0, w, h)
+                        full.recycle()
+                        cropped
+                    }
                 }
             }
         }.getOrNull()
     }
+
+    /** 帧像素复用缓冲（见 [decodeRaw]）。只在 pxLock 内读写。 */
+    private var pxBuf = ByteArray(0)
+    private val pxLock = Any()
 
     /** 从当前位置读一行（到 \n 为止），超过上限就放弃，避免坏文件把内存吃满。 */
     private fun readLine(raf: java.io.RandomAccessFile): String? {
@@ -954,16 +1082,22 @@ object VirtualDisplayControl {
      *
      * 顺序：daemon 直出（最快，30~46ms）→ 无障碍 takeScreenshot → screencap(SF token)。
      * 后两条是兜底：daemon 没跑、或要截主屏/别的屏时仍然能用。
+     *
+     * 这里**必须复用 list() 里已经算好的 sfToken**，不能再调一次 sfTokenOf：
+     * sfTokenOf 要跑 dumpsys display（实测 121ms）+ dumpsys SurfaceFlinger（101ms），
+     * 而 list() → cachedToken 已经把它算过一遍并缓存 30 秒。早先这里又独立算了一次，
+     * 一次兜底截图平白多等 222ms（dumpsys 输出 96KB + 389KB，全是白读）。
      */
     fun captureTo(rt: ToolRuntime, displayId: Int, file: File): Boolean {
         file.parentFile?.mkdirs()
-        val isOurDisplay = list(rt).any { it.displayId == displayId }
-        if (isOurDisplay) {
+        val ours = list(rt).firstOrNull { it.displayId == displayId }
+        if (ours != null) {
             if (snapshotToPng(rt, file) != null) return true
             if (snapshotToPng(rt, file, scale = 2) != null) return true
         }
         if (A11yService.instance?.captureScreen(file, displayId) == true && file.length() > 0L) return true
-        val token = sfTokenOf(rt, displayId) ?: return false
+        // 我们的屏用 list 里缓存的 token；别的屏（主屏/外接）才现算
+        val token = ours?.sfToken ?: sfTokenOf(rt, displayId) ?: return false
         val o = rt.shell("screencap -d $token -p ${file.absolutePath} && chmod 666 ${file.absolutePath}", true, 30, null)
         return o.code == 0 && file.length() > 0L
     }

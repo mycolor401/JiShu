@@ -418,6 +418,9 @@ internal fun BalanceTag(state: AppState) {
         color = if (b != null && b.available) TextSub else Warn,
         fontSize = 12.sp,
         fontWeight = FontWeight.Medium,
+        // 绝不折行：副标题空间紧张时先截副标题文字，余额这个完整单位不能被拆成两行
+        maxLines = 1,
+        softWrap = false,
     )
 }
 
@@ -503,6 +506,9 @@ internal fun SessionUsageTag(state: AppState, onClick: () -> Unit) {
         color = TextDim,
         fontSize = 12.sp,
         fontWeight = FontWeight.Normal,
+        // 绝不折行：「92.05M」这类数字被挤窄时若允许折行会变成两行数字，把副标题行撑高
+        maxLines = 1,
+        softWrap = false,
         // 可点：这里只放得下一个数字，细分与成本得有个去处
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))

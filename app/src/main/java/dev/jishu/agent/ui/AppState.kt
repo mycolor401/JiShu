@@ -2476,8 +2476,18 @@ class AppState(val ctx: Context) {
     /** 引擎事件统一处理：send 与 regenerate 共用，避免两条路径行为不一致 */
     private fun handleEvent(ev: AgentEvent) {
         when (ev) {
-            is AgentEvent.AssistantDelta -> appendStream(ev.text, false)
-            is AgentEvent.ReasoningDelta -> appendStream(ev.text, true)
+            is AgentEvent.AssistantDelta -> {
+                appendStream(ev.text, false)
+                // 胶囊底栏的 token 计数靠这里推进：引擎的 usage 要整轮结束才回来，
+                // 中途不给数就等于「实时进展」缺了一块。思考与正文都算产出。
+                turn.addOutput(ev.text)
+                dev.jishu.agent.core.CapsuleBus.setCounters(tokens = turn.estTokens)
+            }
+            is AgentEvent.ReasoningDelta -> {
+                appendStream(ev.text, true)
+                turn.addOutput(ev.text)
+                dev.jishu.agent.core.CapsuleBus.setCounters(tokens = turn.estTokens)
+            }
             is AgentEvent.AssistantDone -> {
                 if (ev.message.content.isNotBlank())
                     session.messages.add(
@@ -2519,6 +2529,15 @@ class AppState(val ctx: Context) {
                     progress = if (ev.maxIterations > 0)
                         (ev.iteration.toFloat() / ev.maxIterations).coerceIn(0f, 1f) else -1f,
                 )
+                // 循环头 = 新一轮开始：起一条「思考中」步骤。
+                // 每一轮都会推一次 Progress，所以用 ensureStep——最近一条已经是
+                // 同名的进行中就不重复堆行（否则卡片上会排出一整列「思考中」）。
+                if (ev.stepTotal == 0) {
+                    dev.jishu.agent.core.CapsuleBus.ensureStep(
+                        "思考中",
+                        if (ev.iteration > 1) "第 ${ev.iteration} 轮" else "",
+                    )
+                }
             }
             is AgentEvent.ToolStarted -> {
                 // 起点只在批次第一个工具时打一次：并行批次里后面几个 ToolStarted 若跟着重置，
@@ -2531,6 +2550,12 @@ class AppState(val ctx: Context) {
                     title = "机枢·${toolLabel(ev.name)}",
                     detail = ev.argsPreview.take(40),
                 )
+                // 步骤流：每个工具起一行。并行批次会连发 N 个 ToolStarted，
+                // 各自回报时按名字收尾（见 finishStep 的匹配规则）。
+                dev.jishu.agent.core.CapsuleBus.pushStep(
+                    toolLabel(ev.name),
+                    ev.argsPreview.take(24),
+                )
             }
             is AgentEvent.ToolFinished -> {
                 // 收到结果即视为整批结束（并行批次是全部跑完才逐个回报的）
@@ -2540,6 +2565,12 @@ class AppState(val ctx: Context) {
                 // 任务工具一改完就刷新卡片，用户能在执行过程中看到步骤被逐条勾掉
                 if (ev.result.name == "task" || ev.result.name.startsWith("task_")) reloadTasks()
                 val spent = if (turn.toolStartedAt > 0) System.currentTimeMillis() - turn.toolStartedAt else 0L
+                // 步骤流收尾：按工具标签匹配（不是按 name——卡片上写的是「跑命令」这类标签）。
+                // 明细留空，让 finishStep 用真实耗时填充，比把参数摘要再挂一遍有用。
+                dev.jishu.agent.core.CapsuleBus.finishStep(
+                    toolLabel(ev.result.name),
+                    ok = ev.result.ok,
+                )
                 session.messages.add(
                     UiMessage(
                         Role.TOOL, ev.result.output,
@@ -2755,8 +2786,18 @@ class AppState(val ctx: Context) {
         // 长任务保活：任务期间前台服务 + wakelock，切后台/锁屏不被打断
         RunnerService.start(ctx)
         // 悬浮胶囊：应用不在前台时把「机枢在干什么」显示在状态栏下方。
-        // 这里先纬一下起点，具体文案随后由 Progress / ToolStarted 事件刷新。
-        dev.jishu.agent.core.CapsuleBus.begin("机枢工作中", "正在思考…")
+        // 起点就给一条「思考中」步骤：卡片一展开就该看得见「它在想」，
+        // 而不是等到第一个工具才出现第一行（那段时间往往是最长的等待）。
+        dev.jishu.agent.core.CapsuleBus.begin(
+            "机枢工作中", "正在思考…",
+            steps = listOf(
+                dev.jishu.agent.core.CapsuleBus.Step(
+                    name = "思考中",
+                    state = dev.jishu.agent.core.CapsuleBus.Step.RUNNING,
+                    startedAt = System.currentTimeMillis(),
+                )
+            ),
+        )
         val newJob = scope.launch {
             // 抓住自己这个 Job：finally 里靠它判断「我是否还是当前会话的当前回合」。
             // 纠错场景下 send() 会 cancel 旧 job 再起新 job，旧协程的 finally 若照单全收，

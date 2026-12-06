@@ -191,6 +191,11 @@ fun JHeader(
                         lineHeight = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        // 副标题拿剩余空间并吸收收缩：Row 里非 weight 的元素先按自然宽测量，
+                        // weight 元素拿剩下的。所以右侧的余额 / 用量数字会先拿到自己的完整宽度，
+                        // 不会被挤窄——实测截图里「92.05M」被挤成两行，就是因为这里没给 weight，
+                        // 而右侧两个 Text 又没设 maxLines，三方互相抢宽谁都不肯让。
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     // 让出一段空隙：余额要落在「模型 chip」的下方，
                     // 紧贴文案会读成「第 3 轮 · ¥10.39」的一整句，且位置对不上 chip。

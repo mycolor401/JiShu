@@ -70,6 +70,59 @@ data class MediaCfg(
 /** 生成过程的可预期失败（key 错、额度尽、任务失败），消息直接给模型/用户看。 */
 class MediaError(message: String) : Exception(message)
 
+/**
+ * 是否百炼新一代千问图像模型（qwen-image 系列）。
+ *
+ * 这类模型走多模态同步端点（multimodal-generation/generation），和老的 wanx 系列
+ * 异步端点（text2image/image-synthesis）完全不同。抽成纯函数是为了可单测：
+ * 判错端点会 400 "url error"，而且编译期发现不了，必须把规则钉死。
+ *
+ * 只按前缀判断、忽略大小写：官方命名是 qwen-image-3.0-pro / qwen-image-2.1-turbo 等，
+ * 未来出 4.0 也能自动命中，不用每次改代码。
+ */
+internal fun isQwenImageModel(model: String): Boolean =
+    model.trim().startsWith("qwen-image", ignoreCase = true)
+
+/**
+ * 是否百炼 wan3.0-video 系列（全能参考视频模型）。
+ *
+ * wan3.0-video 的参数体系和老的 wan2.x 完全不同：首帧图走 input.media[{type,url}]、
+ * parameters 用 resolution/ratio/duration/audio（不再是 size）。判错会 400，
+ * 抽成纯函数以便单测钉死。
+ */
+internal fun isWan3VideoModel(model: String): Boolean =
+    model.trim().startsWith("wan3.0-video", ignoreCase = true)
+
+/**
+ * 媒体生成的一个阶段快照，通过 `stage` 回调推给调用方（悬浮胶囊 / 通知栏）。
+ *
+ * 为什么从 `(String) -> Unit` 换成结构体：调用方原先只能拿到一句话，
+ * 于是「提交 → 排队 → 下载」这三段在卡片上永远显示成一串互相覆盖的字符串，
+ * 既不知道走到第几段，也没法把「同一段」的秒数增量刷新而不重建整行。
+ *
+ * @param key   阶段标识，同一 key 的多次回调视为**同一段**的进展（不新增步骤）
+ * @param label 给人看的阶段名
+ * @param waitedSec 该阶段已等待秒数；<0 表示不适用
+ */
+data class MediaStage(
+    val key: String,
+    val label: String,
+    val waitedSec: Int = -1,
+)
+
+/**
+ * 把用户填的分辨率字符串（如 1280x720）映射到 wan3 的档位参数。
+ * wan3 只认 1080P / 720P / 480P 三档，不接受具体像素。
+ */
+internal fun videoResolution(size: String?): String {
+    val s = size?.trim()?.lowercase().orEmpty()
+    return when {
+        s.contains("480") -> "480P"
+        s.contains("720") -> "720P"
+        else -> "1080P" // 官方默认，也是 1080/2K/4K/自定义尺寸的收敛档
+    }
+}
+
 object MediaGen {
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
@@ -87,10 +140,10 @@ object MediaGen {
      *
      * @param stage 阶段性提示（提交中 / 排队中 / 下载中），调用方用来刷悬浮胶囊与通知
      */
-    suspend fun image(cfg: MediaCfg, prompt: String, size: String?, stage: (String) -> Unit): ByteArray {
+    suspend fun image(cfg: MediaCfg, prompt: String, size: String?, stage: (MediaStage) -> Unit): ByteArray {
         if (!cfg.ready) throw MediaError("生图未配置：${cfg.missing()}（在 设置 → 生图与生视频 里填）")
         val sz = size?.takeIf { it.isNotBlank() } ?: defaultSize(cfg.provider)
-        stage("提交生图任务")
+        stage(MediaStage("submit", "提交生图任务"))
         return when (cfg.provider) {
             "zhipu" -> {
                 val r = post(
@@ -104,31 +157,77 @@ object MediaGen {
                 )
                 val url = r.optJSONArray("data")?.optJSONObject(0)?.optString("url").orEmpty()
                 if (url.isBlank()) throw MediaError("智谱未返回图片地址：${r.toString().take(200)}")
-                stage("下载图片")
+                stage(MediaStage("download", "下载图片"))
                 download(url)
             }
 
             "dashscope" -> {
-                val r = post(
-                    "https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis",
-                    cfg.apiKey,
-                    JSONObject().apply {
-                        put("model", cfg.model)
-                        put("input", JSONObject().put("prompt", prompt))
-                        put("parameters", JSONObject().apply {
-                            put("size", sz.replace('x', '*'))
-                            put("n", 1)
-                        })
-                    },
-                    mapOf("X-DashScope-Async" to "enable"),
-                )
-                val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
-                if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
-                val url = pollDashscope(cfg.apiKey, taskId, 300, stage) { out ->
-                    out.optJSONArray("results")?.optJSONObject(0)?.optString("url").orEmpty()
+                // qwen-image 系列（含 qwen-image-3.0-pro）走新一代多模态端点，同步调用：
+                // 官方已把这些新模型迁到 multimodal-generation/generation，
+                // 旧的 text2image/image-synthesis 只对 wanx 系列有效——
+                // 拿新模型打老端点会 400 "url error, please check url!"（实测）。
+                // 该端点用统一域名即可，不需要 WorkspaceId（假 key 打过去返回 401 鉴权错误，
+                // 说明端点存在、路由正常）。
+                if (isQwenImageModel(cfg.model)) {
+                    stage(MediaStage("submit", "提交生图任务"))
+                    val r = post(
+                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+                        cfg.apiKey,
+                        JSONObject().apply {
+                            put("model", cfg.model)
+                            put("input", JSONObject().apply {
+                                put("messages", org.json.JSONArray().put(
+                                    JSONObject().apply {
+                                        put("role", "user")
+                                        put("content", org.json.JSONArray().put(
+                                            JSONObject().put("text", prompt)
+                                        ))
+                                    }
+                                ))
+                            })
+                            put("parameters", JSONObject().apply {
+                                put("prompt_extend", true)
+                                // 官方文档：格式「宽*高」，qwen-image-3.0/2.1 支持 512*512~2048*2048。
+                                // 调用方可能传 1024x1024，这里统一把 x 换成 *
+                                put("size", sz.replace('x', '*'))
+                            })
+                        },
+                    )
+                    // 同步返回：output.choices[0].message.content[] 里找 {"image": url}
+                    val content = r.optJSONObject("output")
+                        ?.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optJSONArray("content")
+                    val url = (0 until (content?.length() ?: 0))
+                        .mapNotNull { i -> content?.optJSONObject(i)?.optString("image")?.takeIf { s -> s.isNotBlank() } }
+                        .firstOrNull().orEmpty()
+                    if (url.isBlank()) throw MediaError("百炼未返回图片：${r.toString().take(240)}")
+                    stage(MediaStage("download", "下载图片"))
+                    download(url)
+                } else {
+                    // wanx 系列仍走老的异步接口（提交任务 → 轮询 → 下载）
+                    val r = post(
+                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis",
+                        cfg.apiKey,
+                        JSONObject().apply {
+                            put("model", cfg.model)
+                            put("input", JSONObject().put("prompt", prompt))
+                            put("parameters", JSONObject().apply {
+                                put("size", sz.replace('x', '*'))
+                                put("n", 1)
+                            })
+                        },
+                        mapOf("X-DashScope-Async" to "enable"),
+                    )
+                    val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
+                    if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
+                    val url = pollDashscope(cfg.apiKey, taskId, 300, stage) { out ->
+                        out.optJSONArray("results")?.optJSONObject(0)?.optString("url").orEmpty()
+                    }
+                    stage(MediaStage("download", "下载图片"))
+                    download(url)
                 }
-                stage("下载图片")
-                download(url)
             }
 
             "ark" -> {
@@ -147,7 +246,7 @@ object MediaGen {
                 if (b64.isNotBlank()) return Base64.decode(b64, Base64.DEFAULT)
                 val url = d?.optString("url").orEmpty()
                 if (url.isBlank()) throw MediaError("方舟未返回图片：${r.toString().take(200)}")
-                stage("下载图片")
+                stage(MediaStage("download", "下载图片"))
                 download(url)
             }
 
@@ -169,7 +268,7 @@ object MediaGen {
                 if (b64.isNotBlank()) return Base64.decode(b64, Base64.DEFAULT)
                 val url = d?.optString("url").orEmpty()
                 if (url.isBlank()) throw MediaError("端点未返回图片：${r.toString().take(200)}")
-                stage("下载图片")
+                stage(MediaStage("download", "下载图片"))
                 download(url)
             }
         }
@@ -189,7 +288,7 @@ object MediaGen {
         imagePath: String?,
         duration: Int,
         size: String?,
-        stage: (String) -> Unit,
+        stage: (MediaStage) -> Unit,
     ): ByteArray {
         if (!cfg.ready) throw MediaError("生视频未配置：${cfg.missing()}（在 设置 → 生图与生视频 里填）")
 
@@ -201,7 +300,7 @@ object MediaGen {
                     put("with_audio", false)
                     if (!imagePath.isNullOrBlank()) put("image_url", fileToDataUrl(imagePath))
                 }
-                stage("提交视频任务")
+                stage(MediaStage("submit", "提交视频任务"))
                 val r = post("https://open.bigmodel.cn/api/paas/v4/videos/generations", cfg.apiKey, body)
                 val id = r.optString("id").orEmpty()
                 if (id.isBlank()) throw MediaError("智谱未返回任务 id：${r.toString().take(200)}")
@@ -218,34 +317,71 @@ object MediaGen {
                         else -> null
                     }
                 } ?: throw MediaError("智谱超时未产出视频")
-                stage("下载视频")
+                stage(MediaStage("download", "下载视频"))
                 download(url)
             }
 
             "dashscope" -> {
-                val input = JSONObject().put("prompt", prompt)
-                if (!imagePath.isNullOrBlank()) input.put("img_url", fileToDataUrl(imagePath))
-                stage("提交视频任务")
-                val r = post(
-                    "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
-                    cfg.apiKey,
-                    JSONObject().apply {
-                        put("model", cfg.model)
-                        put("input", input)
-                        put("parameters", JSONObject().apply {
-                            put("size", (size ?: "1280*720").replace('x', '*'))
-                            put("duration", duration.coerceIn(2, 10))
-                        })
-                    },
-                    mapOf("X-DashScope-Async" to "enable"),
-                )
-                val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
-                if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
-                val url = pollDashscope(cfg.apiKey, taskId, 600, stage) { out ->
-                    out.optString("video_url").orEmpty()
+                stage(MediaStage("submit", "提交视频任务"))
+                if (isWan3VideoModel(cfg.model)) {
+                    // wan3.0-video 是全能参考模型，参数体系与老 wan2.x 不同：
+                    //  - 首帧图走 input.media[{type:"first_frame", url}]，不是 img_url
+                    //  - parameters 用 resolution/ratio/duration/audio，不是 size
+                    //  - 端点仍是 video-synthesis，但必须带 X-DashScope-Async: enable
+                    val input = JSONObject().put("prompt", prompt)
+                    if (!imagePath.isNullOrBlank()) {
+                        input.put("media", org.json.JSONArray().put(
+                            JSONObject().apply {
+                                put("type", "first_frame")
+                                put("url", fileToDataUrl(imagePath))
+                            }
+                        ))
+                    }
+                    val r = post(
+                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+                        cfg.apiKey,
+                        JSONObject().apply {
+                            put("model", cfg.model)
+                            put("input", input)
+                            put("parameters", JSONObject().apply {
+                                put("resolution", videoResolution(size))
+                                put("ratio", "adaptive")
+                                put("duration", duration.coerceIn(2, 30))
+                            })
+                        },
+                        mapOf("X-DashScope-Async" to "enable"),
+                    )
+                    val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
+                    if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
+                    val url = pollDashscope(cfg.apiKey, taskId, 900, stage) { out ->
+                        out.optString("video_url").orEmpty()
+                    }
+                    stage(MediaStage("download", "下载视频"))
+                    download(url)
+                } else {
+                    val input = JSONObject().put("prompt", prompt)
+                    if (!imagePath.isNullOrBlank()) input.put("img_url", fileToDataUrl(imagePath))
+                    val r = post(
+                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+                        cfg.apiKey,
+                        JSONObject().apply {
+                            put("model", cfg.model)
+                            put("input", input)
+                            put("parameters", JSONObject().apply {
+                                put("size", (size ?: "1280*720").replace('x', '*'))
+                                put("duration", duration.coerceIn(2, 10))
+                            })
+                        },
+                        mapOf("X-DashScope-Async" to "enable"),
+                    )
+                    val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
+                    if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
+                    val url = pollDashscope(cfg.apiKey, taskId, 600, stage) { out ->
+                        out.optString("video_url").orEmpty()
+                    }
+                    stage(MediaStage("download", "下载视频"))
+                    download(url)
                 }
-                stage("下载视频")
-                download(url)
             }
 
             "ark" -> {
@@ -260,7 +396,7 @@ object MediaGen {
                         put("image_url", JSONObject().put("url", fileToDataUrl(imagePath)))
                     })
                 }
-                stage("提交视频任务")
+                stage(MediaStage("submit", "提交视频任务"))
                 val r = post(
                     "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks",
                     cfg.apiKey,
@@ -285,7 +421,7 @@ object MediaGen {
                         else -> null
                     }
                 } ?: throw MediaError("方舟超时未产出视频")
-                stage("下载视频")
+                stage(MediaStage("download", "下载视频"))
                 download(url)
             }
 
@@ -347,7 +483,21 @@ object MediaGen {
                 }
                 "dashscope" -> JSONObject().apply {
                     put("model", cfg.model)
-                    put("input", JSONObject().put("prompt", "test"))
+                    put("input", JSONObject().put("prompt", "一只小猫在草地上奔跑"))
+                    // wan3.0-video 的参数体系和老 wan2.x 不同，自测也要用新格式，
+                    // 否则「测生视频」会拿对的地址配错的参数，报 400 让人误判 key 有问题
+                    put("parameters", if (isWan3VideoModel(cfg.model)) {
+                        JSONObject().apply {
+                            put("resolution", "480P")   // 最小档，省钱
+                            put("ratio", "adaptive")
+                            put("duration", 2)
+                        }
+                    } else {
+                        JSONObject().apply {
+                            put("size", "1280*720")
+                            put("duration", 2)
+                        }
+                    })
                 }
                 else -> JSONObject().apply {
                     put("model", cfg.model)
@@ -411,7 +561,7 @@ object MediaGen {
         apiKey: String,
         taskId: String,
         timeoutSec: Int,
-        stage: (String) -> Unit,
+        stage: (MediaStage) -> Unit,
         extract: (JSONObject) -> String,
     ): String {
         val url = poll(url = "https://dashscope.aliyuncs.com/api/v1/tasks/$taskId", apiKey = apiKey, timeoutSec = timeoutSec, stage = stage) { o ->
@@ -432,7 +582,7 @@ object MediaGen {
         url: String,
         apiKey: String,
         timeoutSec: Int,
-        stage: (String) -> Unit,
+        stage: (MediaStage) -> Unit,
         block: (JSONObject) -> String?,
     ): String? {
         val deadline = System.currentTimeMillis() + timeoutSec * 1000L
@@ -440,7 +590,7 @@ object MediaGen {
         while (System.currentTimeMillis() < deadline) {
             delay(if (waited < 30_000) 3_000L else 8_000L)
             waited += if (waited < 30_000) 3 else 8
-            stage("生成中 ${waited}s")
+            stage(MediaStage("poll", "等待生成", waited))
             val req = Request.Builder()
                 .url(url)
                 .addHeader("Authorization", "Bearer $apiKey")

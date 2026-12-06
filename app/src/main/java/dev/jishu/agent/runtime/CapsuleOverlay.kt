@@ -1,13 +1,12 @@
 package dev.jishu.agent.runtime
 
-import android.animation.ObjectAnimator
-import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -23,8 +22,8 @@ import dev.jishu.agent.ui.Perms
  * 顶部悬浮胶囊：机枢不在前台时，把「我正在干什么」显示在状态栏胶囊槽里。
  *
  * 形态对齐系统流体云（实测本机手电筒/热点卡片）：
- *  - 收起：状态栏中间一颗黑胶囊，左侧圆底图标 + 右侧短文字；
- *  - 点开：展开成下方的大卡片，图标 + 大标题 + 副标题 + 操作按钮。
+ *  - 收起：状态栏中间一颗黑胶囊，左侧圆底图标 + 短标题 + 计时；宽度随确定性进度伸缩；
+ *  - 点开：展开成下方的大卡片，图标 + 大标题 + 副标题 + **步骤流** + 操作按钮。
  *
  * 为什么不是真流体云：ColorOS 的卡片由 pantanal UMS 按 serviceId 下发，
  * serviceId 必须在该系统组件白名单内；SystemUI 绑定卡片服务还要
@@ -47,6 +46,13 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var pillIcon: TextView? = null
     private var pillText: TextView? = null
     private var pillTime: TextView? = null
+    /**
+     * 胶囊/卡片的背景 drawable（圆角面板 + 底部进度线）。
+     *
+     * 进度线画在这张 drawable 里、不做成子 View：窗口是 WRAP_CONTENT，
+     * 任何参与布局的子 View 都会把胶囊撑宽（见 build() 里的注释）。
+     */
+    private var panelDrawable: PanelDrawable? = null
 
     // 展开态控件
     private var cardBox: LinearLayout? = null
@@ -54,9 +60,13 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var cardTitle: TextView? = null
     private var cardDetail: TextView? = null
     private var cardTime: TextView? = null
+    private var cardStat: TextView? = null
     private var cardStop: TextView? = null
 
-    private var pulseOn = false
+    /** 步骤流行容器 + 预建的行（复用，不按状态重建） */
+    private var stepList: LinearLayout? = null
+    private val stepRows = ArrayList<LinearLayout>()
+    private var stepMore: TextView? = null
 
     private var ctx: Context? = null
     private var attached = false
@@ -78,6 +88,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var lastTitle = ""
     private var lastDetail = ""
     private var lastTime = ""
+    private var lastSteps: List<CapsuleBus.Step> = emptyList()
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -87,7 +98,11 @@ object CapsuleOverlay : CapsuleBus.Listener {
             // 那会把标题/图标/明细/百分比全重算一遍、重建 GradientDrawable、
             // 还额外走一次跨进程 updateViewLayout，等于主线程每秒一次无谓布局。
             val txt = elapsedText(s.startedAt)
-            if (expanded) cardTime?.text = "已用 $txt" else pillTime?.text = txt
+            if (expanded) {
+                cardTime?.text = "已用 $txt"
+                // 展开态的「进行中」行要跟着跳秒，否则一行 RUNNING 挂 3 分钟看着像卡死。
+                refreshStepTimes()
+            } else pillTime?.text = txt
             main.postDelayed(this, 1000)
         }
     }
@@ -128,9 +143,13 @@ object CapsuleOverlay : CapsuleBus.Listener {
             val unchanged = prev.title == s.title &&
                 prev.detail == s.detail &&
                 prev.progress == s.progress &&
+                prev.steps == s.steps &&
                 root?.parent != null &&
                 expanded == lastExpanded
             if (unchanged) {
+                // 计数（token / 工具数）单独变化时不值得整卡重排，
+                // 只重算底栏那一行文字就够了。
+                if (prev.tokens != s.tokens || prev.tools != s.tools) refreshStat(s)
                 // 仍要保证计时器活着，但不必重建任何文案
                 main.removeCallbacks(ticker)
                 main.postDelayed(ticker, 1000)
@@ -168,7 +187,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val v = root ?: build(c).also { root = it }
 
         // 只在「形状」真的变了的时候重建背景/内边距/可见性。
-        // applyShape 会 new GradientDrawable + setPadding + 改两个子容器的 visibility，
+        // applyShape 会 new GradientDrawable + setPadding + 改子容器 visibility，
         // 每次状态回调都做一遍等于每秒几次无谓重绘。
         if (expanded != shapeApplied) {
             applyShape()
@@ -194,11 +213,20 @@ object CapsuleOverlay : CapsuleBus.Listener {
             lastTime = timeText
             if (expanded) cardTime?.text = "已用 $timeText" else pillTime?.text = timeText
         }
+        // 步骤流：整表比较（data class ==），只有真变了才动 View
+        if (s.steps != lastSteps) {
+            lastSteps = s.steps
+            renderSteps(s.steps)
+        }
+        refreshStat(s)
+        renderProgress(s)
+
+        val shapeSwitched = expanded != lastExpanded
 
         if (v.parent == null) {
             runCatching { manager.addView(v, layoutParams(c)) }
                 .onFailure { Safe.warn("capsule.add", it) }
-        } else if (expanded != lastExpanded) {
+        } else if (shapeSwitched) {
             // 收起 ↔ 展开是「尺寸变了」的形态切换，必须整窗重挂。
             // 只 updateViewLayout 时实测触摸区域仍停在旧位置：点展开出来的「停止」按钮
             // 会落到外层容器的范围里，表现成「点停止只是折叠了一下」，按钮永远点不到。
@@ -207,12 +235,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
             runCatching { manager.addView(v, layoutParams(c)) }
                 .onFailure { Safe.warn("capsule.relayout", it) }
         }
-        // 同一形态下位置/尺寸没变，就不要每次状态回调都调 updateViewLayout：
-        // 那是跨进程调用。只有首次挂载和形态切换时才需要重新排版。
-        if (v.parent == null || lastExpanded != expanded) {
-            runCatching { manager.updateViewLayout(v, layoutParams(c)) }
-                .onFailure { Safe.warn("capsule.layout", it) }
-        }
+        // 同形态不必再动窗口：收起态是 WRAP_CONTENT，文案变了 View 自己会重新量，
+        // WindowManager 会跟着子 View 的测量结果调整窗口（wrap 内容时这就是它的职责）。
+        // 上一版这里靠 targetWidth 比较来 updateViewLayout，宽度与文字脱钩的 bug 就出在那。
         lastExpanded = expanded
 
         // 先取消上一次 hide() 的动画：否则「隐藏动画跑到一半又要显示」时，
@@ -252,6 +277,22 @@ object CapsuleOverlay : CapsuleBus.Listener {
      * 挖孔区约 y=39..121，所以 y=12dp(≈32px) 正好压在状态栏胶囊位上。
      * FLAG_LAYOUT_IN_SCREEN 不能省：没有它窗口原点在状态栏下沿，y 给 0 也压不上去。
      * 展开态改为居中偏上的大卡片，所以此时 y 下移到状态栏下方。
+     *
+     * 宽度：**收起态用 WRAP_CONTENT**，让窗口真正包住内容。
+     *
+     * 这里纠正上一版的一个设计错误。上一版为了「宽度随进度伸缩」，把收起态宽度
+     * 写成固定 dp（118~158），结果与文字内容彻底脱钩：标题从「机枢工作中」改成
+     * 「工作中」少了两个字，窗口宽度一个像素都没变——因为在 progress<0 时它恒等于
+     * 最小值。用户看到的就是「删了字还是那么长」。
+     *
+     * 正确做法是让 View 自己量：LinearLayout 的 WRAP_CONTENT 会把
+     * 「图标 + 间距 + 标题 + 间距 + 秒表 + padding」加起来，标题短了窗口就短。
+     * 而「随进度伸缩」这个动效需求，改由胶囊内部底部一根细进度线表达（见 pillBar），
+     * 那才是进度该待的地方——进度条在胶囊里，胶囊本身跟着字走。
+     *
+     * WRAP_CONTENT 会不会导致换文案时宽度跳动？会，而且这正是想要的：
+     * 跳动的量就是文案差的量（「跑命令」→「生视频」两三个字），幅度很小；
+     * 相比之下固定宽度让短文案留一大片空白，比跳一下更难看。
      */
     private fun layoutParams(c: Context): WindowManager.LayoutParams =
         WindowManager.LayoutParams(
@@ -267,21 +308,37 @@ object CapsuleOverlay : CapsuleBus.Listener {
             y = if (expanded) dp(c, 40) else dp(c, 12)
         }
 
-    /** 收起态是胶囊，展开态是卡片：同一个容器换圆角与配色。只在形态变化时调一次。 */
+    /**
+     * 收起态是胶囊，展开态是卡片：同一个容器换圆角与内边距。只在形态变化时调一次。
+     *
+     * **底色两态统一**（COLOR_PANEL）。
+     *
+     * 上一版把胶囊调成 65% 不透明、卡片仍留 95% 不透明，结果点开/收起时
+     * 背景色明显跳一下——这是用户直接看出来的「展开和缩小颜色不一样」。
+     * 同一颗胶囊的两个形态本来就该是同一个材质，只是尺寸不同；
+     * 尺寸变化已经够表达「展开了」，不需要再换一次颜色。
+     */
     private fun applyShape() {
         val v = root ?: return
         val c = ctx ?: return
-        // 背景对象复用：同一形态下反复 new GradientDrawable 会触发无谓重绘
-        val bg = v.background as? GradientDrawable ?: GradientDrawable()
-        bg.cornerRadius = dp(c, 26).toFloat()
-        bg.setColor(if (expanded) COLOR_CARD else COLOR_PILL)
-        bg.setStroke(if (expanded) dp(c, 1) else 0, COLOR_CARD_STROKE)
-        v.background = bg
+        /*
+         * 背景用预建的 PanelDrawable，不再 each-time new GradientDrawable。
+         *
+         * 上一版这里是从 v.background 里 as? GradientDrawable 取出来改，
+         * 但 build() 里给的是 PanelDrawable 子类，能取到、改 setColor 却改不了
+         * 它内部的 expanded 标志 —— 描边与进度线就永远不会跟着形态变。
+         * 现在直接持有实例，三种状态（形态/底色/进度）都走它自己的方法。
+         */
+        panelDrawable?.let {
+            it.setFill(COLOR_PANEL)
+            it.setExpanded(expanded)
+        }
         v.setPadding(
             if (expanded) dp(c, 18) else dp(c, 5),
             if (expanded) dp(c, 18) else dp(c, 5),
-            if (expanded) dp(c, 18) else dp(c, 14),
-            if (expanded) dp(c, 18) else dp(c, 5),
+            // 底部多留一点，给进度线腾位置，免得它压住文字
+            if (expanded) dp(c, 18) else dp(c, 10),
+            if (expanded) dp(c, 18) else dp(c, 7),
         )
         pillRow?.visibility = if (expanded) View.GONE else View.VISIBLE
         cardBox?.visibility = if (expanded) View.VISIBLE else View.GONE
@@ -301,44 +358,96 @@ object CapsuleOverlay : CapsuleBus.Listener {
         }
 
         /* ---------- 收起态：黑胶囊 ---------- */
-        // 高度对齐系统胶囊：图标 26dp + 上下 5dp ≈ 36dp 视觉高度
+        // 高度对齐系统胶囊：图标 22dp + 上下 5dp ≈ 32dp 视觉高度
         pillRow = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         pillIcon = TextView(c).apply {
-            setTextColor(Color.parseColor("#FFD84D"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(COLOR_ACCENT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#33FFD84D"))
+                setColor(COLOR_ACCENT_A20)
             }
             text = "枢"
-            layoutParams = LinearLayout.LayoutParams(dp(c, 26), dp(c, 26))
+            layoutParams = LinearLayout.LayoutParams(dp(c, 22), dp(c, 22))
         }
         pillRow!!.addView(pillIcon)
 
         pillText = TextView(c).apply {
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(c, 8), 0, 0, 0)
-            text = "机枢工作中"
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(c, 7), 0, 0, 0)
+            /*
+             * 半透明背景必须配阴影。
+             *
+             * 胶囊底色降到 65% 不透明后，底下的东西会透出来：碰到浅色壁纸或
+             * 白色界面时，白字会糊成一片。1px、不带半径的柔和黑阴影能把字从背景里
+             * 「拎」出来，同时因为半径小，不会在状态栏上看着脏。
+             */
+            setShadowLayer(2f, 0f, 1f, Color.parseColor("#99000000"))
+            text = "工作中"
+            /*
+             * 这里必须用 WRAP_CONTENT，不能再用 width=0 + weight=1。
+             *
+             * 之前窗口宽度是固定 dp，靠 weight 让标题吃掉剩余空间、超长自己 ellipsize。
+             * 现在窗口是 WRAP_CONTENT：weight 的前提是「父容器有确定的剩余空间」，
+             * 窗口不再给约束，weight 会把标题宽度算成 0，胶囊里只剩图标和秒表。
+             * 更要紧的是，WRAP_CONTENT 语义下标题必须按自身内容量宽，
+             * 否则「删掉两个字胶囊变短」这件事根本不会发生——这正是上一版没生效的根因。
+             *
+             * 标题长度已经在 shortTitle() 里封顶 5 字，宽度天然可控，
+             * 不依赖 ellipsize 兜底（ellipsize 仍保留，防止极端字体缩放/超大字号下溢出）。
+             */
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
         }
         pillRow!!.addView(pillText)
 
         pillTime = TextView(c).apply {
-            setTextColor(Color.parseColor("#FFD84D"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(c, 8), 0, dp(c, 2), 0)
+            setTextColor(COLOR_ACCENT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(c, 6), 0, dp(c, 2), 0)
             text = "0s"
         }
         pillRow!!.addView(pillTime)
         box.addView(pillRow)
 
+        /*
+         * 进度线**不做成子 View**，改成画在胶囊背景 drawable 上。
+         *
+         * 为什么：窗口现在是 WRAP_CONTENT，任何参与布局的子 View 都会把胶囊撑宽。
+         * 上一版我在这里放过一个 pillBar（宽度按 progress 设置），结果是
+         * 进度线越长胶囊越宽 —— 又回到了「宽度跟内容脱钩」的老问题上，
+         * 而且这次更糟：宽度会随进度周期性抖动。
+         *
+         * 正确做法是让进度彻底脱离布局：用 [PanelDrawable]，它继承 GradientDrawable，
+         * 在 draw() 里先画圆角底、再在底部 2dp 高度内按 progress 画一段色块。
+         * 好处：
+         *  - 零布局成本，胶囊宽度只由文字决定；
+         *  - 宽度天然等于胶囊实际宽度，不需要回头读 root.width 去算（少一个时序问题）；
+         *  - 展开态自动隐藏（同一张 drawable，expanded 时不画线）。
+         */
+        val pd = PanelDrawable(
+            cornerPx = dp(c, 26).toFloat(),
+            strokePx = dp(c, 1),
+            strokeColor = COLOR_CARD_STROKE,
+            barHeightPx = dp(c, 2),
+            barInsetPx = dp(c, 10),
+            barColor = COLOR_ACCENT,
+        ).apply {
+            setFill(COLOR_PANEL)
+            setExpanded(false)
+        }
+        panelDrawable = pd
+        box.background = pd
         /* ---------- 展开态：大卡片 ---------- */
         cardBox = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
@@ -350,12 +459,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
             gravity = Gravity.CENTER_VERTICAL
         }
         cardIcon = TextView(c).apply {
-            setTextColor(Color.parseColor("#FFD84D"))
+            setTextColor(COLOR_ACCENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#33FFD84D"))
+                setColor(COLOR_ACCENT_A20)
             }
             text = "枢"
             layoutParams = LinearLayout.LayoutParams(dp(c, 46), dp(c, 46))
@@ -376,11 +485,11 @@ object CapsuleOverlay : CapsuleBus.Listener {
             maxLines = 2
         }
         cardDetail = TextView(c).apply {
-            setTextColor(Color.parseColor("#B3FFFFFF"))
+            setTextColor(COLOR_TEXT_78)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setPadding(0, dp(c, 4), 0, 0)
             maxLines = 2
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            ellipsize = TextUtils.TruncateAt.END
         }
         textCol.addView(cardTitle)
         textCol.addView(cardDetail)
@@ -395,7 +504,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
             setPadding(dp(c, 20), dp(c, 10), dp(c, 20), dp(c, 10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(c, 22).toFloat()
-                setColor(Color.parseColor("#3DFFFFFF"))
+                setColor(COLOR_WHITE_24)
             }
             setOnClickListener {
                 // 停止当前回合：由 AppState 注册的回调执行，so overlay 不依赖 UI 层
@@ -407,21 +516,56 @@ object CapsuleOverlay : CapsuleBus.Listener {
         headRow.addView(cardStop)
         cardBox!!.addView(headRow)
 
+        /* ---------- 步骤流 ----------
+         * 预建 MAX_VISIBLE_STEPS 行一次性塞进容器，之后只切 visibility + setText。
+         * 为什么不按状态动态 addView/removeView：一整轮可能几十次状态回调，
+         * 每次都重建行会让卡片不停重排版（每行是一次 label measure），
+         * 而且展开/收起时整窗要重挂，View 树越乱越容易露残留。
+         */
+        stepList = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(c, 10), 0, 0)
+        }
+        for (i in 0 until MAX_VISIBLE_STEPS) {
+            val row = buildStepRow(c)
+            stepRows.add(row)
+            stepList!!.addView(row)
+        }
+        stepMore = TextView(c).apply {
+            setTextColor(COLOR_TEXT_38)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(dp(c, 18), dp(c, 2), 0, 0)
+            visibility = View.GONE
+        }
+        stepList!!.addView(stepMore)
+        cardBox!!.addView(stepList)
+
         val footRow = LinearLayout(c).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(c, 14), 0, 0)
         }
         cardTime = TextView(c).apply {
-            setTextColor(Color.parseColor("#80FFFFFF"))
+            setTextColor(COLOR_TEXT_50)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             text = "已用 0s"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         footRow.addView(cardTime)
 
+        cardStat = TextView(c).apply {
+            setTextColor(COLOR_TEXT_50)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(c, 10), 0, 0, 0)
+        }
+        footRow.addView(cardStat)
+
+        val spacer = View(c).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        footRow.addView(spacer)
+
         val openApp = TextView(c).apply {
-            setTextColor(Color.parseColor("#FFD84D"))
+            setTextColor(COLOR_ACCENT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             text = "回到机枢 ›"
             setOnClickListener { openMain() }
@@ -431,6 +575,252 @@ object CapsuleOverlay : CapsuleBus.Listener {
 
         box.addView(cardBox)
         return box
+    }
+
+    /**
+     * 胶囊 / 卡片的背景：圆角面板 + 底部进度线。
+     *
+     * 圆角、底色、描边都由 [applyShape] 通过 [setExpanded] 与 [setColors] 驱动，
+     * 进度由 [setProgress] 驱动。三者都只调 [invalidateSelf]，
+     * 不触发 measure/layout —— 这是它能塞进 WRAP_CONTENT 容器的根本原因。
+     */
+    private class PanelDrawable(
+        private val cornerPx: Float,
+        private val strokePx: Int,
+        private val strokeColor: Int,
+        private val barHeightPx: Int,
+        private val barInsetPx: Int,
+        private val barColor: Int,
+    ) : GradientDrawable() {
+
+        private var expanded = false
+        private var progress = -1f
+        /** 复用画笔与路径：draw 每帧都会被调用，不能每次都 new */
+        private val barPaint = android.graphics.Paint().apply {
+            isAntiAlias = true
+            color = barColor
+            style = android.graphics.Paint.Style.FILL
+        }
+        private val barRect = android.graphics.RectF()
+        private val barPath = android.graphics.Path()
+
+        init {
+            cornerRadius = cornerPx
+            // 初始是收起态：无描边
+            setStroke(0, strokeColor)
+        }
+
+        fun setExpanded(v: Boolean) {
+            if (expanded == v) return
+            expanded = v
+            // 描边只在卡片态可见：胶囊贴状态栏，一圈边框会显得脏；
+            // 卡片面积大，一圈淡边能把轮廓立住
+            if (strokePx > 0) setStroke(if (v) strokePx else 0, strokeColor)
+            invalidateSelf()
+        }
+
+        fun setFill(color: Int) {
+            setColor(color)
+            invalidateSelf()
+        }
+
+        fun setProgress(p: Float) {
+            val n = if (p in 0f..1f) p else -1f
+            if (n == progress) return
+            progress = n
+            invalidateSelf()
+        }
+
+        override fun draw(canvas: android.graphics.Canvas) {
+            // 先画圆角面板本体（含描边）
+            super.draw(canvas)
+            val p = progress
+            if (expanded || p < 0f) return
+            val b = bounds
+            if (b.width() <= 0 || b.height() <= 0) return
+
+            /*
+             * 进度线必须内缩 + 自带圆角，不能贴底画矩形。
+             *
+             * 胶囊圆角 26dp、总高约 32dp，底部几乎整段都是圆弧；
+             * 一条直角矩形贴在底边，两端会从圆角外沿扎出来，看着像两个方角穿破胶囊。
+             * （第一版就是这么画的，clipRect 只裁矩形，裁不掉圆角。）
+             *
+             * 现在：左右各内缩 barInsetPx，整条线抬到底部圆角之内，
+             * 并且用 addRoundRect 给线自己加半圆端头，跟胶囊轮廓同语汇。
+             */
+            val left = b.left + barInsetPx
+            val right = b.right - barInsetPx
+            val usable = (right - left).toFloat()
+            if (usable <= 0f) return
+            val w = usable * p.coerceIn(0f, 1f)
+            if (w <= 0f) return
+
+            val h = barHeightPx.coerceAtMost(b.height())
+            // 底边往上抬一个 inset：让线落在圆角弧线以内，不压到圆弧最外侧
+            val bottom = (b.bottom - barInsetPx).toFloat()
+            val top = bottom - h
+            if (top < b.top) return
+
+            barRect.set(left.toFloat(), top, left + w, bottom)
+            val r = h / 2f
+            barPath.reset()
+            barPath.addRoundRect(barRect, r, r, android.graphics.Path.Direction.CW)
+            canvas.drawPath(barPath, barPaint)
+        }
+    }
+
+    /** 建一行步骤：[图标][名称][明细]。三列都固定好了，之后只改文字不重排结构。 */
+    private fun buildStepRow(c: Context): LinearLayout {
+        val row = LinearLayout(c).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(c, 3), 0, dp(c, 3))
+            visibility = View.GONE
+        }
+        val icon = TextView(c).apply {
+            setTextColor(COLOR_TEXT_38)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            text = "○"
+            layoutParams = LinearLayout.LayoutParams(dp(c, 18), LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(icon)
+        val name = TextView(c).apply {
+            setTextColor(COLOR_TEXT_78)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        row.addView(name)
+        val detail = TextView(c).apply {
+            setTextColor(COLOR_TEXT_38)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(c, 8), 0, 0, 0)
+        }
+        row.addView(detail)
+        return row
+    }
+
+    /* ---------------- 步骤渲染 ---------------- */
+
+    /** 只留最近若干步：卡片放不下更多，用户关心的也是「现在在哪一步」。 */
+    private fun visibleSteps(steps: List<CapsuleBus.Step>): List<CapsuleBus.Step> =
+        if (steps.size <= MAX_VISIBLE_STEPS) steps else steps.takeLast(MAX_VISIBLE_STEPS)
+
+    private fun renderSteps(steps: List<CapsuleBus.Step>) {
+        val shown = visibleSteps(steps)
+        val overflow = steps.size - shown.size
+        for (i in stepRows.indices) {
+            val row = stepRows[i]
+            if (i >= shown.size) {
+                if (row.visibility != View.GONE) row.visibility = View.GONE
+                continue
+            }
+            val st = shown[i]
+            if (row.visibility != View.VISIBLE) row.visibility = View.VISIBLE
+            val icon = row.getChildAt(0) as TextView
+            val name = row.getChildAt(1) as TextView
+            val detail = row.getChildAt(2) as TextView
+
+            val glyph = when (st.state) {
+                CapsuleBus.Step.DONE -> "✓"
+                CapsuleBus.Step.RUNNING -> "◐"
+                CapsuleBus.Step.FAILED -> "✕"
+                else -> "○"
+            }
+            if (icon.text != glyph) icon.text = glyph
+            val iconColor = when (st.state) {
+                CapsuleBus.Step.DONE -> COLOR_OK
+                CapsuleBus.Step.RUNNING -> COLOR_ACCENT
+                CapsuleBus.Step.FAILED -> COLOR_FAIL
+                else -> COLOR_TEXT_38
+            }
+            if (icon.currentTextColor != iconColor) icon.setTextColor(iconColor)
+
+            val nameColor = if (st.state == CapsuleBus.Step.RUNNING) Color.WHITE else COLOR_TEXT_78
+            if (name.currentTextColor != nameColor) name.setTextColor(nameColor)
+            if (name.text != st.name) name.text = st.name
+
+            val det = stepDetailText(st)
+            if (detail.text != det) detail.text = det
+        }
+        if (overflow > 0) {
+            stepMore?.visibility = View.VISIBLE
+            stepMore?.text = "还有 $overflow 步未显示"
+        } else if (stepMore?.visibility != View.GONE) {
+            stepMore?.visibility = View.GONE
+        }
+    }
+
+    /** 步骤行右侧明细：进行中显示「参数 · 12s」，已完成显示耗时，失败沿用原明细。 */
+    private fun stepDetailText(st: CapsuleBus.Step): String = when {
+        st.state == CapsuleBus.Step.RUNNING -> {
+            val sec = ((System.currentTimeMillis() - st.startedAt) / 1000).coerceAtLeast(0)
+            if (st.detail.isBlank()) "${sec}s" else "${st.detail} · ${sec}s"
+        }
+        st.state == CapsuleBus.Step.PENDING -> st.detail
+        st.ms > 0 -> {
+            val sec = (st.ms / 1000).coerceAtLeast(0)
+            val t = if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
+            if (st.detail.isBlank()) t else "${st.detail} · $t"
+        }
+        else -> st.detail
+    }
+
+    /** 每秒只刷新还挂在「进行中」的行，其它行不动。 */
+    private fun refreshStepTimes() {
+        val shown = visibleSteps(lastState.steps)
+        for (i in shown.indices) {
+            val st = shown[i]
+            if (st.state != CapsuleBus.Step.RUNNING) continue
+            val row = stepRows.getOrNull(i) ?: continue
+            val detail = row.getChildAt(2) as? TextView ?: continue
+            val t = stepDetailText(st)
+            if (detail.text != t) detail.text = t
+        }
+    }
+
+    /**
+     * 收起态底部的进度细线。
+     *
+     * 目标宽度 = 「胶囊内容宽度 × progress」。但内容宽度取决于当前文案
+     * （「跑命令」比「生视频」宽），而 View 的测量发生在下一帧，
+     * 这里读 root.width 拿到的是**上一帧**的宽度。
+     *
+     * 这个滞后可以接受，而且正是想要的：
+     *  - 同一段任务里文案基本不变，宽度稳定，进度线画得准；
+     *  - 文案刚变（工具切换）的那一帧，进度线宽度会按旧宽算，下一帧就被纠正，
+     *    肉眼看不出来（一帧 8ms）。
+     * 真要精确就得等 onLayout 回调，那会把这里变成异步的一坨状态机，
+     * 为一条 2dp 的线不值得。
+     *
+     * 不定进度（progress<0）时把整条线隐藏：浮窗上不放持续动画
+     * （理由见文件末尾「为什么不再呼吸」）。
+     */
+    private fun renderProgress(s: CapsuleBus.State) {
+        // 进度交给 PanelDrawable 自己画：它知道自己的 bounds，不需要外部算宽度，
+        // 也没有「读 root.width 拿到上一帧值」的时序问题。
+        // 展开态它自己会跳过不画（卡片里已有步骤流和百分比，再画一根条是重复信息）。
+        panelDrawable?.setProgress(s.progress)
+    }
+
+    /** 底栏统计：「3/5 步 · 8.3k tok」。没数据就不显示，别占位。 */
+    private fun refreshStat(s: CapsuleBus.State) {
+        val stat = cardStat ?: return
+        val parts = ArrayList<String>(3)
+        if (s.steps.isNotEmpty()) parts.add("${s.doneSteps}/${s.steps.size} 步")
+        if (s.tools > 0) parts.add("${s.tools} 次工具")
+        if (s.tokens > 0) {
+            parts.add(if (s.tokens >= 1000) "${(s.tokens / 100f).toInt() / 10f}k tok" else "${s.tokens} tok")
+        }
+        val txt = parts.joinToString(" · ")
+        if (stat.text.toString() != txt) stat.text = txt
+        val vis = if (txt.isBlank()) View.GONE else View.VISIBLE
+        if (stat.visibility != vis) stat.visibility = vis
     }
 
     private fun openMain() {
@@ -490,19 +880,27 @@ object CapsuleOverlay : CapsuleBus.Listener {
     /**
      * 收起态用短标题。
      *
-     * 胶囊在状态栏里可用宽度很有限（实测整条约 800px，左边还有时间、右边有信号），
-     * 放完整标题一定被 ellipsize 截断，观感比短标题更差。
+     * 胶囊现在是 WRAP_CONTENT，宽度直接等于「图标 + 标题 + 计时 + padding」，
+     * 所以标题**每一个字都在实打实地决定胶囊多长**。封顶 5 字是为了不撞状态栏
+     * 左右两侧的时间与信号（真机胶囊槽 400px，5 字 + 图标 + 计时约 217px，余量充足）。
+     * 展开态显示的是完整标题，不受这个限制影响。
      */
-    private fun shortTitle(title: String): String = when {
-        title.contains("生视频") -> "机枢·生视频"
-        title.contains("生图") -> "机枢·生图"
-        title.contains("命令") -> "机枢·跑命令"
-        title.contains("编译") -> "机枢·编译"
-        title.contains("界面") -> "机枢·操作界面"
-        title.contains("专家") -> "机枢·派专家"
-        title.isBlank() -> "机枢工作中"
-        title.length <= 12 -> title
-        else -> title.take(12)
+    private fun shortTitle(title: String): String {
+        // 先剥掉「机枢」品牌前缀（「机枢·生图」和「机枢工作中」两种写法都要吃掉）。
+        // 胶囊左侧本来就有一颗写着「枢」的圆底图标，标题里再写一次品牌是纯重复占宽。
+        val t = title.removePrefix("机枢·").removePrefix("机枢").trim()
+        return when {
+            t.contains("生视频") -> "生视频"
+            t.contains("生图") -> "生图"
+            t.contains("命令") -> "跑命令"
+            t.contains("编译") -> "编译"
+            t.contains("界面") -> "操作界面"
+            t.contains("专家") -> "派专家"
+            t.isBlank() -> "工作中"
+            // 5 字封顶：WRAP_CONTENT 下这就是胶囊长度的直接决定项
+            t.length <= 5 -> t
+            else -> t.take(5)
+        }
     }
 
     /** 展开态的副标题：明细 + 百分比，都空时给一句兜底文案。 */
@@ -522,9 +920,41 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private fun dp(c: Context, v: Int): Int =
         (v * c.resources.displayMetrics.density).toInt()
 
+    /**
+     * 收起态胶囊**不再有固定宽度**，也没了「随进度伸缩」的宽度动画。
+     *
+     * 上一版这两个常量（118/158dp）把窗口宽度钉死，导致「标题删两个字胶囊变短」
+     * 根本没发生——宽度跟文字完全无关。现在窗口用 WRAP_CONTENT，宽度由
+     * 「图标 + 标题 + 计时 + padding」自然决定；进度改由 pillBar 底部细线表达。
+     *
+     * 唯一要守的边界是「别宽到撞挖孔区或吃掉状态栏时间」：shortTitle 已把标题
+     * 封顶 5 个汉字，5 字 + 图标 22dp + 计时 ≈ 130dp @ 640dpi ≈ 217px，
+     * 真机状态栏胶囊槽 400px 宽，留足余量。
+     */
+
+    /** 卡片里最多显示几行步骤，超出折成「还有 N 步」。 */
+    private const val MAX_VISIBLE_STEPS = 5
+
     // 颜色常量化：早先每帧都 Color.parseColor("#F2000000")，解析字符串比用常量贵得多。
     // 注意这里是 object 内部，不能再套 companion object（Kotlin 不允许）。
-    private val COLOR_PILL = Color.parseColor("#F2000000")
-    private val COLOR_CARD = Color.parseColor("#F21B1F2A")
+    //
+    // 收起态与展开态**共用同一个底色** COLOR_PANEL。
+    //
+    // 曾经的坑：为了让常驻的胶囊不突兀，把胶囊调成 65% 不透明，卡片仍留 95%，
+    // 结果点开/收起时背景色明显跳一下。同一颗胶囊的两种形态必须是同一个材质，
+    // 尺寸变化本身已经表达了「展开了」，不该再叠一次配色变化。
+    //
+    // 取值 #C42B2F3A ≈ 77% 不透明：比原来的纯黑柔和（浅色壁纸上不像贴了块胶布），
+    // 又比 65% 更压得住白字 —— 65% 时浅色背景透上来，白字边缘会发虚。
+    // 两者折中在 77%，配合文字阴影，浅色/深色背景下都可读。
+    private val COLOR_PANEL = Color.parseColor("#C42B2F3A")
     private val COLOR_CARD_STROKE = Color.parseColor("#1FFFFFFF")
+    private val COLOR_ACCENT = Color.parseColor("#FFD84D")
+    private val COLOR_ACCENT_A20 = Color.parseColor("#33FFD84D")
+    private val COLOR_OK = Color.parseColor("#FF4CD964")
+    private val COLOR_FAIL = Color.parseColor("#FFFF6B6B")
+    private val COLOR_TEXT_78 = Color.parseColor("#C7FFFFFF")
+    private val COLOR_TEXT_50 = Color.parseColor("#80FFFFFF")
+    private val COLOR_TEXT_38 = Color.parseColor("#61FFFFFF")
+    private val COLOR_WHITE_24 = Color.parseColor("#3DFFFFFF")
 }

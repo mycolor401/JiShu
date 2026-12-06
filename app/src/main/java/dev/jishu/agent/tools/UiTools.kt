@@ -12,7 +12,6 @@ import dev.jishu.agent.core.ToolSpec
 import dev.jishu.agent.core.safe
 import dev.jishu.agent.core.safeOrNull
 import dev.jishu.agent.gui.A11yService
-import dev.jishu.agent.gui.VirtualDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -216,8 +215,12 @@ class ScreenshotTool : Tool {
         // 回退到 screencap，但 -d 必须传 SurfaceFlinger display token，不是 Android displayId。
         // 注：早期的注释写"系统没为该屏注册 observer"，那是 overlay 屏的事实，
         // 现在的 PUBLIC VirtualDisplay 是被 a11y 认可的（"2 valid displays: 0, 69"）。
+        // token 走 VirtualDisplayControl 的 30 秒缓存：这里原先自己抄了一份 sfTokenOf，
+        // 两次 dumpsys（96KB + 389KB）每次截图白付 ~222ms。
         if (!ok && displayId != android.view.Display.DEFAULT_DISPLAY) {
-            val token = safeOrNull("shot.sfToken") { sfTokenOf(rt, displayId) }
+            val token = safeOrNull("shot.sfToken") {
+                dev.jishu.agent.gui.VirtualDisplayControl.tokenFor(rt, displayId)
+            }
                 ?: throw ToolError(
                     "截取 displayId=$displayId 失败：无障碍未返回图像，且没能从 dumpsys SurfaceFlinger " +
                         "找到该屏的截图 token（先用 vdisplay list 确认屏还在）。"
@@ -279,20 +282,9 @@ class ScreenshotTool : Tool {
     /** 网格步长（屏幕像素）。200 在 1080p 宽屏上大约 5 列，足够定位又不糊住内容。 */
     private val GRID_STEP = 200
 
-    /**
-     * 查某块虚拟屏在 SurfaceFlinger 里的 display token（screencap -d 要的就是它）。
-     * 先把 displayId 映射成显示名（如「叠加视图 #1」），再用名字去 SF 的 virtual 列表里认领。
-     */
-    private suspend fun sfTokenOf(rt: ToolRuntime, displayId: Int): Long? {
-        val disp = safeOrNull("shot.dumpsysDisplay") {
-            rt.shell("dumpsys display", true, 40, null).stdout
-        } ?: return null
-        val name = VirtualDisplay.parseNames(disp)[displayId] ?: return null
-        val sf = safeOrNull("shot.dumpsysSF") {
-            rt.shell("dumpsys SurfaceFlinger", true, 40, null).stdout
-        } ?: return null
-        return VirtualDisplay.parseSfVirtualTokens(sf).firstOrNull { it.second == name }?.first
-    }
+    // 早先这里复制了一份 sfTokenOf（dumpsys display + dumpsys SurfaceFlinger → 按名字配 token），
+    // 与 VirtualDisplayControl.sfTokenOf 逐字相同，且没有缓存。现在统一走
+    // VirtualDisplayControl.tokenFor(rt, displayId)（30 秒缓存），这里不再保留第二份实现。
 
     /**
      * 在截图副本上叠加坐标网格，返回新文件。

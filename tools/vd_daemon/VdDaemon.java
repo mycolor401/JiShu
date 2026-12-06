@@ -495,9 +495,22 @@ public final class VdDaemon {
         Thread t = new Thread(new Runnable() {
             public void run() {
                 long lastSeq = -1;
+                /*
+                 * 自适应轮询间隔。
+                 *
+                 * 原来固定 sleep(12)：一条命令的额外延迟平均 6ms、最坏 12ms，
+                 * 而一次 launch 要连发 8 条左右，光通道等待就吃掉 ~100ms。
+                 * 直接改死 5ms 又会把常驻进程推到 200Hz 唤醒——空闲时也在白耗电。
+                 *
+                 * 折中：最近 2 秒内有命令流过就用 5ms（连发场景快），
+                 * 否则放宽到 20ms（空闲时 50Hz，可忽略）。命令是「一条接一条」来的，
+                 * 所以第一次慢 20ms 之后，后续几条都能吃到 5ms 的档。
+                 */
+                long lastCmdAt = 0L;
                 while (true) {
                     try {
-                        Thread.sleep(12);
+                        boolean hot = System.currentTimeMillis() - lastCmdAt < 2000L;
+                        Thread.sleep(hot ? 5 : 20);
                         File cmd = new File(dir, "cmd");
                         if (!cmd.isFile()) continue;
                         String text = readText(cmd);
@@ -522,6 +535,8 @@ public final class VdDaemon {
                             lastSeq = seq;
                         }
                         if (body.isEmpty()) continue;
+                        // 有命令进来就记一下时间：后面 2 秒内走 5ms 快档（连发场景的关键）
+                        lastCmdAt = System.currentTimeMillis();
                         String out;
                         try {
                             out = handle(body, null);
