@@ -136,7 +136,19 @@ private var pendingKeySeq = 0L
  * 渲染出来就是一个空白气泡。
  */
 private fun ChatMessage.toUiMessage(): UiMessage? = when (role) {
-    Role.USER -> UiMessage(Role.USER, content, images = images, files = files, dbId = id)
+    /*
+     * 引擎注入的「看图」消息（截图 / 生图产物）不渲染成用户气泡。
+     *
+     * 这类消息是引擎为了把画面交给视觉模型而自动写进库里的一条 Role.USER：
+     * 它没有用户真正说过的话，但重启后 reload → toUiMessage 会把库里每一行都重放，
+     * 于是屏幕上冒出一个绿色气泡说「这是刚才截取的屏幕画面」——用户看着就像自己发的。
+     * 现场反馈「退出再打开就自动出现一条不是我发的消息」正是这个。
+     *
+     * 直接丢弃：模型侧的那条消息仍在库里、仍会进上下文，只是不在界面上冒充用户发言。
+     * 图本身由工具结果卡里的 MediaArtifact 展示，用户在正好需要的位置还能看到。
+     */
+    Role.USER -> if (dev.jishu.agent.core.isInjectedImageNote(content)) null
+    else UiMessage(Role.USER, content, images = images, files = files, dbId = id)
     Role.ASSISTANT -> if (content.isBlank()) null
     else UiMessage(Role.ASSISTANT, content, reasoning = reasoning, reasoningMs = reasoningMs, dbId = id)
     Role.TOOL -> UiMessage(Role.TOOL, content, toolName = toolName, toolOk = toolOk, ms = ms, dbId = id)
@@ -1045,18 +1057,53 @@ class AppState(val ctx: Context) {
         val rt = runtime()
         val project = task.projectDir
         val workdir = worktreePathFor(project, task.branch)
-        val wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir)
-        // 分支已存在（打回重做的第二次及以后）：清掉旧 worktree 挂载再挂新的
-        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===") && task.retries > 0) {
+        /*
+         * 挂工作副本：首轮建分支，重试复用已有分支。
+         *
+         * 重试时分支一定还在（`git worktree remove` 只摘挂载、不删分支），
+         * 若还用 `-b` 会 `fatal: a branch named 'team/x' already exists`（实测 RC=255），
+         * 子 Agent 就会在不存在、或残留上一轮内容的目录里干活。
+         */
+        var wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir, createBranch = task.retries == 0)
+        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===")) {
+            // 老分支残留了挂载记录：先摘掉再挂（仍不新建分支）
             gitRepo.worktreeRemove(rt, project, workdir)
-            gitRepo.worktreeAdd(rt, project, task.branch, workdir)
+            wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir, createBranch = false)
+        }
+        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===")) {
+            // 挂不上就别让子 Agent 裸跑：没有隔离工作区的改动会落到主仓库，破坏前提
+            teamRepo.update(id) {
+                it.copy(
+                    status = TeamTask.STATUS_FAILED,
+                    result = "工作副本创建失败：${wr.stdout.take(300)}",
+                )
+            }
+            refreshTeamTasks()
+            return
         }
         teamRepo.update(id) { it.copy(workdir = workdir) }
 
         val outcome = teamRunner.runTask(task, task.modelId, task.branch, workdir)
         val brief = outcome.summary.take(2000)
         if (outcome.ok) {
-            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_REVIEWED, result = brief) }
+            /*
+             * 必须把 worktree 里的改动提交到任务分支，否则「合并」是空操作。
+             *
+             * 实测：worktree 里改了文件但没 commit，`git merge --no-ff team/x` 返回
+             * "Already up to date." 且 RC=0 —— 调用方据此判定成功、标记 MERGED、
+             * 然后 worktree remove --force 把改动连副本一起丢掉。用户看到「已合并」，
+             * 主分支一个字节都没变。这是静默的数据丢失。
+             */
+            val committed = withContext(Dispatchers.IO) {
+                runCatching { gitRepo.commitAllIfDirty(rt, workdir, "team(${task.id}): ${task.title}") }
+                    .getOrDefault(false)
+            }
+            teamRepo.update(id) {
+                it.copy(
+                    status = TeamTask.STATUS_REVIEWED,
+                    result = if (committed) brief else "$brief\n[提示] 工作副本提交失败，合并前请检查 git 状态",
+                )
+            }
         } else if (task.retries < prefs.teamMaxRetries) {
             // 回退重排：retries+1 重新排队（换不换模型由用户在看板决定，这里原样重试）
             teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1, result = "第 ${it.retries + 1} 次失败：${brief.take(300)}") }
@@ -1075,39 +1122,91 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /** 无损清理：删已终结（MERGED/FAILED/STOPPED）任务残留的 worktree + 分支，返回清理数。 */
+    /**
+     * 无损清理：删已终结（MERGED/FAILED/STOPPED）任务残留的 worktree + 分支，返回**真正清掉的分支数**。
+     *
+     * 计数只在分支确实删掉（含「本来就不存在」）时才加一：
+     * 原来的 `n++` 无条件执行，即使 worktreeRemove/deleteBranch 都失败也报「已清理 N 个」，
+     * 额度检查随后仍然拒绝派遣，用户看到的提示与实际状态自相矛盾。
+     */
     private fun teamCleanupStaleBranches(project: String): Int {
         val rt = runtime()
         var n = 0
         teamRepo.listByProject(project)
             .filter { it.status in setOf(TeamTask.STATUS_MERGED, TeamTask.STATUS_FAILED, TeamTask.STATUS_STOPPED) }
             .forEach { t ->
-                if (t.branch.isBlank()) return@forEach
-                if (t.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, project, t.workdir) }
-                runCatching { gitRepo.deleteBranch(rt, project, t.branch) }
-                n++
+                if (t.workdir.isNotBlank()) {
+                    runCatching { gitRepo.worktreeRemove(rt, project, t.workdir) }
+                }
+                if (t.branch.isNotBlank()) {
+                    val r = runCatching { gitRepo.deleteBranch(rt, project, t.branch) }.getOrNull()
+                    val gone = r != null && (r.code == 0 || r.stdout.contains("===GIT_RC=0==="))
+                    if (gone) n++
+                }
             }
         return n
     }
 
-    /** 审查合并：把任务分支合并进主工作区（--no-ff 保留任务轨迹），成功后释放分支。 */
+    /**
+     * 审查合并：把任务分支合并进主工作区（--no-ff 保留任务轨迹），成功后释放分支。
+     *
+     * 和 [mergeCurrentToMain] 保持同一套保护，三件事：
+     *  1. `gitBusy` 防重入——两个任务同时点合并会互相踩主仓库索引；
+     *  2. 先跑 [GitRepo.mergeCheck] 只读预检——有冲突就根本不碰 main，
+     *     否则会把用户的主仓库留在冲突中间态（MERGE_HEAD 存在、文件带冲突标记），
+     *     下一次任何 git 操作都会莫名其妙失败；
+     *  3. 合并前先把工作副本的未提交改动提交到任务分支（见 [GitRepo.commitAllIfDirty]），
+     *     否则 merge 是空操作、改动被丢弃。
+     */
     fun mergeTeamTask(id: String) {
+        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
+        git.gitBusy = true
         scope.launch {
-            val task = teamRepo.get(id) ?: return@launch
-            val rt = runtime()
-            val m = withContext(Dispatchers.IO) { gitRepo.merge(rt, task.projectDir, task.branch, "merge: ${task.title}") }
-            if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
-                teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
-                if (task.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
-                runCatching { gitRepo.deleteBranch(rt, task.projectDir, task.branch) }
-                shell.notice = "已合并「${task.title}」到主对话"
-            } else {
-                shell.notice = "合并「${task.title}」失败/有冲突：${(m.stderr.ifBlank { m.stdout }).take(200)}"
-                // 把冲突文件列表捞出来，看板才能给"用我的/用它的"辅助解决
-                loadTeamConflicts(task.id, task.projectDir, task.branch)
+            try {
+                val task = withContext(Dispatchers.IO) { teamRepo.get(id) } ?: return@launch
+                val rt = runtime()
+                val project = task.projectDir
+
+                // 1) 先提交工作副本里还没提交的改动
+                if (task.workdir.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { gitRepo.commitAllIfDirty(rt, task.workdir, "team(${task.id}): ${task.title}") }
+                    }
+                }
+
+                // 2) 只读预检
+                val chk = withContext(Dispatchers.IO) { gitRepo.mergeCheck(rt, project, task.branch) }
+                when (chk.code) {
+                    0 -> {
+                        // 3) 真正合并
+                        val m = withContext(Dispatchers.IO) {
+                            gitRepo.merge(rt, project, task.branch, "merge: ${task.title}")
+                        }
+                        if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
+                            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
+                            if (task.workdir.isNotBlank()) {
+                                runCatching { gitRepo.worktreeRemove(rt, project, task.workdir) }
+                            }
+                            runCatching { gitRepo.deleteBranch(rt, project, task.branch) }
+                            shell.notice = "已合并「${task.title}」到主对话"
+                        } else {
+                            shell.notice = "合并「${task.title}」失败：${m.stdout.substringBefore("===GIT_RC=").take(200)}"
+                        }
+                    }
+                    1 -> {
+                        // 有冲突：预检已 abort，主仓库干净。把冲突清单捞出来给看板
+                        shell.notice = "「${task.title}」与主对话有冲突，未改动主仓库"
+                        withContext(Dispatchers.IO) { loadTeamConflictsNow(task.id, project, task.branch) }
+                    }
+                    else -> shell.notice = "合并预检失败：${chk.stdout.substringBefore("===GIT_RC=").take(200)}"
+                }
+            } catch (e: Exception) {
+                shell.notice = "合并出错：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                git.gitBusy = false
+                refreshTeamTasks()
+                refreshGitStatus()
             }
-            refreshTeamTasks()
-            refreshGitStatus()
         }
     }
 
@@ -1148,15 +1247,24 @@ class AppState(val ctx: Context) {
 
     /** 读当前冲突文件列表(git diff --name-only --diff-filter=U)，有冲突则落 teamConflict。 */
     fun loadTeamConflicts(taskId: String, projectDir: String, branch: String) {
-        scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                val rt = runtime()
-                val out = runCatching { gitRepo.conflictFiles(rt, projectDir) }.getOrNull()
-                out?.stdout?.substringBefore("===GIT_RC=")?.lines()?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() }.orEmpty()
-            }
-            teamConflict = if (files.isEmpty()) null else TeamConflict(taskId, projectDir, branch, files)
+        scope.launch { loadTeamConflictsNow(taskId, projectDir, branch) }
+    }
+
+    /**
+     * [loadTeamConflicts] 的挂起版：已在 IO/协程里时直接 await，不用再套一层 launch。
+     *
+     * 为什么需要：mergeTeamTask 现在全程持 gitBusy，如果在里面调 `loadTeamConflicts`
+     * （内部再 launch 一个协程），外层 finally 会先把 gitBusy 放开、刷新列表，
+     * 内层才把 teamConflict 写进去——看板会出现「提示有冲突但冲突面板空一拍」的闪。
+     */
+    private suspend fun loadTeamConflictsNow(taskId: String, projectDir: String, branch: String) {
+        val files = withContext(Dispatchers.IO) {
+            val rt = runtime()
+            val out = runCatching { gitRepo.conflictFiles(rt, projectDir) }.getOrNull()
+            out?.stdout?.substringBefore("===GIT_RC=")?.lines()?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }.orEmpty()
         }
+        teamConflict = if (files.isEmpty()) null else TeamConflict(taskId, projectDir, branch, files)
     }
 
     /** 某个冲突文件的三方内容：base(:1) / ours(:2) / theirs(:3)，回调用 (base, ours, theirs)。 */
@@ -1204,9 +1312,31 @@ class AppState(val ctx: Context) {
     }
 
     /** 停单个任务：取消协程（排队中的也能停），状态落 STOPPED，分支留给看板清理。 */
+    /**
+     * 停单个任务：取消协程（排队中的也能停），状态落 STOPPED。
+     *
+     * 同时把工作副本提交并卸载，只留分支。
+     *
+     * 为什么不能只改状态就完事：`activeBranchCount` 只算 PENDING/RUNNING/REVIEWED，
+     * 所以 STOPPED 任务不占分支额度——但也因此永远不会被派遣前的自动清理碰到，
+     * 它的 worktree（一整份项目副本，几十到几百 MB）会一直躺在磁盘上，
+     * 直到用户某次派遣超额才被顺手清掉。停得越多，占得越多。
+     *
+     * 保留分支、删掉副本：分支只是一个 ref（几十字节），且里面可能有子 Agent
+     * 已经跑出来的部分成果，用户还想看/想合的话仍在；而 worktree 才是吃盘的。
+     * 提交一次再做，是为了让「停之前已经改好的东西」不随副本一起消失。
+     */
     fun stopTeamTask(id: String) {
         teamJobs.remove(id)?.cancel()
         teamRepo.update(id) { it.copy(status = TeamTask.STATUS_STOPPED) }
+        val task = teamRepo.get(id)
+        if (task != null && task.workdir.isNotBlank()) {
+            val rt = runtime()
+            runCatching { gitRepo.commitAllIfDirty(rt, task.workdir, "team(${task.id}): 停止前快照") }
+            runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
+            // 副本没了，把 workdir 字段清掉：否则后续清理会对着一个不存在的路径再摘一次
+            teamRepo.update(id) { it.copy(workdir = "") }
+        }
         refreshTeamTasks()
     }
 
@@ -2208,6 +2338,49 @@ class AppState(val ctx: Context) {
     /** 供界面读取的会话列表。只读缓存，不再触发查库。 */
     fun sessions(): List<SessionMeta> = sessionMetas
 
+    /**
+     * 用会话里第一条「真人发言」给会话起名。
+     *
+     * 三个过滤条件都是必要的：
+     *  - Role.USER：只有用户说的话能代表这个会话的主题
+     *  - 非空：附件消息的正文会是「（见附图）」，当标题毫无意义
+     *  - !isInjectedImageNote：截图 / 生图产物回传的画面说明是引擎自己插的 USER 消息，
+     *    它排在真正的第一句话之前，不过滤就会把所有截图会话都叫成「这是刚才截取的…」
+     *
+     * 走 IO 线程：要读一次 messages 表，不能压在主线程的回合收尾里。
+     * 写完只有在「当前会话」时才刷新列表缓存，后台会话等切过去自然会读到。
+     */
+    private fun autoTitleFromFirstUser(sid: Long) {
+        if (sid <= 0L) return
+        scope.launch(Dispatchers.IO) {
+            val first = runCatching {
+                repo.loadMessages(sid).firstOrNull { m ->
+                    m.role == Role.USER &&
+                        m.content.isNotBlank() &&
+                        !dev.jishu.agent.core.isInjectedImageNote(m.content)
+                }
+            }.getOrNull() ?: return@launch
+            val title = deriveSessionTitle(first.content)
+            if (title.isBlank()) return@launch
+            val changed = runCatching { repo.autoTitleIfDefault(sid, title) }.getOrDefault(false)
+            if (changed) withContext(Dispatchers.Main) { refreshSessions() }
+        }
+    }
+
+    /**
+     * 一句话 → 会话标题。
+     *
+     * 规则按「去掉不承载信息的噪音」排：
+     *  1. 取第一行（用户常在后面换行补充细节，第一行才是主旨）
+     *  2. 去掉 markdown 包裹符与多余空白
+     *  3. 中文按 18 字截断并补省略号——列表里一行大概放得下这么多
+     *
+     * 不做「智能摘要」：那要么调模型（慢且要钱），要么写一套词法规则（必然起偏）。
+     * 用户第一句话本身就是他自己写的最准的标题。
+     */
+    private fun deriveSessionTitle(raw: String): String =
+        dev.jishu.agent.core.sessionTitleFrom(raw)
+
     /** 同步当前会话的角色显示名（切会话/新建/绑定/解绑后调用）。 */
     private fun syncSessionCharacterName() {
         val id = engine.currentCharacterId
@@ -2315,10 +2488,19 @@ class AppState(val ctx: Context) {
     }
 
     /** 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。 */
+    /**
+     * 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。
+     *
+     * 合并前必须先提交工作副本的改动。`git worktree add -b session-x` 只是把分支指到 main，
+     * 之后所有工具改动都停留在工作区里、从未 commit —— 直接 merge 会得到
+     * `Already up to date.` 且 RC=0，代码判为成功、提示「已合并」，
+     * 而 main 一个字节都没变。这是和团队任务同源的数据丢失点。
+     */
     fun mergeCurrentToMain() {
         val id = session.sessionId
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first ?: ""
+        val workdir = bw?.second ?: ""
         val project = prefs.projectDir
         if (branch.isBlank() || branch == "main" || project.isBlank()) {
             shell.notice = "只有项目对话能合并回主对话（main）"; return
@@ -2328,15 +2510,19 @@ class AppState(val ctx: Context) {
         scope.launch(Dispatchers.IO) {
             try {
                 val rt = runtime()
+                if (workdir.isNotBlank()) {
+                    runCatching { gitRepo.commitAllIfDirty(rt, workdir, "session($branch): 合并前快照") }
+                }
                 val chk = gitRepo.mergeCheck(rt, project, branch)
                 when (chk.code) {
                     0 -> {
                         val m = gitRepo.merge(rt, project, branch, "merge: " + branch + " -> main")
-                        shell.notice = if (m.code == 0) "已合并 " + branch + " 到 main"
-                                  else "合并失败：" + m.stderr.take(200)
+                        shell.notice = if (m.code == 0 || m.stdout.contains("===GIT_RC=0==="))
+                            "已合并 " + branch + " 到 main"
+                        else "合并失败：" + m.stdout.substringBefore("===GIT_RC=").take(200)
                     }
-                    1 -> shell.notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.take(200)
-                    else -> shell.notice = "预检失败：" + chk.stderr.take(200)
+                    1 -> shell.notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.substringBefore("===GIT_RC=").take(200)
+                    else -> shell.notice = "预检失败：" + chk.stdout.substringBefore("===GIT_RC=").take(200)
                 }
             } catch (e: Exception) {
                 shell.notice = "合并出错：" + e.message
@@ -2866,6 +3052,18 @@ class AppState(val ctx: Context) {
                     runCatching {
                         if (sid == session.sessionId) refreshSessionUsage()
                     }
+                    /*
+                     * 自动起名：只在标题还是默认「新会话」时才写，写完立刻刷列表。
+                     *
+                     * 为什么放在回合结束而不是发送时：发送那一刻助手还什么都没答，
+                     * 光凭用户一句话起名常常起偏（「帮我看下这个」这种开头毫无信息量）；
+                     * 等这一轮跑完，第一条用户消息 + 实际做过的事都在库里，摘要更贴题。
+                     *
+                     * 为什么不用模型起名：多一次调用就多一次失败可能和一笔费用，
+                     * 而「用户第一句话截前 18 字」对会话列表这种一行标题来说已经够用。
+                     * 要更讲究的名字，用户点重命名自己改，那条路径不会被自动逻辑覆盖。
+                     */
+                    runCatching { autoTitleFromFirstUser(sid) }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
                     refreshSessions()
                     /*
@@ -2944,9 +3142,11 @@ class AppState(val ctx: Context) {
     fun regenerate() {
         if (turn.busy) { shell.notice = "正在运行，先停止再重答"; return }
         if (!prefs.isConfigured()) { shell.notice = "请先在「设置」里填写模型"; return }
-        // 截图注入的「画面快照」也是 USER 角色，直接取最后一条会把那句说明当成提问重答
+        // 引擎注入的「看图」消息（截图 / 生图产物）也是 USER 角色，
+        // 直接取最后一条会把那句说明当成提问重答。必须用合并后的判定，
+        // 只看 isScreenSnapshot 会漏掉生图产物那条。
         val idx = session.messages.indexOfLast {
-            it.role == Role.USER && !dev.jishu.agent.core.isScreenSnapshot(it.text)
+            it.role == Role.USER && !dev.jishu.agent.core.isInjectedImageNote(it.text)
         }
         if (idx < 0) { shell.notice = "还没有可重答的提问"; return }
         val text = session.messages[idx].text

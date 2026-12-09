@@ -82,3 +82,37 @@ const val INLINE_TEXT_LIMIT: Int = 4000
 fun clipForRender(s: String, limit: Int = INLINE_TEXT_LIMIT): String =
     if (s.length <= limit) s
     else s.substring(0, limit) + "\n\n… 已省略 ${s.length - limit} 字（共 ${s.length} 字）"
+
+/**
+ * 从工具输出里解析「已生成图片/视频：<路径>」，返回路径本身。
+ *
+ * 只做解析、不碰文件系统：这样它是纯函数、能进单测。
+ * 「文件是否真的存在」由调用方补一次 isFile —— 历史消息里可能留着早已删掉的路径，
+ * 那时不该画出空卡片，但那个判断跟解析无关，混进来就没法测了。
+ */
+fun parseMediaArtifactPath(text: String): String? {
+    val m = Regex("""已生成(?:图片|视频)：(\S+)""").find(text) ?: return null
+    return m.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+/**
+ * 一句话 → 会话标题。
+ *
+ * 规则按「去掉不承载信息的噪音」排：
+ *  1. 取第一行（用户常在后面换行补充细节，第一行才是主旨）
+ *  2. 去掉 markdown 包裹符与多余空白
+ *  3. 中文按 [limit] 字截断并补省略号——列表里一行大概放得下这么多
+ *
+ * 不做「智能摘要」：那要么调模型（慢且要钱），要么写一套词法规则（必然起偏）。
+ * 用户第一句话本身就是他自己写的最准的标题。
+ */
+fun sessionTitleFrom(raw: String, limit: Int = 18): String {
+    var s = raw.lineSequence().firstOrNull()?.trim().orEmpty()
+    if (s.isBlank()) s = raw.trim()
+    // 去掉 markdown 记号：**加粗**、`代码`、# 标题、> 引用
+    s = s.replace(Regex("[`*#>]+"), "").replace(Regex("\\s+"), " ").trim()
+    // 去掉首尾的中英文标点，标题以标点开头很怪
+    s = s.trim(' ', '，', '。', '、', '：', ':', ';', '；', '!', '！', '?', '？', '~')
+    if (s.isBlank()) return ""
+    return if (s.length <= limit) s else s.take(limit) + "…"
+}

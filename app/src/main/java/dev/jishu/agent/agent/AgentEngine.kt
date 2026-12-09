@@ -1248,18 +1248,28 @@ class AgentEngine(
 
             // 工具（如 screenshot）产出的图片：作为一条 USER 消息插进上下文，
             // 视觉模型才能真的看到画面；纯文本模型会忽略图片，但工具返回里已有文字说明。
+            //
+            // 文案要区分「截图」和「生图产物」：两者共用同一个 outImages 通道，
+            // 若统一写成「截取的屏幕画面」，模型会以为自己截了张屏，用户翻历史也会
+            // 看到一条配着生成图的莫名气泡。判断按**本批执行过的工具名**来，
+            // 不按文件路径猜——路径规则会随保存目录配置变化，工具名是确定的。
             val shots = rt.outImages.toList()
             if (shots.isNotEmpty()) {
                 rt.outImages.clear()
+                val fromMediaGen = executed.any { it.name == "image_gen" || it.name == "video_gen" }
+                val noteText = if (fromMediaGen)
+                    "（这是刚才生成的图片，请结合画面判断下一步。）"
+                else
+                    "（这是刚才截取的屏幕画面，请结合画面判断下一步。）"
                 repo.appendMessage(
                     sessionId,
                     ChatMessage(
                         role = Role.USER,
-                        content = "（这是刚才截取的屏幕画面，请结合画面判断下一步。）",
+                        content = noteText,
                         images = shots,
                     ),
                 )
-                emit(AgentEvent.Notice("已把 ${shots.size} 张截取的画面交给模型"))
+                emit(AgentEvent.Notice("已把 ${shots.size} 张画面交给模型"))
             }
 
             // ---- 第一层规则监督 + 第二层按需专家精判 ----

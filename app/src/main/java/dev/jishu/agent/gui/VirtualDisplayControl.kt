@@ -107,12 +107,56 @@ object VirtualDisplayControl {
     }
 
     /**
+     * 只读心跳拿指定屏的信息，**不计算 sfToken**。
+     *
+     * [list] 会顺带算 token（缓存未命中时是两次 dumpsys，实测 ~222ms），
+     * 而 daemon 直出截图这条路径根本用不到 token，不该为它付这笔钱。
+     */
+    fun peekDisplay(rt: ToolRuntime, displayId: Int): Info? {
+        val st = status(rt) ?: return null
+        if (!st.startsWith("running")) return null
+        val p = st.split(" ")
+        val id = p.getOrNull(2)?.toIntOrNull() ?: return null
+        if (id != displayId) return null
+        return Info(
+            displayId = id,
+            width = p.getOrNull(3)?.toIntOrNull() ?: 0,
+            height = p.getOrNull(4)?.toIntOrNull() ?: 0,
+            dpi = p.getOrNull(5)?.toIntOrNull() ?: 0,
+        )
+    }
+
+    /**
+     * 只读心跳拿「当前那块虚拟屏」，不校验 displayId、也不算 sfToken。
+     *
+     * 给 vdisplay resize / launch 这类「只知道要一块屏、不知道 id」的调用用：
+     * 它们要的是 displayId/尺寸/dpi，用 list() 会白付两次 dumpsys（~222ms）。
+     */
+    fun peekAny(rt: ToolRuntime): Info? {
+        val st = status(rt) ?: return null
+        if (!st.startsWith("running")) return null
+        val p = st.split(" ")
+        val id = p.getOrNull(2)?.toIntOrNull() ?: return null
+        if (id < 0) return null
+        return Info(
+            displayId = id,
+            width = p.getOrNull(3)?.toIntOrNull() ?: 0,
+            height = p.getOrNull(4)?.toIntOrNull() ?: 0,
+            dpi = p.getOrNull(5)?.toIntOrNull() ?: 0,
+        )
+    }
+
+    /**
      * SurfaceFlinger token 缓存。
      *
      * 取一次要跑两次 dumpsys（display + SurfaceFlinger，合计 ~120ms），
      * 而 token 在一屏生命周期内不会变，所以缓存起来按需失效。
+     *
+     * 必须是 ConcurrentHashMap：list()（IO 线程）与 captureTo / tokenFor（工具线程）
+     * 会并发读写。普通 HashMap 并发 put 在扩容时可能形成环形链表，
+     * 表现为一次 get 把 CPU 打满、线程卡死且没有任何异常——最难查的那种。
      */
-    private val tokenCache = HashMap<Int, Pair<Long, Long>>() // displayId -> (token, atMs)
+    private val tokenCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<Long, Long>>() // displayId -> (token, atMs)
 
     private fun cachedToken(rt: ToolRuntime, displayId: Int): Long? {
         val now = System.currentTimeMillis()
@@ -185,13 +229,23 @@ object VirtualDisplayControl {
         return ok
     }
 
+    /**
+     * 关掉 socket 连接。
+     *
+     * 必须持 connLock：send() 里是「val out = sockOut; val inp = sockIn」取本地引用后
+     * 再读写。若 killStrayDaemons 在锁外把字段置 null 并 close，另一线程正拿着旧引用
+     * 往已关闭的流里写，得到的是 SocketException → 白跑一次 socket 失败再回落文件通道，
+     * 还会把 sockDeadUntil 之外的状态搅乱。synchronized 可重入，send() 内部调用它安全。
+     */
     private fun closeSocket() {
-        runCatching { sockIn?.close() }
-        runCatching { sockOut?.close() }
-        runCatching { sock?.close() }
-        sock = null
-        sockIn = null
-        sockOut = null
+        synchronized(connLock) {
+            runCatching { sockIn?.close() }
+            runCatching { sockOut?.close() }
+            runCatching { sock?.close() }
+            sock = null
+            sockIn = null
+            sockOut = null
+        }
     }
 
     /** 从流里读一行（\n 结尾）。行都很短，逐字节读足够快，且不会像 BufferedReader 那样预读缓冲。 */
@@ -247,12 +301,42 @@ object VirtualDisplayControl {
                     }
                 }
             }
+            /*
+             * 文件通道必须在**同一把锁里**，不能落在 synchronized 外面。
+             *
+             * 两条命令共用同一个 cmd 文件：A 写完 payload、还在等 result 时，
+             * B 进来把同一个文件覆盖成自己的 payload，A 就永远等不到自己的序号
+             * （只能白等满 waitMs 报 timeout），B 也可能读到 A 的结果。
+             * 旧代码把 sendViaFile 放在锁外，等于把这条竞态留给了「socket 不可用时」
+             * ——而本机实测 socket 正是连不上（untrusted_app 连不了 ksu 域的 abstract socket），
+             * 也就是说线上跑的一直是这条没保护的路径。
+             */
+            return sendViaFile(rt, cmd, waitMs)
         }
-        return sendViaFile(rt, cmd, waitMs)
     }
 
-    /** 自增序号：daemon 只认新序号，杜绝「读到上一条命令的结果」。 */
-    private var seq = 0L
+    /**
+     * 上一条命令用掉的序号。见 [nextSeq]。
+     */
+    private var lastIssuedSeq = 0L
+
+    /**
+     * 生成下一条命令的序号。
+     *
+     * 为什么用「当前毫秒 + 进程内单调保护」而不是从 0 起自增：
+     * daemon 只跳过「与上一条完全相同」的序号（`seq == lastSeq` → 静默丢弃，不执行不回写），
+     * 而 daemon 的 lastSeq **跨 App 进程重启存活**。App 侧若从 1 起算，
+     * 重启后的第一条命令就会撞上上一轮的 #1 被丢掉——实测复现过：
+     * App 读到上一轮残留的 result 误判成功（destroy 报「已关闭」实际没执行），
+     * 或者白等满超时报 err timeout。时间戳跨重启必然不同；
+     * 进程内同毫秒连发时用 lastIssuedSeq+1 兜底，保证严格递增、永不与上一条相等。
+     */
+    private fun nextSeq(): Long {
+        var t = System.currentTimeMillis()
+        if (t <= lastIssuedSeq) t = lastIssuedSeq + 1
+        lastIssuedSeq = t
+        return t
+    }
 
     /**
      * 文件通道兜底。
@@ -268,7 +352,8 @@ object VirtualDisplayControl {
      */
     private fun sendViaFile(rt: ToolRuntime, cmd: String, waitMs: Long): Reply {
         val dir = dirOf(rt)
-        val mySeq = ++seq
+        // 序号见 nextSeq()：时间戳派生，跨 App 重启也不会与 daemon 记住的上一条相同
+        val mySeq = nextSeq()
         val cmdFile = File(dir, CMD_FILE)
         val resFile = File(dir, RESULT_FILE)
         val payload = "#$mySeq $cmd"
@@ -561,7 +646,8 @@ object VirtualDisplayControl {
 
     /** 横竖切换：等价于把宽高互换（应用不重启）。 */
     fun rotate(rt: ToolRuntime): String {
-        val cur = list(rt).firstOrNull() ?: return "err no display"
+        // peekAny：rotate 只要宽高与 dpi，用不到 sfToken
+        val cur = peekAny(rt) ?: return "err no display"
         return resize(rt, cur.height, cur.width, if (cur.dpi > 0) cur.dpi else 480)
     }
 
@@ -581,7 +667,8 @@ object VirtualDisplayControl {
         // 先把隔离还原干净：万一后面关屏失败，用户的 appops 也已经是正常状态
         clearIsolation(rt)
         // 关屏前清空该屏的任务，否则系统会把它们搬到主屏并顶到前台
-        val cur = list(rt).firstOrNull()
+        // peekAny：destroy 只要 displayId，绝不该在这里付两次 dumpsys
+        val cur = peekAny(rt)
         val cleared = if (cur != null) {
             runCatching { clearTasksOnDisplay(rt, cur.displayId) }.getOrDefault(emptyList())
         } else emptyList()
@@ -644,12 +731,15 @@ object VirtualDisplayControl {
         val mode = if (on) "ignore" else "default"
         val out = StringBuilder()
         var ok = true
-        for (op in ISO_OPS) {
-            val o = rt.shell("cmd appops set $pkg $op $mode 2>&1", true, 20, null)
-            if (o.code != 0) {
-                ok = false
-                out.append(op).append(" 设置失败：").append(o.stderr.trim().ifBlank { o.stdout.trim() }).append('\n')
-            }
+        // 两个 op 拼进一次 su：分离时每次 shell 往返 ~70ms，这条在 launch 的同步链路上。
+        // 用 ISO_OPS 拼而不是写死 op 名，与 clearIsolation 共用同一份清单，加 op 不会漏改。
+        val one = StringBuilder()
+        for (op in ISO_OPS) one.append("cmd appops set $pkg $op $mode 2>&1; ")
+        val o = rt.shell(one.toString(), true, 30, null)
+        // cmd appops 失败时输出以 Error 开头；整体退出码不可靠（多条串联），按内容判
+        if (o.stdout.contains("Error")) {
+            ok = false
+            out.append(o.stdout.trim()).append('\n')
         }
         val cur = loadIsolation(rt)
         if (on) cur.add(pkg) else cur.remove(pkg)
@@ -660,27 +750,42 @@ object VirtualDisplayControl {
     }
 
     /** 当前已隔离的包。 */
-    fun isolatedList(): List<String> = tempIsolated.toList()
+    fun isolatedList(): List<String> = tempIsolated
 
-    /** 内存镜像：`isolatedList()` 不带 rt 参数（UI 侧已在用），所以这里留一份最近读到的快照。 */
-    private val tempIsolated = LinkedHashSet<String>()
+    /**
+     * 内存镜像：`isolatedList()` 不带 rt 参数（UI 侧已在用），所以这里留一份最近读到的快照。
+     *
+     * 存的是**不可变 List** 而不是 LinkedHashSet：
+     * 原来用可变 Set + `clear()` 再 `addAll()`，读侧（UI 线程的 isolatedList()）
+     * 正好落在两步之间就会拿到空集，或者在遍历时被写侧改结构抛
+     * ConcurrentModificationException。写侧整体替换引用 + @Volatile，
+     * 读侧拿到的永远是某个完整快照，不需要再加锁。
+     */
+    @Volatile
+    private var tempIsolated: List<String> = emptyList()
 
     /** 刷新内存镜像（UI 展示用）。 */
     fun refreshIsolated(rt: ToolRuntime) {
-        tempIsolated.clear()
-        tempIsolated.addAll(loadIsolation(rt))
+        tempIsolated = loadIsolation(rt).toList()
     }
 
-    /** 还原全部隔离（销毁虚拟屏时调用，避免把用户的设置留在那里）。 */
+    /**
+     * 还原全部隔离（销毁虚拟屏时调用，避免把用户的设置留在那里）。
+     *
+     * 一次 su 批量执行，不再「每包 × 每 op」各起一个 shell：
+     * 实测一次 su 往返 ~70ms，3 个隔离包 × 2 个 op = 6 次 = 420ms，
+     * 而这段就在 vdisplay destroy 的同步链路上，用户能直接感觉到关屏慢。
+     * 现在 N 个包也只有 1 次 su。
+     */
     fun clearIsolation(rt: ToolRuntime) {
         val set = loadIsolation(rt)
-        for (p in set) {
-            for (op in ISO_OPS) {
-                rt.shell("cmd appops set $p $op default 2>&1", true, 20, null)
-            }
+        if (set.isNotEmpty()) {
+            val sb = StringBuilder()
+            for (p in set) for (op in ISO_OPS) sb.append("cmd appops set $p $op default; ")
+            rt.shell(sb.toString(), true, 30, null)
         }
         saveIsolation(rt, emptySet())
-        tempIsolated.clear()
+        tempIsolated = emptyList()
     }
 
     /**
@@ -692,10 +797,26 @@ object VirtualDisplayControl {
     fun restoreOrphanIsolation(rt: ToolRuntime): Int {
         val set = loadIsolation(rt)
         if (set.isEmpty()) return 0
-        if (list(rt).isNotEmpty()) return 0
+        /*
+         * 判「屏还在不在」只看心跳里的 displayId，不能用 list()：
+         * list() 会顺带算 sfToken（缓存未命中 = 两次 dumpsys ~222ms），而这里
+         * 在打开虚拟屏页时就会被调一次，token 结果根本用不上。
+         */
+        if (displayIdOrNull(rt) != null) return 0
         // 屏已经没了，隔离一定是残留，全部还原
         clearIsolation(rt)
         return set.size
+    }
+
+    /**
+     * 从心跳里读当前虚拟屏的 displayId；daemon 没跑 / 没建屏返回 null。
+     *
+     * 纯本地文件读（毫秒级、零 su、零 dumpsys），是「屏在不在」这个问题最便宜的问法。
+     */
+    private fun displayIdOrNull(rt: ToolRuntime): Int? {
+        val st = status(rt) ?: return null
+        if (!st.startsWith("running")) return null
+        return st.split(" ").getOrNull(2)?.toIntOrNull()?.takeIf { it >= 0 }
     }
 
     // ------------------------------------------------------------------ 启动应用
@@ -982,11 +1103,25 @@ object VirtualDisplayControl {
      *
      * 只有在 socket 不可用（文件通道）时才需要：文件通道传不了二进制体。
      */
-    fun snapshotViaFile(rt: ToolRuntime): Bitmap? {
+    /**
+     * 让 daemon 把当前帧写成裸文件，再在这里解码。
+     *
+     * 只有在 socket 不可用（文件通道）时才需要：文件通道传不了二进制体。
+     *
+     * scale 必须透传：原来这里写死不带参数，daemon 默认按 2 处理，
+     * 于是上层 `snapshotToPng(scale = 1)` 的请求会被**静默降级**成 2——
+     * 调用方以为拿到原画质，实际拿到的是半尺寸。
+     */
+    fun snapshotViaFile(rt: ToolRuntime, scale: Int = 2): Bitmap? {
         val raw = File(dirOf(rt), "frame.raw")
-        val r = send(rt, "shot ${raw.absolutePath}", 6000)
+        val r = send(rt, "shot ${raw.absolutePath} ${scale.coerceIn(1, 8)}", 6000)
         if (!r.line.startsWith("ok raw")) return null
-        return decodeRaw(raw)
+        val bmp = decodeRaw(raw)
+        // 用完就删：scale=2 的一帧裸 RGBA 约 4.5MB（scale=1 是 18MB），
+        // 留在通信目录里既占空间又毫无用处
+        // （下一次 shot 会整体覆盖，但失败路径 / 不再用虚拟屏时会永久残留）
+        runCatching { raw.delete() }
+        return bmp
     }
 
     /**
@@ -1068,7 +1203,7 @@ object VirtualDisplayControl {
 
     /** 把当前帧存成 PNG 文件（给模型看图用）。成功返回文件。 */
     fun snapshotToPng(rt: ToolRuntime, file: File, scale: Int = 1): File? {
-        val bmp = snapshotBitmap(rt, scale) ?: snapshotViaFile(rt) ?: return null
+        val bmp = snapshotBitmap(rt, scale) ?: snapshotViaFile(rt, scale) ?: return null
         return runCatching {
             file.parentFile?.mkdirs()
             FileOutputStream(file).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -1090,14 +1225,22 @@ object VirtualDisplayControl {
      */
     fun captureTo(rt: ToolRuntime, displayId: Int, file: File): Boolean {
         file.parentFile?.mkdirs()
-        val ours = list(rt).firstOrNull { it.displayId == displayId }
-        if (ours != null) {
+        /*
+         * token 只在**真要走 screencap 时**才算。
+         *
+         * 原来是开头就 list(rt)：那个函数会顺带算 sfToken（缓存未命中 = 两次 dumpsys
+         * ~222ms），但前两条路径（daemon 直出 / 无障碍）成功时根本用不到 token，
+         * 等于每次截图都先付一笔大概率白花的钱。
+         * 现在先用 peekAny 判「是不是我们的屏」，token 留到最后兜底那一步再算。
+         */
+        val ours = peekDisplay(rt, displayId) != null
+        if (ours) {
             if (snapshotToPng(rt, file) != null) return true
             if (snapshotToPng(rt, file, scale = 2) != null) return true
         }
         if (A11yService.instance?.captureScreen(file, displayId) == true && file.length() > 0L) return true
-        // 我们的屏用 list 里缓存的 token；别的屏（主屏/外接）才现算
-        val token = ours?.sfToken ?: sfTokenOf(rt, displayId) ?: return false
+        // 走到这里才需要 token：我们的屏走 30 秒缓存，别的屏（主屏/外接）现算
+        val token = tokenFor(rt, displayId) ?: return false
         val o = rt.shell("screencap -d $token -p ${file.absolutePath} && chmod 666 ${file.absolutePath}", true, 30, null)
         return o.code == 0 && file.length() > 0L
     }

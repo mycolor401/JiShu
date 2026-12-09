@@ -381,6 +381,15 @@ class SessionRepo(context: Context) {
 
     private companion object {
         /**
+         * 新建会话的默认标题。
+         *
+         * 抽成常量是因为它被三处用到，且其中一处（[autoTitleIfDefault]）靠它做
+         * 「这个标题是不是用户还没改过」的判定。三处写成三个字面量时，
+         * 哪天改了默认文案，自动起名就会因为比字符串对不上而永远不生效。
+         */
+        const val DEFAULT_TITLE = "新会话"
+
+        /**
          * 单会话保留的消息条数上限，超出后裁掉最老的**已归档**消息（见 [trimSessionMessages]）。
          *
          * 从 600 提到 3000：压缩改成「水位线归档」之后，库里存的是完整原文，
@@ -411,7 +420,7 @@ class SessionRepo(context: Context) {
     /** 数据库连接暴露给 TeamRepo 共用：同名 helper 各开一份会有连接竞争，团队任务表与会话表同库。 */
     internal val db = Db(context.applicationContext)
 
-    fun createSession(title: String = "新会话", branch: String = "main", workdir: String = "", characterId: String = ""): Long {
+    fun createSession(title: String = DEFAULT_TITLE, branch: String = "main", workdir: String = "", characterId: String = ""): Long {
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
             put("title", title)
@@ -671,6 +680,24 @@ class SessionRepo(context: Context) {
             if (m.images.isNotEmpty()) sb.append("（含 ").append(m.images.size).append(" 张图片，未导出）\n\n")
         }
         return sb.toString()
+    }
+
+    /**
+     * 自动起名：**只在标题还是默认「新会话」时**才写入，返回是否真的改了。
+     *
+     * 为什么必须带 `AND title=?` 条件：用户手动改过的名字是明确意图，
+     * 下次对话结束再被自动覆盖一次，等于改名功能形同虚设。
+     * 条件写在 SQL 里而不是「先查再写」：两步之间有竞态（另一条线程刚改名），
+     * 而且多一次查询；交给 SQLite 的条件更新是原子的。
+     */
+    fun autoTitleIfDefault(sessionId: Long, title: String): Boolean {
+        val t = title.trim().take(40)
+        if (t.isEmpty() || t == DEFAULT_TITLE) return false
+        val cv = ContentValues().apply { put("title", t) }
+        return db.writableDatabase.update(
+            "sessions", cv, "id = ? AND title = ?",
+            arrayOf(sessionId.toString(), DEFAULT_TITLE),
+        ) > 0
     }
 
     fun touchSession(sessionId: Long, titleIfDefault: String? = null) {
@@ -939,9 +966,13 @@ class SessionRepo(context: Context) {
     fun deleteFromLastUserInput(sessionId: Long): Int {
         val w = db.writableDatabase
         var anchor = -1L
+        // 两类注入消息都要排除：截图说明、以及生图/生视频产物说明（「这是刚才生成的图片…」）。
+        // 漏掉后者时，最后一条「用户输入」会命中那条产物说明，重答会把说明当成提问发出去。
         w.rawQuery(
             """SELECT id FROM messages
-               WHERE session_id=? AND UPPER(role)='USER' AND content NOT LIKE '%截取的屏幕画面%'
+               WHERE session_id=? AND UPPER(role)='USER'
+                 AND content NOT LIKE '%截取的屏幕画面%'
+                 AND content NOT LIKE '%刚才生成的%'
                ORDER BY id DESC LIMIT 1""",
             arrayOf(sessionId.toString())
         ).use { c -> if (c.moveToNext()) anchor = c.getLong(0) }
@@ -967,16 +998,20 @@ class SessionRepo(context: Context) {
     /**
      * 按 0 起算的序号取用户消息的行 id，取不到返回 -1。
      *
-     * 口径必须和界面一致：界面把「画面快照」也当 USER 气泡显示，所以这里**不能**
-     * 像 deleteFromLastUserInput 那样过滤掉快照，否则序号会整体错位。
-     * 删除与分支原先各内联一份这个游标循环，两处一旦口径不一致就会出现
-     * 「删的是第 3 条、分出来的是第 2 条」这种极难排查的不一致，故合并到一处。
+     * 口径必须和界面一致。界面现在**不渲染**引擎注入的看图消息（截图说明、
+     * 生图产物说明，见 AppState.toUiMessage），所以这里也必须一并排除，
+     * 否则序号会整体错位：界面上第 3 条提问，库里因为夹着两条注入消息而数成第 4 条，
+     * 表现就是「删除删错了位置」或「删了之后历史里还留着旧问答」。
+     *
+     * 早先这两处各内联一份游标循环，口径一不一致就出这种极难排查的错，现已合并到一处。
      */
     private fun userMessageAnchorId(sessionId: Long, ordinal: Int): Long {
         if (ordinal < 0) return -1
         db.readableDatabase.rawQuery(
             """SELECT id FROM messages
                WHERE session_id=? AND UPPER(role)='USER'
+                 AND content NOT LIKE '%截取的屏幕画面%'
+                 AND content NOT LIKE '%刚才生成的%'
                ORDER BY id ASC""",
             arrayOf(sessionId.toString())
         ).use { c ->

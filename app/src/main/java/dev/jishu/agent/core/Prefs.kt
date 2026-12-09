@@ -881,4 +881,23 @@ class Prefs(private val ctx: Context) {
     var capsuleEnabled: Boolean
         get() = sp.getBoolean("capsule_enabled", true)
         set(v) = sp.edit().putBoolean("capsule_enabled", v).apply()
+
+    /**
+     * 胶囊上次停在哪个形态：0 圆点 / 1 胶囊 / 2 卡片。
+     *
+     * 为什么持久化：用户把它拖到某个角落、缩成圆点，是「我就想让它待在那儿」的明确表达。
+     * 下次开任务又鼓成一颗胶囊，等于每次都无视他的摆放。
+     */
+    var capsuleForm: Int
+        get() = sp.getInt("capsule_form", 1)
+        set(v) = sp.edit().putInt("capsule_form", v).apply()
+
+    /** 胶囊左上角位置（px，屏幕坐标）。-1 表示还没拖过，走默认居中。 */
+    var capsuleX: Int
+        get() = sp.getInt("capsule_x", -1)
+        set(v) = sp.edit().putInt("capsule_x", v).apply()
+
+    var capsuleY: Int
+        get() = sp.getInt("capsule_y", -1)
+        set(v) = sp.edit().putInt("capsule_y", v).apply()
 }

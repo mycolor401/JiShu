@@ -287,11 +287,12 @@ internal fun MessageList(
                         onRetry = if (!state.turn.busy && g.index == lastAssistantIdx)
                             ({ state.regenerate() }) else null,
                         onDelete = { state.deleteMessage(g.index) },
+                        onPreviewImages = onPreviewImages,
                     )
                     return@itemsIndexed
                 }
                 is MsgGroup.Tools -> {
-                    ToolRunBlock(g.items)
+                    ToolRunBlock(g.items, onPreviewImages = onPreviewImages)
                     return@itemsIndexed
                 }
                 else -> Unit
@@ -699,7 +700,7 @@ internal fun MessageRow(
             }
         }
 
-        Role.TOOL -> ToolBlock(m, cfg)
+        Role.TOOL -> ToolBlock(m, cfg, onPreviewImages = onPreviewImages)
 
         // 压缩摘要：单独一张可展开卡片，告诉用户「早期对话被折成了摘要」而不是丢了
         Role.SYSTEM -> CompactSummaryBlock(m.text)
@@ -1082,6 +1083,17 @@ internal fun ToolBlock(
     // 运行中自动展开：用户要的是「现在做到哪了」，收起状态只剩一行工具名，
     // 得点开才知道细节，等于让人一边等一边点。
     autoExpand: Boolean = false,
+    /** 点生成出来的图 → 全屏查看。默认空实现，不打断现有的 6 处调用 */
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
+    /**
+     * 是否在卡片内自己画产物图。
+     *
+     * 折叠容器（ToolStrip / ToolRunBlock / StepBlock）现在把产物提到折叠区外面画——
+     * 否则收起态整张 ToolBlock 根本不被 compose，生图结果一张都看不见（用户反馈的
+     * 「生成了但消息里不显示」）。这时要让内部的 ToolBlock 别画第二份，避免展开后
+     * 同一张图上下出现两遍。
+     */
+    showArtifact: Boolean = true,
 ) {
     var expanded by remember(m.key, autoExpand) { mutableStateOf(autoExpand) }
     val ok = m.toolOk
@@ -1112,17 +1124,34 @@ internal fun ToolBlock(
             ) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(tone))
                 Spacer(Modifier.width(8.dp))
+                /*
+                 * 名称必须吃剩余宽度并自己 ellipsize，不能让它先量。
+                 *
+                 * 修的是截图里那个「· 872 字」竖排成一行一个字的错位：
+                 * 原布局里 name 没有权重、尾部几个 Text 也没有 maxLines，
+                 * Row 先量不可伸缩的子项，名字短的没事；一旦名字长到
+                 * mcp_github_get_file_contents 这种，剩余宽度被压到几像素，
+                 * 后面的「· 872 字」就被挤成逐字符换行 —— 看着像文字竖排错位。
+                 *
+                 * 现在：名字 weight(1f) + maxLines=1 + ellipsize，尾部元信息
+                 * softWrap=false 强制单行。宁可截断工具名，也不能让数字畸形。
+                 */
                 Text(
                     name,
                     color = TextMain,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Text(
                     if (ok) "成功" else "失败",
                     color = tone,
                     fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(start = 7.dp),
                 )
                 if (m.ms > 0) {
@@ -1130,6 +1159,8 @@ internal fun ToolBlock(
                         "· ${formatToolMs(m.ms)}",
                         color = TextDim,
                         fontSize = 10.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(start = 6.dp),
                     )
                 }
@@ -1138,6 +1169,8 @@ internal fun ToolBlock(
                         "· ${formatCharCount(m.text.length)}",
                         color = TextDim,
                         fontSize = 10.sp,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(start = 6.dp),
                     )
                 }
@@ -1147,6 +1180,8 @@ internal fun ToolBlock(
                     color = AccentDeep,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             if (!expanded && summary.isNotBlank()) {
@@ -1187,8 +1222,96 @@ internal fun ToolBlock(
                     )
                 }
             }
+            // 生图/生视频的产物：直接把图摊在卡片里，不用用户点开去文件管理器找。
+            // 收起态也画 —— 产物就是这次工具调用的「结果」，比任何摘要都直观。
+            if (showArtifact) MediaArtifact(m.text, onClick = onPreviewImages)
         }
     }
+}
+
+/**
+ * 从工具输出里认出刚生成的图片/视频，内联一张缩略图。
+ *
+ * 为什么按文本匹配而不是给 ToolResult 加字段：工具输出是唯一跨进程、跨会话、
+ * 还能从数据库重放的东西（历史消息只有文本）。加字段意味着改 messages 表、
+ * 改备份格式、改所有历史数据的兼容；而产物路径本来就明明白白写在输出里
+ * （「已生成图片：/sdcard/Pictures/JiShu/img_xxx.png」），认它最省事也最可靠。
+ *
+ * 视频不给预览帧：抽帧要 MediaMetadataRetriever 解码，主线程上几百毫秒起步，
+ * 而视频本来就不能在聊天流里播放，给个「已生成」的条目 + 点击打开就够。
+ */
+@Composable
+internal fun MediaArtifact(text: String, onClick: ((List<String>, Int) -> Unit)? = null) {
+    val path = remember(text) { extractMediaArtifact(text) }
+    if (path == null) return
+    val isVideo = path.endsWith(".mp4", true) || path.endsWith(".webm", true)
+    val bmp = if (isVideo) null else remember(path) { Images.thumbnail(path, 720) }
+    val ctx = LocalContext.current
+    /*
+     * 视频不能走 onPreviewImages —— 那条路通向 ImageViewerDialog，它用
+     * BitmapFactory 解码，喂 mp4 只会得到「图片无法解码」。视频交给系统播放器，
+     * 由 FileProvider 授权，点开就能播。
+     */
+    fun open() {
+        if (isVideo) {
+            // 视频交给系统播放器（openFile 内部走 FileProvider + ACTION_VIEW）
+            runCatching { openFile(ctx, File(path)) }
+        } else {
+            onClick?.invoke(listOf(path), 0)
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 27.dp, end = 12.dp, top = 2.dp, bottom = 11.dp),
+    ) {
+        if (bmp != null) {
+            Image(
+                bmp.asImageBitmap(),
+                contentDescription = "生成结果",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { open() },
+            )
+        } else {
+            // 视频 / 解码失败：一行可点条目，点开后交给系统播放器或查看器
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Card, RoundedCornerShape(10.dp))
+                    .clickable { open() }
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    if (isVideo) "▶" else "🖼",
+                    color = AccentDeep,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    path.substringAfterLast('/'),
+                    color = TextMain,
+                    fontSize = 11.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+/** 从工具输出里取出第一个「已生成」的媒体文件路径；不是媒体工具或文件已不在就返回 null。 */
+internal fun extractMediaArtifact(text: String): String? {
+    // 解析是纯函数（core/UiText.kt，有单测）；这里只补一次「文件还在不在」。
+    // 历史消息里可能留着早已删掉的路径，那时不该画出空卡片。
+    val p = dev.jishu.agent.core.parseMediaArtifactPath(text) ?: return null
+    return if (File(p).isFile) p else null
 }
 
 /**
@@ -1320,9 +1443,13 @@ internal fun groupMessages(msgs: List<UiMessage>): List<MsgGroup> {
  * 只有 1 条时仍按老样子渲染单卡，不额外包一层壳。
  */
 @Composable
-internal fun ToolRunBlock(items: List<UiMessage>, autoExpand: Boolean = false) {
+internal fun ToolRunBlock(
+    items: List<UiMessage>,
+    autoExpand: Boolean = false,
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
+) {
     if (items.size == 1) {
-        ToolBlock(items[0], autoExpand = autoExpand)
+        ToolBlock(items[0], autoExpand = autoExpand, onPreviewImages = onPreviewImages)
         return
     }
     // 不用 items 作 key：否则同一步聚组来新工具时 items 变化会重置展开状态(用户反馈「查看每一步」被自动收起)
@@ -1382,9 +1509,11 @@ internal fun ToolRunBlock(items: List<UiMessage>, autoExpand: Boolean = false) {
                     Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items.forEach { ToolBlock(it) }
+                    items.forEach { ToolBlock(it, showArtifact = false) }
                 }
             }
+            // 同上：产物露在折叠区外，收起态也能看见生成的图
+            items.forEach { MediaArtifact(it.text, onClick = onPreviewImages) }
         }
     }
 }
@@ -1526,7 +1655,7 @@ internal fun TurnBlock(
                     while (j < proc.size && proc[j].role == Role.TOOL) {
                         run.add(proc[j]); j++
                     }
-                    ToolStrip(run)
+                    ToolStrip(run, onPreviewImages = onPreviewImages)
                     i = j
                 }
                 item.role == Role.ASSISTANT -> {
@@ -1598,7 +1727,10 @@ internal fun TurnBlock(
  * 「这一刻在执行」的信息，又不打断对话节奏，点开才看逐个细节。
  */
 @Composable
-internal fun ToolStrip(items: List<UiMessage>) {
+internal fun ToolStrip(
+    items: List<UiMessage>,
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
+) {
     var open by remember { mutableStateOf(false) }
     val failCount = items.count { !it.toolOk }
     val totalMs = items.sumOf { it.ms }
@@ -1637,9 +1769,14 @@ internal fun ToolStrip(items: List<UiMessage>) {
                 Modifier.padding(top = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(MsgSpace.inside),
             ) {
-                items.forEach { ToolBlock(it) }
+                items.forEach { ToolBlock(it, showArtifact = false) }
             }
         }
+        // 产物（生图/生视频）必须露在折叠区外面：
+        // 收起态下 ToolBlock 压根不被 compose，图也就跟着不存在——
+        // 用户看到的就是「跑了几十个工具，但生成的图在消息里找不到」。
+        // 展开时内部 ToolBlock 关掉 showArtifact，避免同一张图出现两遍。
+        items.forEach { MediaArtifact(it.text, onClick = onPreviewImages) }
     }
 }
 

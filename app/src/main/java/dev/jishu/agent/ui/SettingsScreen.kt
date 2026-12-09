@@ -2345,6 +2345,17 @@ private fun MediaSection(app: AppState) {
                     placeholder = "https://api.openai.com/v1",
                 )
             }
+            // 百炼的业务空间专属域名（HappyWan 唯一可用入口）与公共域名并存，
+            // 必须让用户填。留空才回落到 dashscope.aliyuncs.com。
+            if (cfg.provider == "dashscope") {
+                Spacer(Modifier.height(6.dp))
+                JField(
+                    label = "接口地址（HappyWan 必填业务空间域名）",
+                    value = cfg.baseUrl,
+                    onChange = { onCfg(cfg.copy(baseUrl = it.trim())) },
+                    placeholder = "https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com",
+                )
+            }
             Spacer(Modifier.height(6.dp))
             JField(
                 label = "API Key",
@@ -2358,6 +2369,13 @@ private fun MediaSection(app: AppState) {
                 if (video) "视频生成通常 1–5 分钟。期间可以切到别的 App，顶部胶囊会持续显示进度。"
                 else "生成的图落 /sdcard/Pictures/JiShu，并自动加入模型上下文（视觉模型能看见自己画的结果）。"
             )
+            if (cfg.provider == "dashscope") {
+                JHint(
+                    "Token Plan 套餐的 key（sk-sp- 开头）会自动走 token-plan.cn-beijing.maas.aliyuncs.com，" +
+                        "接口地址留空即可；按量付费的 key（sk- 开头）留空走公共域名。" +
+                        "只有 HappyWan 系列必须填业务空间专属域名。"
+                )
+            }
         }
     }
 

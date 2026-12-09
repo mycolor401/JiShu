@@ -118,7 +118,9 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
 
     suspend fun refreshList() {
         info = withContext(Dispatchers.IO) {
-            runCatching { VirtualDisplayControl.list(rt).firstOrNull() }
+            // peekAny 而不是 list()：界面只用 displayId/尺寸/dpi（sfToken 没有任何地方读），
+            // list() 每次都会顺带算 token，缓存未命中时进一次页面白付 ~222ms。
+            runCatching { VirtualDisplayControl.peekAny(rt) }
                 .getOrElse { null }
         }
     }

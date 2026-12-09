@@ -209,7 +209,45 @@ class ScreenshotTool : Tool {
         }.onFailure { Safe.warn("shot.cleanup", it) }
         val f = File(dir, "shot_${System.currentTimeMillis()}.png")
         var how = "无障碍截图"
-        var ok = safe("shot.a11y", false) { A11yService.instance?.captureScreen(f, displayId) == true }
+        var ok = false
+
+        /*
+         * 我们自己的虚拟屏：**先走 daemon 直出**。
+         *
+         * 原来的顺序是 a11y → screencap(SF token)，完全没用上 daemon。
+         * 而 daemon 已经在 ImageReader 上持有这块屏的帧，导出裸 RGBA 只要 30~46ms；
+         * a11y 的 takeScreenshot 在部分 ROM 上时灵时不灵，screencap 实测 ~350ms
+         * 还要额外跑 dumpsys。模型连着截几屏时这个差距是决定性的。
+         *
+         * 判「是不是我们的屏」用 peekDisplay（只读心跳文件，毫秒级），
+         * 不能用 list() —— 那个会顺带算 sfToken，缓存未命中时白付两次 dumpsys ~222ms，
+         * 而 daemon 直出这条路径根本不需要 token。
+         */
+        if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+            val ours = safeOrNull("shot.peekDisplay") {
+                dev.jishu.agent.gui.VirtualDisplayControl.peekDisplay(rt, displayId)
+            }
+            if (ours != null) {
+                /*
+                 * scale 必须是 1（原尺寸），不能为了省流量降到 2。
+                 *
+                 * 下面的 withGrid 把网格数字标成「屏幕坐标」，供 click_xy 直接用；
+                 * 它按图片自身尺寸推比例。若图是半尺寸，标注的数字就全是真实坐标的一半，
+                 * 模型照着点会全部偏到左上角 —— 比慢 100ms 严重得多。
+                 */
+                val hit = safeOrNull("shot.daemon") {
+                    dev.jishu.agent.gui.VirtualDisplayControl.snapshotToPng(rt, f, scale = 1) != null
+                }
+                if (hit != null && f.length() > 0L) {
+                    how = "daemon 直出"
+                    ok = true
+                }
+            }
+        }
+
+        if (!ok) {
+            ok = safe("shot.a11y", false) { A11yService.instance?.captureScreen(f, displayId) == true }
+        }
 
         // 虚拟屏：无障碍 takeScreenshot 时灵时不灵（部分 ROM 不经 a11y 通道取图），
         // 回退到 screencap，但 -d 必须传 SurfaceFlinger display token，不是 Android displayId。

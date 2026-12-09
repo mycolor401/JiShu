@@ -46,6 +46,10 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var pillIcon: TextView? = null
     private var pillText: TextView? = null
     private var pillTime: TextView? = null
+
+    /** 圆点形态：只有一颗球，里面一个字符 */
+    private var dotBox: LinearLayout? = null
+    private var dotIcon: TextView? = null
     /**
      * 胶囊/卡片的背景 drawable（圆角面板 + 底部进度线）。
      *
@@ -73,18 +77,63 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var lastState = CapsuleBus.State()
     private var foreground = false
 
-    /** 当前是否展开成卡片 */
-    private var expanded = false
+    /**
+     * 当前形态：0 圆点 / 1 胶囊 / 2 卡片。
+     *
+     * 三态而不是原来的两态，是因为「收起」其实有两种意图：
+     *  - 圆点：我只想让它安静待在角落，别挡视线，但也别消失
+     *  - 胶囊：我要能一眼读出「在跑什么、跑了多久」
+     *  - 卡片：我要看步骤明细
+     * 原来只有后两种，用户想最小化就只能关掉整个悬浮窗。
+     */
+    private var form = FORM_PILL
 
-    /** 上一次布局时是否为展开态：尺寸变了就得整窗重挂，否则触摸区域错位 */
-    private var lastExpanded = false
+    /** 卡片形态 = 原来说的「展开」。下面几十处判断问的都是「是不是大卡片」，保留这个名字 */
+    private val expanded: Boolean get() = form == FORM_CARD
+
+    /** 上一次布局时的形态：形态变了就得整窗重挂，否则触摸区域错位 */
+    private var lastForm = -1
+
+    /* ---------- 拖拽 ---------- */
+    /** 窗口水平偏移（相对屏幕中线，可为负）。0 就是原来的居中 */
+    private var winX = 0
+    /** 窗口顶部偏移（px）。[NO_Y] 表示还没拖过，按形态取默认值 */
+    private var winY = NO_Y
+
+    /**
+     * 用户自己选定的「静止形态」，任务结束时回到它。
+     *
+     * 与 [form] 分开是因为两者职责不同：form 是「此刻画成什么样」（任务结束会临时改），
+     * savedForm 是「用户希望它平时长什么样」（只有点击/持久化会改）。
+     * 混成一个字段的话，任务跑完那次回退会把用户的选择一起抹掉。
+     */
+    private var savedForm = FORM_PILL
+
+    private var prefsRef: dev.jishu.agent.core.Prefs? = null
+
+    /* ---------- 拖拽 / 点击判定 ----------
+     * 用一个 OnTouchListener 同时做两件事：长按后拖动窗口、短按切换形态。
+     * 为什么不用 setOnClickListener：拖动需要自己吃掉 DOWN/MOVE 序列，
+     * 一旦 OnTouch 返回 true，click 就永远不会触发，两套机制不能共存。
+     */
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var downParamX = 0
+    private var downParamY = 0
+    private var dragging = false
+    private var moved = false
+    private val longPressDelay = android.view.ViewConfiguration.getLongPressTimeout().toLong()
+    private val startDrag = Runnable {
+        dragging = true
+        runCatching { root?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+    }
 
     /* ---------- 性能优化用的变更检测缓存 ----------
      * 状态回调一秒可能来好几次（Progress / ToolStarted / 工具内部进度），
      * 每次都重算文案、重建背景、跨进程重排版纯属浪费。这几项记住上次的值，
      * 没变就跳过对应的 UI 写入。
      */
-    private var shapeApplied: Boolean? = null
+    private var shapeApplied = -1
     private var lastTitle = ""
     private var lastDetail = ""
     private var lastTime = ""
@@ -98,11 +147,16 @@ object CapsuleOverlay : CapsuleBus.Listener {
             // 那会把标题/图标/明细/百分比全重算一遍、重建 GradientDrawable、
             // 还额外走一次跨进程 updateViewLayout，等于主线程每秒一次无谓布局。
             val txt = elapsedText(s.startedAt)
-            if (expanded) {
-                cardTime?.text = "已用 $txt"
-                // 展开态的「进行中」行要跟着跳秒，否则一行 RUNNING 挂 3 分钟看着像卡死。
-                refreshStepTimes()
-            } else pillTime?.text = txt
+            when (form) {
+                FORM_CARD -> {
+                    cardTime?.text = "已用 $txt"
+                    // 展开态的「进行中」行要跟着跳秒，否则一行 RUNNING 挂 3 分钟看着像卡死。
+                    refreshStepTimes()
+                }
+                FORM_PILL -> pillTime?.text = txt
+                // 圆点形态不显示时间：32dp 里塞秒表会挤成一团，它就是个「还在跑」的信号
+                else -> Unit
+            }
             main.postDelayed(this, 1000)
         }
     }
@@ -112,6 +166,20 @@ object CapsuleOverlay : CapsuleBus.Listener {
         if (attached) return
         ctx = c.applicationContext
         wm = c.applicationContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        // 恢复用户上次的形态与位置：他把它缩成圆点、拖到角落，是明确表达，
+        // 下次开任务又鼓成居中胶囊，等于每次都无视他的摆放。
+        prefsRef = runCatching { dev.jishu.agent.core.Prefs(c.applicationContext) }.getOrNull()
+        prefsRef?.let { p ->
+            val f = p.capsuleForm
+            if (f in FORM_DOT..FORM_CARD) {
+                form = f
+                savedForm = f
+            }
+            if (p.capsuleY != -1) {
+                winX = p.capsuleX
+                winY = p.capsuleY
+            }
+        }
         CapsuleBus.addListener(this)
         attached = true
     }
@@ -126,8 +194,10 @@ object CapsuleOverlay : CapsuleBus.Listener {
         main.post {
             val prev = lastState
             lastState = s
-            // 任务结束就回到收起态，避免下一轮还停在上一次展开的卡片上
-            if (!s.active) expanded = false
+            // 任务结束就退回「上次记住的形态」。
+            // 不再一律打回胶囊：用户如果特意缩成圆点，说明他要的就是那个安静的形态，
+            // 每次任务一结束又鼓成胶囊，等于每次都在无视他的摆放。
+            if (!s.active) form = savedForm
 
             val visible = shouldShow()
             if (!visible) {
@@ -145,7 +215,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 prev.progress == s.progress &&
                 prev.steps == s.steps &&
                 root?.parent != null &&
-                expanded == lastExpanded
+                form == lastForm
             if (unchanged) {
                 // 计数（token / 工具数）单独变化时不值得整卡重排，
                 // 只重算底栏那一行文字就够了。
@@ -189,9 +259,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
         // 只在「形状」真的变了的时候重建背景/内边距/可见性。
         // applyShape 会 new GradientDrawable + setPadding + 改子容器 visibility，
         // 每次状态回调都做一遍等于每秒几次无谓重绘。
-        if (expanded != shapeApplied) {
+        if (form != shapeApplied) {
             applyShape()
-            shapeApplied = expanded
+            shapeApplied = form
         }
 
         // 文案按「变了才写」更新：TextView.setText 内部会比对旧值，
@@ -201,7 +271,10 @@ object CapsuleOverlay : CapsuleBus.Listener {
             lastTitle = title
             pillText?.text = shortTitle(title)
             cardTitle?.text = title
-            cardIcon?.text = iconOf(title)
+            val glyph = iconOf(title)
+            cardIcon?.text = glyph
+            // 圆点里也放同一个字形：用户缩放形态时看到的是同一件事，只是大小不同
+            dotIcon?.text = glyph
         }
         val detailText = detailOf(s)
         if (detailText != lastDetail) {
@@ -221,7 +294,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
         refreshStat(s)
         renderProgress(s)
 
-        val shapeSwitched = expanded != lastExpanded
+        val shapeSwitched = form != lastForm
 
         if (v.parent == null) {
             runCatching { manager.addView(v, layoutParams(c)) }
@@ -238,7 +311,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
         // 同形态不必再动窗口：收起态是 WRAP_CONTENT，文案变了 View 自己会重新量，
         // WindowManager 会跟着子 View 的测量结果调整窗口（wrap 内容时这就是它的职责）。
         // 上一版这里靠 targetWidth 比较来 updateViewLayout，宽度与文字脱钩的 bug 就出在那。
-        lastExpanded = expanded
+        lastForm = form
 
         // 先取消上一次 hide() 的动画：否则「隐藏动画跑到一半又要显示」时，
         // hide 的 withEndAction 会把刚显示的视图移除，表现为闪一下就永久消失。
@@ -263,7 +336,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 }
                 runCatching { wm?.removeView(v) }
                 v.alpha = 1f
-                expanded = false
+                form = savedForm
             }
             .start()
         stopPulse()
@@ -294,9 +367,26 @@ object CapsuleOverlay : CapsuleBus.Listener {
      * 跳动的量就是文案差的量（「跑命令」→「生视频」两三个字），幅度很小；
      * 相比之下固定宽度让短文案留一大片空白，比跳一下更难看。
      */
-    private fun layoutParams(c: Context): WindowManager.LayoutParams =
-        WindowManager.LayoutParams(
-            if (expanded) cardWidth(c) else WindowManager.LayoutParams.WRAP_CONTENT,
+    /**
+     * 窗口参数。
+     *
+     * 位置策略：
+     *  - 没拖过（winY == NO_Y）：保持原来的「水平居中 + 顶部固定偏移」，各形态默认值不同
+     *  - 拖过：切到 Gravity.TOP|START，用绝对坐标 winX/winY，让用户能把它放到任意位置
+     *
+     * 为什么拖过之后要换 gravity：CENTER_HORIZONTAL 下 x 是「相对屏幕中线的偏移」，
+     * 换算和夹取都得先知道 view 宽度；换成 TOP|START 后 x 就是左边距，拖动逻辑直接、
+     * 夹到屏幕内也简单。代价是首次拖拽要先把当前居中位置折算成绝对坐标（见 beginDrag）。
+     */
+    private fun layoutParams(c: Context): WindowManager.LayoutParams {
+        val dragged = winY != NO_Y
+        val w = when (form) {
+            FORM_DOT -> dp(c, DOT_DP)
+            FORM_CARD -> cardWidth(c)
+            else -> WindowManager.LayoutParams.WRAP_CONTENT
+        }
+        return WindowManager.LayoutParams(
+            w,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -304,9 +394,21 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = if (expanded) dp(c, 40) else dp(c, 12)
+            gravity = if (dragged) Gravity.TOP or Gravity.START else Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            /*
+             * 拖过之后必须重新夹一次 x。
+             *
+             * 场景：用户把胶囊拖到屏幕右边缘（圆点形态，宽 32dp），然后短按切成卡片——
+             * 卡片宽是屏幕的 90%。若沿用原来的 winX，窗口左侧不动、右侧直接伸到屏幕外，
+             * 用户看到的是一张被裁掉大半、还找不到「停止」按钮的卡片。
+             * 宽度未知（WRAP_CONTENT = -2）时无从夹取，跳过。
+             */
+            x = if (dragged && w > 0) {
+                winX.coerceIn(0, (c.resources.displayMetrics.widthPixels - w).coerceAtLeast(0))
+            } else if (dragged) winX else 0
+            y = effectiveY(c)
         }
+    }
 
     /**
      * 收起态是胶囊，展开态是卡片：同一个容器换圆角与内边距。只在形态变化时调一次。
@@ -321,27 +423,87 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private fun applyShape() {
         val v = root ?: return
         val c = ctx ?: return
-        /*
-         * 背景用预建的 PanelDrawable，不再 each-time new GradientDrawable。
-         *
-         * 上一版这里是从 v.background 里 as? GradientDrawable 取出来改，
-         * 但 build() 里给的是 PanelDrawable 子类，能取到、改 setColor 却改不了
-         * 它内部的 expanded 标志 —— 描边与进度线就永远不会跟着形态变。
-         * 现在直接持有实例，三种状态（形态/底色/进度）都走它自己的方法。
-         */
         panelDrawable?.let {
             it.setFill(COLOR_PANEL)
             it.setExpanded(expanded)
+            // 圆点形态是一个正圆：圆角必须等于半径，否则会看出「圆角方块」的方肩膀
+            it.setCorner(if (form == FORM_DOT) dp(c, DOT_DP / 2).toFloat() else dp(c, 26).toFloat())
         }
+        // 圆点是纯圆形，四周留白少；胶囊上下 5dp、底部留出进度线空间；卡片统一 18dp
         v.setPadding(
-            if (expanded) dp(c, 18) else dp(c, 5),
-            if (expanded) dp(c, 18) else dp(c, 5),
-            // 底部多留一点，给进度线腾位置，免得它压住文字
-            if (expanded) dp(c, 18) else dp(c, 10),
-            if (expanded) dp(c, 18) else dp(c, 7),
+            when (form) {
+                FORM_DOT -> dp(c, 0)
+                FORM_CARD -> dp(c, 18)
+                else -> dp(c, 5)
+            },
+            when (form) {
+                FORM_DOT -> dp(c, 0)
+                FORM_CARD -> dp(c, 18)
+                else -> dp(c, 5)
+            },
+            when (form) {
+                FORM_DOT -> dp(c, 0)
+                FORM_CARD -> dp(c, 18)
+                else -> dp(c, 10)
+            },
+            when (form) {
+                FORM_DOT -> dp(c, 0)
+                FORM_CARD -> dp(c, 18)
+                else -> dp(c, 7)
+            },
         )
-        pillRow?.visibility = if (expanded) View.GONE else View.VISIBLE
-        cardBox?.visibility = if (expanded) View.VISIBLE else View.GONE
+        pillRow?.visibility = if (form == FORM_PILL) View.VISIBLE else View.GONE
+        cardBox?.visibility = if (form == FORM_CARD) View.VISIBLE else View.GONE
+        dotBox?.visibility = if (form == FORM_DOT) View.VISIBLE else View.GONE
+    }
+
+    /* ---------------- 拖拽 / 形态切换 ---------------- */
+
+    /** 当前形态下的默认 y（没被拖动过时使用）。卡片要下移到状态栏下方。 */
+    private fun effectiveY(c: Context): Int =
+        if (winY != NO_Y) winY else if (form == FORM_CARD) dp(c, 40) else dp(c, 12)
+
+    /** 拖动中实时改窗口位置。只改 x/y，不重挂 view。 */
+    private fun applyPosition() {
+        val v = root ?: return
+        val manager = wm ?: return
+        val c = ctx ?: return
+        runCatching { manager.updateViewLayout(v, layoutParams(c)) }
+            .onFailure { Safe.warn("capsule.drag", it) }
+    }
+
+    /** 拖动结束：落盘位置，下次进来还在原地。 */
+    private fun persistPosition() {
+        val c = ctx ?: return
+        val v = root ?: return
+        // 夹在屏幕内：拖到边缘之外再回来时，至少还能看见一角
+        val dm = c.resources.displayMetrics
+        winX = winX.coerceIn(0, (dm.widthPixels - v.width).coerceAtLeast(0))
+        winY = winY.coerceIn(0, (dm.heightPixels - v.height).coerceAtLeast(0))
+        applyPosition()
+        prefsRef?.let {
+            it.capsuleX = winX
+            it.capsuleY = winY
+        }
+    }
+
+    /**
+     * 短按逐级切换：圆点 → 胶囊 → 卡片 → 圆点。
+     *
+     * 顺序是「从小到大再回到小」，这样连点三下必然回到起点，
+     * 用户不需要记「现在在哪一档、要按几下」。
+     */
+    private fun cycleForm() {
+        form = when (form) {
+            FORM_DOT -> FORM_PILL
+            FORM_PILL -> FORM_CARD
+            else -> FORM_DOT
+        }
+        savedForm = form
+        prefsRef?.capsuleForm = form
+        // 卡片要占更多空间，居中才好看；拖过的位置保持不变
+        shapeApplied = -1      // 强制下次 show() 重算形态
+        show(lastState)
     }
 
     /* ---------------- 视图构建 ---------------- */
@@ -350,10 +512,69 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val box = LinearLayout(c).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            // 收起态点击 → 展开成卡片（对齐系统流体云：先点开看详情，再决定操作）
-            setOnClickListener {
-                expanded = !expanded
-                show(lastState)
+        }
+        /*
+         * 触摸：长按拖动、短按逐级切换形态（圆点 → 胶囊 → 卡片 → 圆点）。
+         *
+         * 为什么不用 setOnClickListener：拖动必须自己吃掉 DOWN/MOVE/UP 整串事件，
+         * 而 OnTouchListener 一旦返回 true，click 就永远不会触发。两套机制不能共存，
+         * 所以「短按=切换」也在这里手动判定（UP 时若没进入拖拽、也没移动超阈值）。
+         */
+        box.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    downRawX = e.rawX
+                    downRawY = e.rawY
+                    /*
+                     * 起点必须用「窗口此刻在屏幕上的真实左上角」，不能用 winX/effectiveY。
+                     *
+                     * 为什么：没拖过的时候窗口是 CENTER_HORIZONTAL 居中的，此时 x=0 表示
+                     * 「居中」；而一旦开始拖就要切到 TOP|START，那里 x=0 表示「贴左边」。
+                     * 直接拿 winX(0) 当起点，手指一动窗口就会从屏幕中间瞬移到左边缘——
+                     * 这是典型的「拖动第一次会跳一下」。
+                     *
+                     * getLocationOnScreen 拿到的是当前真实位置，两种 gravity 下都成立，
+                     * 所以拖动从第一帧起就是连续的。
+                     */
+                    val loc = IntArray(2)
+                    box.getLocationOnScreen(loc)
+                    downParamX = loc[0]
+                    downParamY = loc[1]
+                    dragging = false
+                    moved = false
+                    main.postDelayed(startDrag, longPressDelay)
+                    true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downRawX
+                    val dy = e.rawY - downRawY
+                    if (!dragging) {
+                        // 移动超过系统阈值就取消长按：这是滑动不是长按拖拽
+                        if (kotlin.math.abs(dx) > dp(c, 6) || kotlin.math.abs(dy) > dp(c, 6)) {
+                            moved = true
+                            main.removeCallbacks(startDrag)
+                        }
+                    } else {
+                        // 长按成立后才启用绝对定位；首帧就把 winY 置成具体值，
+                        // layoutParams 里据此切到 TOP|START，坐标与 downParam 同一套。
+                        winX = downParamX + dx.toInt()
+                        winY = downParamY + dy.toInt()
+                        applyPosition()
+                    }
+                    true
+                }
+                android.view.MotionEvent.ACTION_UP,
+                android.view.MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(startDrag)
+                    if (dragging) {
+                        persistPosition()
+                    } else if (!moved && e.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                        cycleForm()
+                    }
+                    dragging = false
+                    true
+                }
+                else -> false
             }
         }
 
@@ -419,6 +640,31 @@ object CapsuleOverlay : CapsuleBus.Listener {
         }
         pillRow!!.addView(pillTime)
         box.addView(pillRow)
+
+        /* ---------- 圆点形态：只剩一颗球 ----------
+         * 窗口宽度在 layoutParams 里固定成 DOT_DP，这里只要把内容居中、别撑开就行。
+         * 用 LinearLayout + 固定尺寸的子 View，父容器 WRAP 时不会额外留白。
+         */
+        dotBox = LinearLayout(c).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        dotIcon = TextView(c).apply {
+            setTextColor(COLOR_ACCENT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            text = "枢"
+            layoutParams = LinearLayout.LayoutParams(dp(c, DOT_DP), dp(c, DOT_DP))
+            // 圆点本身是纯色背景（由 box 的 PanelDrawable 画），里面一个字就够，
+            // 不再叠一层圆底——两层同心圆在 32dp 上会显脏。
+        }
+        dotBox!!.addView(dotIcon)
+        box.addView(dotBox)
 
         /*
          * 进度线**不做成子 View**，改成画在胶囊背景 drawable 上。
@@ -509,7 +755,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
             setOnClickListener {
                 // 停止当前回合：由 AppState 注册的回调执行，so overlay 不依赖 UI 层
                 CapsuleBus.requestStop()
-                expanded = false
+                form = savedForm
                 show(lastState)
             }
         }
@@ -616,6 +862,16 @@ object CapsuleOverlay : CapsuleBus.Listener {
             // 描边只在卡片态可见：胶囊贴状态栏，一圈边框会显得脏；
             // 卡片面积大，一圈淡边能把轮廓立住
             if (strokePx > 0) setStroke(if (v) strokePx else 0, strokeColor)
+            invalidateSelf()
+        }
+
+        /**
+         * 改圆角。圆点形态必须是正圆（半径 = 边长一半），
+         * 沿用胶囊的 26dp 圆角会看出「圆角方块」的方肩膀。
+         */
+        fun setCorner(px: Float) {
+            if (cornerRadius == px) return
+            cornerRadius = px
             invalidateSelf()
         }
 
@@ -805,7 +1061,8 @@ object CapsuleOverlay : CapsuleBus.Listener {
         // 进度交给 PanelDrawable 自己画：它知道自己的 bounds，不需要外部算宽度，
         // 也没有「读 root.width 拿到上一帧值」的时序问题。
         // 展开态它自己会跳过不画（卡片里已有步骤流和百分比，再画一根条是重复信息）。
-        panelDrawable?.setProgress(s.progress)
+        // 圆点也不画：32dp 的圆里横贯一条进度线会把它切成两半，看着像坏图。
+        panelDrawable?.setProgress(if (form == FORM_DOT) -1f else s.progress)
     }
 
     /** 底栏统计：「3/5 步 · 8.3k tok」。没数据就不显示，别占位。 */
@@ -831,7 +1088,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             )
         }
-        expanded = false
+        form = savedForm
     }
 
     /*
@@ -934,6 +1191,21 @@ object CapsuleOverlay : CapsuleBus.Listener {
 
     /** 卡片里最多显示几行步骤，超出折成「还有 N 步」。 */
     private const val MAX_VISIBLE_STEPS = 5
+
+    /* ---------------- 形态 ---------------- */
+
+    /** 圆点：只剩一颗小圆球，最小、最不挡视线 */
+    private const val FORM_DOT = 0
+    /** 胶囊：图标 + 短标题 + 计时（默认形态） */
+    private const val FORM_PILL = 1
+    /** 卡片：完整步骤流 */
+    private const val FORM_CARD = 2
+
+    /** 圆点直径（dp）。32 是与状态栏图标同量级的视觉尺寸 */
+    private const val DOT_DP = 32
+
+    /** [winY] 的哨兵：还没被拖过，按形态取默认值 */
+    private const val NO_Y = Int.MIN_VALUE
 
     // 颜色常量化：早先每帧都 Color.parseColor("#F2000000")，解析字符串比用常量贵得多。
     // 注意这里是 object 内部，不能再套 companion object（Kotlin 不允许）。

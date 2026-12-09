@@ -5,6 +5,95 @@
 
 ## 1.2.8
 
+### 悬浮胶囊三态：圆点 / 胶囊 / 卡片（code 1277）
+
+原来的「收起」其实有两种意图被合并成了一种：我只想让它安静待着，和我想一眼读出在跑什么。
+用户想最小化就只能关掉整个悬浮窗。
+
+- 新增圆点形态（一颗球，里面一个字符），三态：`FORM_DOT` / `FORM_PILL` / `FORM_CARD`
+- 形态与位置**持久化**（`Prefs.capsuleForm` / `capsuleX`）：把它拖到角落缩成圆点，
+  是「我就想让它待在那儿」的明确表达，下次开任务又鼓成胶囊等于每次无视他的摆放
+
+### 虚拟屏截图：先走 daemon 直出（code 1277）
+
+原来的顺序是 a11y → screencap(SF token)，完全没用上 daemon。而 daemon 已经在
+`ImageReader` 上持有这块屏的帧，导出裸 RGBA 只要 30–46ms；a11y 的 `takeScreenshot`
+在部分 ROM 上时灵时不灵，screencap 实测约 350ms 还要额外跑 dumpsys。模型连着截几屏时
+这个差距是决定性的。
+
+- 新增 `peekDisplay` / `peekAny`：只读心跳文件拿尺寸与 displayId，**不算 sfToken**。
+  `list()` 会顺带算 token（缓存未命中是两次 dumpsys，约 222ms），而 daemon 直出这条
+  路径根本用不到 token
+- 判「是不是我们的屏」用 `peekDisplay` 而不是 `list()`
+- `virtual_display` 的 resize / launch 同样改走 `peekAny`
+
+### launch 等待从盲等 1.2 秒改成轮询（code 1277）
+
+原来固定 `Thread.sleep(1200)`：`launchOnDisplay` 内部的 `rescueToDisplay` 已经检查过
+任务落点（没跑掉的包会立即返回），这里再盲等 1.2 秒纯属重复；而真跑掉的包 1.2 秒
+也不一定够。改成轮询「该包在目标屏上已有 task」，出现即返回，最多 1.2 秒，平均省约 1 秒。
+
+### 团队 worktree 重试修复（code 1277）
+
+打回重做的第二次及以后，`team/<id>` 分支已经存在。用 `-b` 再建一次会
+`fatal: a branch named 'team/x' already exists`（实测 RC=255），于是子 Agent 在一个不存在、
+或残留着上一轮内容的目录里干活。
+
+- `GitRepo.worktreeAdd` 新增 `createBranch` 参数：首轮 `true` 建分支，重试 `false` 挂到已有分支。
+  `git worktree remove` 只摘挂载、不删分支，所以重试必须走「挂到已有分支」这条路
+- 新增合并预检：只读地把 branch 并进 main，不碰任何工作区，退出码 0=干净 / 1=冲突 / 其它=出错
+
+### 生图产物终于能在消息里看见（code 1277）
+
+用户反馈「生成了但消息里不显示」。原因是折叠容器收起态整张 `ToolBlock` 根本不被 compose，
+生图结果一张都看不见。
+
+- 折叠容器（`ToolStrip` / `ToolRunBlock` / `StepBlock`）把产物提到**折叠区外面**画
+- 内部的 `ToolBlock` 用 `showArtifact=false` 不再画第二份，避免展开后同一张图上下出现两遍
+- 点产物图可全屏查看（`onPreviewImages`，默认空实现，不打断现有 6 处调用）
+- 修截图里那个「· 872 字」竖排成一行一个字的错位：名称吃剩余宽度并自己 ellipsize，
+  不能让它先量
+
+### 引擎注入的媒体消息不再冒充用户发言（code 1277）
+
+引擎自动注入的「看图」消息有两类，都是工具跑完后写进会话的 USER 消息：截图（`screenshot` /
+`ui_*`）与生图生视频产物（`image_gen` / `video_gen`）。它们和真实提问同为 USER 角色，
+但**都不是用户说的话**。不过滤会出现两种事故：重答（把说明文字当用户问题再发一遍）、
+渲染（重启后从库里重放，被画成绿色用户气泡，用户以为是自己发的）。
+
+- `ChatLogic` 新增 `MEDIA_ARTIFACT_MARK` 与 `isMediaArtifactNote()`，界面渲染、重答锚点、
+  会话标题三处统一用它
+- `AgentEngine` 按**本批执行过的工具名**区分文案，不按文件路径猜——路径规则会随保存目录
+  配置变化，工具名是确定的。统一写成「截取的屏幕画面」会让模型以为自己截了张屏
+
+### 百炼 HappyWan 与 Token Plan 端点（code 1277）
+
+`happywan` / `happywan-prime` / `happywan-prime-us` 有三个差异点，任一判错都会失败：
+
+1. 域名必须走业务空间专属域名 `{WorkspaceId}.{region}.maas.aliyuncs.com`，
+   打 `dashscope.aliyuncs.com` 会 401 `InvalidApiKey`——实测 key 本身正确也一样
+2. 首帧图走 `input.media[{type:"first_frame", url}]`，不是 `img_url`
+3. `parameters` 用 `resolution` / `ratio` / `duration` / `audio`，建议显式给 `reference_task_type=auto`
+
+接口根地址解析改为三段，顺序不能乱：用户显式填了就用它（业务空间专属域名、海外地域都靠这个）
+→ key 以 `sk-sp-` 开头走 Token Plan 专属端点 → 否则默认。
+
+### 会话自动起名（code 1277）
+
+- `SessionRepo` 抽出 `DEFAULT_TITLE = "新会话"` 常量：三处用到，其中 `autoTitleIfDefault`
+  靠它判断「用户还没改过」，写成三个字面量的话改默认文案就会让自动起名永远不生效
+- 自动起名带 `AND title=?` 条件写在 SQL 里：用户手动改过的名字是明确意图，
+  下次对话结束再被覆盖等于改名功能形同虚设。条件写进 SQL 而不是「先查再写」，
+  因为两步之间有竞态
+- `UiText` 新增「一句话 → 会话标题」的纯函数：取第一行（用户常在后面换行补充细节），
+  去掉不承载信息的噪音
+
+### 顺手补的纯函数与测试（code 1277）
+
+- `UiText.parseMediaArtifactPath()`：从工具输出解析「已生成图片/视频：<路径>」。
+  只做解析、不碰文件系统，这样能进单测；「文件是否真的存在」由调用方补一次 `isFile`
+- 新增 `test/MediaBaseTest.kt`、`test/core/UiTextTest.kt`，`ChangeSetTest` 补充用例
+
 ### 悬浮胶囊改成步骤流（code 1260）
 
 原先 `CapsuleBus.State` 里只有一个 `detail` 字符串，用户切出去后只能看到「当前在做什么」这一句，

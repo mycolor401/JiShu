@@ -77,7 +77,9 @@ launch 起应用（isolate=true 时同时禁通知+拒绝抢音频焦点）、is
     }
 
     private fun resize(rt: ToolRuntime, args: JSONObject): String {
-        val cur = VirtualDisplayControl.list(rt).firstOrNull()
+        // peekDisplay 而不是 list()：resize 只要尺寸与 dpi，用不到 sfToken，
+        // 而 list() 每次都会顺带算 token（缓存未命中 = 两次 dumpsys ~222ms）
+        val cur = VirtualDisplayControl.peekAny(rt)
             ?: throw ToolError("当前没有虚拟屏，先 create")
         val w = args.optInt("width", cur.width)
         val h = args.optInt("height", cur.height)
@@ -111,12 +113,24 @@ launch 起应用（isolate=true 时同时禁通知+拒绝抢音频焦点）、is
     private fun launch(rt: ToolRuntime, args: JSONObject): String {
         val pkg = args.optString("package").trim()
         if (pkg.isEmpty()) throw ToolError("launch 需要 package")
-        val d = VirtualDisplayControl.list(rt).firstOrNull()
+        // 同上：launch 只需要 displayId，不该为它付 token 的两次 dumpsys
+        val d = VirtualDisplayControl.peekAny(rt)
             ?: throw ToolError("当前没有虚拟屏，先 create")
         val isolate = args.optBoolean("isolate", true)
         val err = VirtualDisplayControl.launchOnDisplay(rt, d.displayId, pkg, isolate)
         if (err != null) throw ToolError("在虚拟屏上启动 $pkg 失败：$err")
-        Thread.sleep(1200)
+        /*
+         * 轮询「该包在目标屏上已有 task」，出现即返回，最多 1.2 秒。
+         *
+         * 原来固定 Thread.sleep(1200)：launchOnDisplay 内部的 rescueToDisplay 已经
+         * 检查过任务落点（没跑掉的包会立即返回），这里再盲等 1.2 秒纯属重复；
+         * 而真跑掉的包 1.2 秒也不一定够。改成有信号就走，平均省 ~1 秒。
+         */
+        val deadline = System.currentTimeMillis() + 1200
+        while (System.currentTimeMillis() < deadline) {
+            if (VirtualDisplayControl.hasTaskOnDisplay(rt, d.displayId, pkg)) break
+            Thread.sleep(150)
+        }
         return buildString {
             append("已在虚拟屏 displayId=${d.displayId} 上启动 $pkg")
             if (isolate) {

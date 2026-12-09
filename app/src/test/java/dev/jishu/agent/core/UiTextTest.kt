@@ -119,4 +119,80 @@ class UiTextTest {
         assertTrue(out.startsWith("a".repeat(10)))
         assertTrue(out.contains("已省略 90 字"))
     }
+
+    // ---------------- 会话标题自动生成 ----------------
+
+    @Test
+    fun `标题只取第一行`() {
+        // 用户常在第二行补细节，标题要的是主旨
+        val t = sessionTitleFrom("帮我看下这个构建\n具体是 gradle 报错")
+        assertEquals("帮我看下这个构建", t)
+    }
+
+    @Test
+    fun `标题剥掉 markdown 记号`() {
+        assertEquals("看这个文件", sessionTitleFrom("**看这个文件**"))
+        assertEquals("标题文字", sessionTitleFrom("# 标题文字"))
+        assertEquals("引用内容", sessionTitleFrom("> 引用内容"))
+        assertEquals("代码片段", sessionTitleFrom("`代码片段`"))
+    }
+
+    @Test
+    fun `标题去掉首尾标点`() {
+        // 以标点开头很怪，末尾的问号感叹号也一并去掉
+        assertEquals("帮我删掉这个文件", sessionTitleFrom("，帮我删掉这个文件！"))
+        assertEquals("为什么报错", sessionTitleFrom("为什么报错？？"))
+    }
+
+    @Test
+    fun `标题超长截断并补省略号`() {
+        val long = "这是一个非常非常长的请求描述需要在标题里被截断掉"
+        val t = sessionTitleFrom(long)
+        assertTrue("应补省略号，实际 $t", t.endsWith("…"))
+        assertEquals(19, t.length)   // 18 字 + 省略号
+    }
+
+    @Test
+    fun `标题短句原样返回`() {
+        assertEquals("生图", sessionTitleFrom("生图"))
+    }
+
+    @Test
+    fun `标题全空白时返回空串`() {
+        // 空标题不能写库：会把「新会话」替换成空，列表里显示「未命名会话」
+        assertEquals("", sessionTitleFrom("   "))
+        assertEquals("", sessionTitleFrom("\n\n"))
+        assertEquals("", sessionTitleFrom("，，。！"))
+    }
+
+    @Test
+    fun `标题折叠多余空白`() {
+        assertEquals("看 这里", sessionTitleFrom("看    这里"))
+    }
+
+    // ---------------- 媒体产物路径解析 ----------------
+
+    @Test
+    fun `解析已生成图片路径`() {
+        val out = "已生成图片：/sdcard/Pictures/JiShu/img_1.png\n体积：128KB"
+        assertEquals("/sdcard/Pictures/JiShu/img_1.png", parseMediaArtifactPath(out))
+    }
+
+    @Test
+    fun `解析已生成视频路径`() {
+        val out = "已生成视频：/sdcard/Movies/JiShu/video_2.mp4\n体积：2048KB"
+        assertEquals("/sdcard/Movies/JiShu/video_2.mp4", parseMediaArtifactPath(out))
+    }
+
+    @Test
+    fun `非媒体工具输出返回 null`() {
+        assertEquals(null, parseMediaArtifactPath("exit=0\n--- stdout ---\nhello"))
+        assertEquals(null, parseMediaArtifactPath(""))
+    }
+
+    @Test
+    fun `路径在文本中间也能认出来`() {
+        val out = "开始\n已生成图片：/a/b.png\n完成"
+        assertEquals("/a/b.png", parseMediaArtifactPath(out))
+    }
 }

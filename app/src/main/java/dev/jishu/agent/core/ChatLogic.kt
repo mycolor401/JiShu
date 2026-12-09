@@ -11,14 +11,32 @@ fun formatSpentMs(ms: Long): String =
     if (ms >= 10_000) "${ms / 1000}s" else String.format("%.1fs", ms / 1000.0)
 
 /**
- * 截图注入的「画面快照」消息。
+ * 引擎自动注入的「看图」消息的识别标记。
  *
- * 它和真实用户提问同为 USER 角色，但内容固定是这句说明——
- * 重答时若取到它，就会把那句说明当成用户问题再发一遍。
+ * 有两类，都是工具跑完后由引擎自己写进会话的 USER 消息：
+ *  1. 截图（screenshot / ui_*）：让视觉模型看到画面；
+ *  2. 生图 / 生视频（image_gen / video_gen）的产物：让模型看到自己画了什么。
+ *
+ * 它们和真实用户提问同为 USER 角色，但**都不是用户说的话**。不过滤会出现两种事故：
+ *  - 重答：把说明文字当成用户问题再发一遍；
+ *  - 渲染：重启后从库里重放，被画成一个绿色用户气泡，用户以为是自己发的。
  */
 const val SCREEN_SNAPSHOT_MARK = "截取的屏幕画面"
+const val MEDIA_ARTIFACT_MARK = "刚才生成的"
 
 fun isScreenSnapshot(text: String): Boolean = text.contains(SCREEN_SNAPSHOT_MARK)
+
+/** 生图/生视频产物的注入说明。 */
+fun isMediaArtifactNote(text: String): Boolean = text.contains(MEDIA_ARTIFACT_MARK)
+
+/**
+ * 是否是引擎注入的看图消息（截图或媒体产物）。
+ *
+ * 界面渲染、重答锚点、会话标题三处都必须用它，而不是只看 [isScreenSnapshot]：
+ * 漏掉媒体产物那半边的表现就是「生成了图，但会话里多出一条我没发过的绿色消息」。
+ */
+fun isInjectedImageNote(text: String): Boolean =
+    isScreenSnapshot(text) || isMediaArtifactNote(text)
 
 /**
  * 连续 TOOL 消息的下标区间，用于「一轮里多次工具调用」折叠成一张汇总卡。

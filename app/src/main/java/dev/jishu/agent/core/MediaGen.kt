@@ -94,6 +94,36 @@ internal fun isWan3VideoModel(model: String): Boolean =
     model.trim().startsWith("wan3.0-video", ignoreCase = true)
 
 /**
+ * 是否百炼 HappyWan 系列（happywan / happywan-prime / happywan-prime-us）。
+ *
+ * 三个差异点，任一判错都会失败：
+ *  1) 域名必须走业务空间专属域名 `{WorkspaceId}.{region}.maas.aliyuncs.com`，
+ *     打 dashscope.aliyuncs.com 会 401 InvalidApiKey（实测：key 本身正确也一样）。
+ *  2) 首帧图走 input.media[{type:"first_frame", url}]，不是 img_url。
+ *  3) parameters 用 resolution/ratio/duration/audio，且建议显式给 reference_task_type=auto。
+ */
+internal fun isHappyWanModel(model: String): Boolean =
+    model.trim().startsWith("happywan", ignoreCase = true)
+
+/**
+ * 百炼接口根地址。三种情况，顺序不能乱：
+ *  1) 用户显式填了接口地址 → 用它（业务空间专属域名、海外地域都靠这个）；
+ *  2) key 以 `sk-sp-` 开头 → Token Plan 专属端点，**必须**走这个域名，
+ *     打公共 dashscope.aliyuncs.com 一律 401 InvalidApiKey / Incorrect API key（实测）。
+ *     官方文档把这条列为「401 最常见原因」：Token Plan / Coding Plan / 按量付费
+ *     三套 Key 与 Base URL 相互隔离，必须配套。
+ *  3) 其余 → 按量付费的公共域名。
+ */
+internal fun dashscopeBase(baseUrl: String, apiKey: String = ""): String {
+    val b = baseUrl.trim().trimEnd('/')
+    if (b.isNotBlank()) return b
+    if (apiKey.trim().startsWith("sk-sp-", ignoreCase = true)) {
+        return "https://token-plan.cn-beijing.maas.aliyuncs.com"
+    }
+    return "https://dashscope.aliyuncs.com"
+}
+
+/**
  * 媒体生成的一个阶段快照，通过 `stage` 回调推给调用方（悬浮胶囊 / 通知栏）。
  *
  * 为什么从 `(String) -> Unit` 换成结构体：调用方原先只能拿到一句话，
@@ -162,16 +192,17 @@ object MediaGen {
             }
 
             "dashscope" -> {
+                // 根地址按 key 前缀判定：sk-sp- 是 Token Plan 专属端点，与公共域名互不通用。
+                // 生图也走同一套判定，避免「视频通了、图还 401」。
+                val base = dashscopeBase(cfg.baseUrl, cfg.apiKey)
                 // qwen-image 系列（含 qwen-image-3.0-pro）走新一代多模态端点，同步调用：
                 // 官方已把这些新模型迁到 multimodal-generation/generation，
                 // 旧的 text2image/image-synthesis 只对 wanx 系列有效——
                 // 拿新模型打老端点会 400 "url error, please check url!"（实测）。
-                // 该端点用统一域名即可，不需要 WorkspaceId（假 key 打过去返回 401 鉴权错误，
-                // 说明端点存在、路由正常）。
                 if (isQwenImageModel(cfg.model)) {
                     stage(MediaStage("submit", "提交生图任务"))
                     val r = post(
-                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+                        "$base/api/v1/services/aigc/multimodal-generation/generation",
                         cfg.apiKey,
                         JSONObject().apply {
                             put("model", cfg.model)
@@ -208,7 +239,7 @@ object MediaGen {
                 } else {
                     // wanx 系列仍走老的异步接口（提交任务 → 轮询 → 下载）
                     val r = post(
-                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/text2image/image-synthesis",
+                        "$base/api/v1/services/aigc/text2image/image-synthesis",
                         cfg.apiKey,
                         JSONObject().apply {
                             put("model", cfg.model)
@@ -222,7 +253,7 @@ object MediaGen {
                     )
                     val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
                     if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
-                    val url = pollDashscope(cfg.apiKey, taskId, 300, stage) { out ->
+                    val url = pollDashscope(cfg.apiKey, taskId, 300, dashscopeBase(cfg.baseUrl, cfg.apiKey), stage) { out ->
                         out.optJSONArray("results")?.optJSONObject(0)?.optString("url").orEmpty()
                     }
                     stage(MediaStage("download", "下载图片"))
@@ -323,8 +354,23 @@ object MediaGen {
 
             "dashscope" -> {
                 stage(MediaStage("submit", "提交视频任务"))
-                if (isWan3VideoModel(cfg.model)) {
-                    // wan3.0-video 是全能参考模型，参数体系与老 wan2.x 不同：
+                // 域名三档（见 dashscopeBase）：自定义 > sk-sp- 的 Token Plan 端点 > 公共域名。
+                // 之前写死公共域名，导致 Token Plan 的 sk-sp- key 直接 401 InvalidApiKey，
+                // 而官方文档把「用了百炼通用 Base URL」列为 401 最常见原因。
+                val base = dashscopeBase(cfg.baseUrl, cfg.apiKey)
+                val endpoint = "$base/api/v1/services/aigc/video-generation/video-synthesis"
+                val happy = isHappyWanModel(cfg.model)
+                val wan3 = isWan3VideoModel(cfg.model)
+                // HappyWan 只认业务空间专属域名。Token Plan 端点也是 maas.aliyuncs.com 体系，
+                // 所以这里只拦「回落到了公共 dashscope 域名」这一种情况。
+                if (happy && base.contains("dashscope.aliyuncs.com")) {
+                    throw MediaError(
+                        "HappyWan 只能用业务空间专属域名，请在 设置 → 生图与生视频 → 生视频 → 接口地址 " +
+                            "填 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com（WorkspaceId 在百炼控制台业务空间页）"
+                    )
+                }
+                if (wan3 || happy) {
+                    // wan3.0-video / happywan 是全能参考模型，参数体系与老 wan2.x 不同：
                     //  - 首帧图走 input.media[{type:"first_frame", url}]，不是 img_url
                     //  - parameters 用 resolution/ratio/duration/audio，不是 size
                     //  - 端点仍是 video-synthesis，但必须带 X-DashScope-Async: enable
@@ -338,22 +384,26 @@ object MediaGen {
                         ))
                     }
                     val r = post(
-                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+                        endpoint,
                         cfg.apiKey,
                         JSONObject().apply {
                             put("model", cfg.model)
                             put("input", input)
                             put("parameters", JSONObject().apply {
+                                // 只给首帧图时任务类型必须是 auto，否则参考模式会要求 reference_image
+                                put("reference_task_type", "auto")
                                 put("resolution", videoResolution(size))
                                 put("ratio", "adaptive")
                                 put("duration", duration.coerceIn(2, 30))
+                                // happywan 默认带声音；文生视频没有音频轨只会白占体积，关掉
+                                put("audio", false)
                             })
                         },
                         mapOf("X-DashScope-Async" to "enable"),
                     )
                     val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
                     if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
-                    val url = pollDashscope(cfg.apiKey, taskId, 900, stage) { out ->
+                    val url = pollDashscope(cfg.apiKey, taskId, 900, base, stage) { out ->
                         out.optString("video_url").orEmpty()
                     }
                     stage(MediaStage("download", "下载视频"))
@@ -362,7 +412,7 @@ object MediaGen {
                     val input = JSONObject().put("prompt", prompt)
                     if (!imagePath.isNullOrBlank()) input.put("img_url", fileToDataUrl(imagePath))
                     val r = post(
-                        "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+                        endpoint,
                         cfg.apiKey,
                         JSONObject().apply {
                             put("model", cfg.model)
@@ -376,7 +426,7 @@ object MediaGen {
                     )
                     val taskId = r.optJSONObject("output")?.optString("task_id").orEmpty()
                     if (taskId.isBlank()) throw MediaError("百炼未返回 task_id：${r.toString().take(200)}")
-                    val url = pollDashscope(cfg.apiKey, taskId, 600, stage) { out ->
+                    val url = pollDashscope(cfg.apiKey, taskId, 600, base, stage) { out ->
                         out.optString("video_url").orEmpty()
                     }
                     stage(MediaStage("download", "下载视频"))
@@ -484,13 +534,15 @@ object MediaGen {
                 "dashscope" -> JSONObject().apply {
                     put("model", cfg.model)
                     put("input", JSONObject().put("prompt", "一只小猫在草地上奔跑"))
-                    // wan3.0-video 的参数体系和老 wan2.x 不同，自测也要用新格式，
+                    // wan3.0-video / happywan 的参数体系和老 wan2.x 不同，自测也要用新格式，
                     // 否则「测生视频」会拿对的地址配错的参数，报 400 让人误判 key 有问题
-                    put("parameters", if (isWan3VideoModel(cfg.model)) {
+                    put("parameters", if (isWan3VideoModel(cfg.model) || isHappyWanModel(cfg.model)) {
                         JSONObject().apply {
+                            put("reference_task_type", "auto")
                             put("resolution", "480P")   // 最小档，省钱
                             put("ratio", "adaptive")
                             put("duration", 2)
+                            put("audio", false)
                         }
                     } else {
                         JSONObject().apply {
@@ -508,7 +560,7 @@ object MediaGen {
             }
             val (url, headers) = when (cfg.provider) {
                 "zhipu" -> "https://open.bigmodel.cn/api/paas/v4/videos/generations" to mapOf<String, String>()
-                "dashscope" -> "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis" to
+                "dashscope" -> "${dashscopeBase(cfg.baseUrl, cfg.apiKey)}/api/v1/services/aigc/video-generation/video-synthesis" to
                     mapOf("X-DashScope-Async" to "enable")
                 else -> "https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks" to mapOf()
             }
@@ -561,10 +613,11 @@ object MediaGen {
         apiKey: String,
         taskId: String,
         timeoutSec: Int,
+        base: String,
         stage: (MediaStage) -> Unit,
         extract: (JSONObject) -> String,
     ): String {
-        val url = poll(url = "https://dashscope.aliyuncs.com/api/v1/tasks/$taskId", apiKey = apiKey, timeoutSec = timeoutSec, stage = stage) { o ->
+        val url = poll(url = "$base/api/v1/tasks/$taskId", apiKey = apiKey, timeoutSec = timeoutSec, stage = stage) { o ->
             val out = o.optJSONObject("output") ?: return@poll null
             when (out.optString("task_status").uppercase()) {
                 "SUCCEEDED" -> extract(out).ifBlank { null }

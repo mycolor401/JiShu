@@ -67,6 +67,7 @@ import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Add
@@ -75,16 +76,14 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -229,11 +228,20 @@ internal fun SessionDialog(
                 } else {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.heightIn(max = 360.dp),
+                        /*
+                         * 高度上限从 360dp 提到 480dp。
+                         *
+                         * 屏幕 792dp 高，扣掉弹窗上下边距（约 112dp）、标题、搜索框、
+                         * 底部按钮（合计约 168dp），还剩约 500dp 可用——原来只给 360dp，
+                         * 白扔了 140dp，一屏只能看四五条，找会话全靠滚。
+                         * 480dp 能把 7~8 条铺进一屏（单条约 62dp，带搜索摘要的约 92dp）。
+                         */
+                        modifier = Modifier.heightIn(max = 480.dp),
                     ) {
                         items(list, key = { it.meta.id }) { hit ->
                             val s = hit.meta
                             val active = s.id == current
+                            var menuOpen by remember(s.id) { mutableStateOf(false) }
                             Surface(
                                 color = if (active) AccentSoft else CardAlt,
                                 shape = RoundedCornerShape(14.dp),
@@ -243,6 +251,19 @@ internal fun SessionDialog(
                                     Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    /*
+                                     * 文字区必须给足宽度。
+                                     *
+                                     * 原来右侧并排 4 个 IconButton（重命名/绑定角色/导出/删除），
+                                     * 各 32dp 共 128dp —— 在 360dp 宽的弹窗里，标题只剩一百来 dp，
+                                     * 「12-09 10:03 · 1017 条 · 模型名」这种副标题直接被切掉后半截。
+                                     * 现在收成一个「更多」菜单：文字区立刻多出 96dp，
+                                     * 副标题能完整显示，标题也不容易被截断。
+                                     *
+                                     * 取舍：多一次点击才能删除。但删除/导出都是低频操作，
+                                     * 而「看清这是哪个会话」是每次打开弹窗都要做的事——
+                                     * 让高频路径宽敞、低频路径多一步，是正确的交换。
+                                     */
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             s.title.ifBlank { "未命名会话" },
@@ -250,6 +271,7 @@ internal fun SessionDialog(
                                             fontSize = 13.5.sp,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条 · " +
@@ -257,6 +279,7 @@ internal fun SessionDialog(
                                             color = TextDim,
                                             fontSize = 11.sp,
                                             maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         if (hit.snippet.isNotBlank()) {
                                             Text(
@@ -264,23 +287,43 @@ internal fun SessionDialog(
                                                 color = TextSub,
                                                 fontSize = 11.sp,
                                                 maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
-                                    IconButton(
-                                        onClick = { renamingId = s.id; renameText = s.title },
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Icon(Icons.Outlined.Edit, "重命名", tint = TextSub, modifier = Modifier.size(17.dp))
-                                    }
-                                    IconButton(onClick = { bindingId = s.id }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Outlined.Hub, "绑定角色", tint = TextSub, modifier = Modifier.size(17.dp))
-                                    }
-                                    IconButton(onClick = { onExport(s.id) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Outlined.Upload, "导出", tint = AccentDeep, modifier = Modifier.size(17.dp))
-                                    }
-                                    IconButton(onClick = { onDelete(s.id) }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Outlined.Delete, "删除", tint = Danger, modifier = Modifier.size(17.dp))
+                                    Box {
+                                        IconButton(
+                                            onClick = { menuOpen = true },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Filled.MoreVert,
+                                                "更多操作",
+                                                tint = TextSub,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = menuOpen,
+                                            onDismissRequest = { menuOpen = false },
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = { Text("重命名", fontSize = 13.sp) },
+                                                onClick = { menuOpen = false; renamingId = s.id; renameText = s.title },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("绑定角色", fontSize = 13.sp) },
+                                                onClick = { menuOpen = false; bindingId = s.id },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("导出", fontSize = 13.sp) },
+                                                onClick = { menuOpen = false; onExport(s.id) },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("删除", fontSize = 13.sp, color = Danger) },
+                                                onClick = { menuOpen = false; onDelete(s.id) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -863,6 +906,8 @@ internal fun StepBlock(
     // 运行中自动展开：否则工具细节收在「调用 N 个工具」一行里，
     // 用户只能干等，看不出已经做完哪几步
     autoExpand: Boolean = false,
+    // 点生成出来的图 → 全屏查看。漏传的表现是图能看见但点不开。
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
 ) {
     // 展开状态按 index 记忆：各步骤互不干扰，重组不丢；
     // autoExpand 变化时重置（开跑铺开、跑完收起）
@@ -917,9 +962,15 @@ internal fun StepBlock(
                 Modifier.padding(top = MsgSpace.inside),
                 verticalArrangement = Arrangement.spacedBy(MsgSpace.inside),
             ) {
-                tools.forEach { t -> ToolBlock(t, autoExpand = false) }
+                // showArtifact=false：产物已在折叠区外统一画，这里再画会重复
+                tools.forEach { t -> ToolBlock(t, autoExpand = false, showArtifact = false) }
             }
         }
+        // 生图/生视频的产物必须画在折叠区外面。
+        // 收起态下上面的 forEach 不会执行，ToolBlock 压根不被 compose，
+        // MediaArtifact 也就跟着不存在——表现就是「工具跑成功了，但消息里看不到图」。
+        // 产物是这一步的实际结果，比任何统计行都该露在明面上。
+        tools.forEach { t -> MediaArtifact(t.text, onClick = onPreviewImages) }
     }
 }
 
