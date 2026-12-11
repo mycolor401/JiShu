@@ -5,6 +5,110 @@
 
 ## 1.2.8
 
+### 会话标题改用模型生成（code 1287）
+
+原来用「第一句话截前 18 字」：那只是把提问原样搬过去，`帮我看下这个`、`在吗`、
+`这是什么错` 这类开头会得到毫无信息量的标题。
+
+改成回合结束时让模型读完整轮再起名——那时库里已有「用户问 + 助手答 + 做过的事」，
+信息量比发送那一刻大得多，模型才可能归纳出「修复构建脚本路径」这种真正的主题。
+
+- 新增 `core/SessionTitle.kt`：
+  - `buildTitleSource()` 把会话前段压成素材。**只要 USER 和 ASSISTANT**——SYSTEM 是
+    十层内置规则 + 运行环境，每条会话都一样，喂进去只干扰判断；TOOL 结果动辄几千字日志
+    是纯噪音，模型会围着日志起名。**跳过引擎注入的看图消息**，否则所有截图会话都会被
+    起成「截取的屏幕画面」。总量封顶 2400 字——标题只需知道「这个会话在干嘛」
+  - `sanitizeGeneratedTitle()` 把模型输出洗成一行。模型不会老实只回四个字，常见越界
+    五种：带「标题：」前缀、整句包引号书名号、先说「好的，这个会话讲的是…」再给标题、
+    用 markdown、超长。刻意不做「像不像标题」的语义判断——那是模型的活，规则层只擦干净
+- `OpenAiClient.generateSessionTitle()` 复用 `stream()` 而不是另写一次性请求：三种协议
+  的请求体、400 自愈、重试、超时都在那边处理好了，再抄一遍等于把坑重踩
+- `TITLE_TIMEOUT_MS = 20s`：`stream()` 是 callbackFlow，端点静默挂起或只推 delta 不推
+  结束帧时 `collect` 会永远挂着，而起名是在回合收尾协程里被 `await` 的，挂住等于那个
+  协程永久泄漏。超时后宁可退回字符串规则给个粗糙标题，也不能把会话收尾卡死
+- 失败策略：只在标题还是默认「新会话」时才发请求（先查一次库，不发就是零成本）；
+  模型失败/超时/返回空时退回旧规则，绝不让会话停在「新会话」
+- `SessionRepo.isDefaultTitle()` 做成方法而不是让调用方比对 `DEFAULT_TITLE` 常量——
+  常量在 private companion 里，暴露出去等于把判定散到各处
+- 新增 `test/core/SessionTitleTest.kt`
+
+### Markdown 增量解析：主线程 18.7% → 摊销 O(1)（code 1287）
+
+流式输出每 40ms 刷一次正文，而 `MdText` 里是 `remember(text) { Markdown.parse(text) }`
+——`text` 每次都是新 String 对象，remember 的 key 必然失效，于是**每 40ms 就把已经吐出来
+的全部内容完整重解析一遍**。一轮 3000 字、60 秒输出 ＝ 1500 次 flush，累计解析量超过
+两百万字符，实测主线程因此常驻 18.7% 单核。
+
+- 新增 `Markdown.Incremental`：把「围栏代码块之外的空行」之前的部分认定为已稳定，
+  解析一次后缓存；每次 flush 只解析最后一个还没收口的段落
+- 切点必须是空行、且必须在围栏之外：段落是跨行累积的（连续几行属同一 Para），
+  在行中间切会让同一段被拆成两个 Para，渲染时每行之间多出 7dp 段间距，肉眼可见；
+  代码围栏里的空行不是段落边界，在围栏内切会把代码块劈成两半
+- 不是上一版的延长就整段作废：必须做，否则切会话时旧会话缓存的块会拼进新文本，
+  渲染出一堆幽灵气泡
+- 代价：正在流的那个未闭合代码块无法缓存，每次 flush 仍按当前长度重解析。单块通常
+  几十行，量级可接受
+- 新增 `test/MarkdownBenchTest.kt` 与 `MarkdownTest` 补充用例
+
+### 长按选择面板：正文换 readOnly BasicTextField（code 1287）
+
+原生「上滑文字和标题行重叠」的根因在正文控件。改用 Compose 的
+`BasicTextField(readOnly = true)`：readOnly 模式下它仍原生支持长按选择、拖动把手、
+系统复制菜单；底部「复制 / 全选 / 分享」通过 `TextFieldValue.selection` 取当前选中段，
+没选中就退整段。
+
+顺带处理了「第一次点文字面板会跳走」的问题——`LocalSoftwareKeyboardController` 与
+`DialogWindowProvider` 配合，让面板不因焦点变化重排。
+
+### 导入备份后列表不刷新（code 1287）
+
+表现：导入成功、Toast 也弹了，但列表里看不到新增的模型和任务，得切走再切回设置页才出现。
+
+根因：`BackupManager` 写的是 `Prefs`，而设置页的列表是 `remember` 的局部副本，
+两者不同步。现在导入完成后逐项从 `Prefs` 重读一遍，同步回 `profiles` / `schedList` /
+`mcpList` / `quickList` / `promptList` 这些局部变量。
+
+注意 `importLauncher` 的声明位置必须放在所有 `remember` 状态之后——它要同步的就是
+上面那些变量，放前面会编译不过。
+
+### 输入框内边距：防误触（code 1287）
+
+原来输入框 `weight(1f)` 直接顶到两侧按钮边上，文字与「+」「发送」之间只隔 0dp。
+长文本要挪光标时，手指往行首/行尾点很容易落在按钮上，表现就是「想换光标却误触了
+添加附件或发送」。
+
+- 水平 12dp：大于手指接触面（约 9mm）的一半，手抖也不会越界到按钮
+- 垂直 9dp：多行时首行不贴胶囊上沿、末行不贴下沿，光标更好点中
+- 不能只在外层 Row 加 padding——那只是把三个元素整体往中间挤，文字与按钮的相对间距
+  不变，误触照旧
+
+### 消息列表顶部渐隐：Brush 改为 remember（code 1287）
+
+原来 `Brush.verticalGradient(...)` 直接写在 `Modifier` 里，每次重组都新建一个 Brush
+对象和那个 `listOf` 临时 List。它挂在消息列表顶部，列表一有动静就重组，是空闲 GC churn
+的来源之一。
+
+`Bg` 是 `@get:Composable` 属性，读取本身就是一次 Composable 调用，不能写在 `remember`
+的 calculation lambda（非 Composable 上下文）里，所以先取到局部变量再进 lambda。
+
+### 无障碍事件订阅收窄（code 1287）
+
+`a11y_service.xml` 的 `accessibilityEventTypes` 从全量收窄到
+`typeWindowStateChanged|typeViewClicked`。`TYPE_VIEW_CLICKED` 只在脚本
+`wait_for(package_is=...)` 想尽快感知「点了之后跳到哪个应用」时有用，其余事件类型
+一律不再订阅——少收一半事件，跨应用操作时少一层回调开销。
+
+### 标题素材选中：跳过寒暄与列表标记（code 1287）
+
+`UiText` 新增两条规则，用于从对话里挑「有信息量的那一行」：
+
+- `FILLER_LINE`：`在吗` / `你好` / `请问` / `求助` 这类**单独成行**时说明不了任何话题，
+  跳过。只匹配整行就是这句的情况——用户写「你好，帮我改下 build.gradle」时不能跳，
+  那句话本身带着主题
+- `LIST_MARK`：行首 `- ` / `* ` / `+ ` / `• ` / `1. ` / `2) ` 标记，取标题时剥掉
+
+新增 `test/core/UiTextTest.kt` 补充用例。
+
 ### 悬浮胶囊三态：圆点 / 胶囊 / 卡片（code 1277）
 
 原来的「收起」其实有两种意图被合并成了一种：我只想让它安静待着，和我想一眼读出在跑什么。

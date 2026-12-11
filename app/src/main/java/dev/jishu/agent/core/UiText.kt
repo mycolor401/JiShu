@@ -96,23 +96,135 @@ fun parseMediaArtifactPath(text: String): String? {
 }
 
 /**
+ * 寒暄 / 填充语：**单独成行时**说明不了任何话题，选行时要跳过。
+ *
+ * 只匹配「整行就是这句」的情况。用户写「你好，帮我改下 build.gradle」时不能跳——
+ * 那句话本身带着主题，跳过就什么都没了。
+ */
+private val FILLER_LINE = Regex(
+    "^(?:在吗|在不在|你好|您好|哈喽|嗨|hi|hello|hey|喂|有人吗|请问|问一下|问下|麻烦问一下|求助|求问)[\\s!！?？.。~～]*$",
+    RegexOption.IGNORE_CASE,
+)
+
+/** 行首列表标记：`- `、`* `、`+ `、`• `、`1. `、`2) ` */
+private val LIST_MARK = Regex("^\\s*(?:[-*+•]|\\d{1,2}[.)])\\s+")
+
+/** markdown 链接 / 图片：`[文字](链接)`、`![文字](链接)` —— 只留文字 */
+private val MD_LINK = Regex("!?\\[([^\\]]*)]\\([^)]*\\)")
+
+/** 围栏行：``` 或 ~~~ 开头（可能带语言名） */
+private fun isFenceLine(line: String): Boolean {
+    val t = line.trimStart()
+    return t.startsWith("```") || t.startsWith("~~~")
+}
+
+/** 行首寒暄前缀：`你好，帮我改下` 里的 `你好，` 该剥掉，剩下的才是主题 */
+private val LEAD_FILLER = Regex(
+    "^(?:在吗|在不在|你好|您好|哈喽|嗨|hi|hello|hey|喂|有人吗|请问|问一下|问下|麻烦问一下|求助|求问)[\\s，,。.：:！!~～]+",
+    RegexOption.IGNORE_CASE,
+)
+
+/**
+ * 把切点往前退到 ASCII 单词边界，避免把英文单词劈成两半。
+ *
+ * [maxBack] 限制最多退几个字符：不加限制时，一个长英文串会把切点一路退到上个空格，
+ * 中文场景下反而丢掉更多信息（`你好，帮我改下 build.gradle` 会退成 `你好，帮我改下`）。
+ * 退过头就宁可不退，硬切更可读。
+ *
+ * 只在「切点两侧都是 ASCII 字母数字」时才退——中文没有词边界，
+ * 退反而会把句子切得更碎，所以中文字符直接原样切。
+ */
+private fun backOffAsciiWord(s: String, at: Int, maxBack: Int): Int {
+    var i = at
+    while (i > 0 && i < s.length && at - i < maxBack) {
+        val prev = s[i - 1]
+        val cur = s[i]
+        val bothAscii = prev.code < 128 && cur.code < 128
+        if (bothAscii && prev.isLetterOrDigit() && cur.isLetterOrDigit()) i-- else break
+    }
+    return i
+}
+
+/**
  * 一句话 → 会话标题。
  *
- * 规则按「去掉不承载信息的噪音」排：
- *  1. 取第一行（用户常在后面换行补充细节，第一行才是主旨）
- *  2. 去掉 markdown 包裹符与多余空白
- *  3. 中文按 [limit] 字截断并补省略号——列表里一行大概放得下这么多
+ * 五步，每一步都对应一种实际会出现的脏输入：
+ *
+ *  1. **选行而不是死取第一行**。用户常写「在吗 / 你好」起手再换行说正事，
+ *     死取第一行会让这类会话全叫「在吗」。所以跳过空行、围栏内的代码行、
+ *     以及整行只是寒暄的行。整条消息只有代码时，退回拿代码首行当标题。
+ *
+ *  2. **剥标记**。markdown 链接只留文字（`[标题](url)` → `标题`）、
+ *     列表符（`- ` / `1. `）、以及行内的 `` ` `` `*` `#` `>`。
+ *
+ *  3. **剥行首寒暄前缀**。`你好，帮我改下` 里的 `你好，` 不承载主题，剥掉。
+ *
+ *  4. **去首尾标点**。标题以标点开头很怪，末尾的问号感叹号也不带。
+ *     长度上限在这一步之后再判——先判会把「正好卡线 + 末尾句号」误截。
+ *
+ *  5. **软截断**。超长时优先在句读处断（`，。、；：!?` 或空格），
+ *     断点位置不足上限一半才退回硬切；硬切前把切点退到 ASCII 词边界（最多退 8 字），
+ *     免得 `build.gradle` 被劈成 `build.gradl…`。
  *
  * 不做「智能摘要」：那要么调模型（慢且要钱），要么写一套词法规则（必然起偏）。
- * 用户第一句话本身就是他自己写的最准的标题。
+ * 用户第一句话本身就是他自己写的最准的标题——这里做的只是把它擦干净。
  */
 fun sessionTitleFrom(raw: String, limit: Int = 18): String {
-    var s = raw.lineSequence().firstOrNull()?.trim().orEmpty()
-    if (s.isBlank()) s = raw.trim()
-    // 去掉 markdown 记号：**加粗**、`代码`、# 标题、> 引用
-    s = s.replace(Regex("[`*#>]+"), "").replace(Regex("\\s+"), " ").trim()
-    // 去掉首尾的中英文标点，标题以标点开头很怪
-    s = s.trim(' ', '，', '。', '、', '：', ':', ';', '；', '!', '！', '?', '？', '~')
+    if (raw.isBlank()) return ""
+
+    val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+
+    // ---- 1. 选行 ----
+    var picked: String? = null
+    var firstCodeLine: String? = null
+    var inFence = false
+    for (line in lines) {
+        if (isFenceLine(line)) { inFence = !inFence; continue }
+        val t = line.trim()
+        if (inFence) {
+            if (firstCodeLine == null && t.isNotEmpty()) firstCodeLine = t
+            continue
+        }
+        if (t.isEmpty()) continue
+        if (FILLER_LINE.matches(t)) continue
+        picked = t
+        break
+    }
+    var s = picked ?: firstCodeLine ?: return ""
+
+    // ---- 2. 剥标记。链接必须在通用剥除之前：否则 `[` `]` 里的文字结构已经被拆散 ----
+    s = MD_LINK.replace(s, "$1")
+    s = LIST_MARK.replace(s, "")
+    s = s.replace(Regex("[`*#>]+"), "")
+    s = s.replace(Regex("\\s+"), " ").trim()
+
+    // ---- 3. 剥行首寒暄前缀 ----
+    // 「你好，帮我改下 build.gradle」→「帮我改下 build.gradle」。
+    // 只剥开头的问候词，剥完为空（整句就是「你好」）就保留原文，不能返回空标题。
+    val trimmedLead = LEAD_FILLER.replace(s, "").trim()
+    if (trimmedLead.isNotEmpty()) s = trimmedLead
+
+    // ---- 4. 去首尾标点 ----
+    s = s.trim(' ', '，', '。', '、', '：', ':', ';', '；', '!', '！', '?', '？', '~', '～', '·', '-', '—')
     if (s.isBlank()) return ""
-    return if (s.length <= limit) s else s.take(limit) + "…"
+
+    // 注意：上限判断放在去标点之后、截断之前。先判长度会把
+    // 「18 字 + 末尾句号」这种正好卡线的句子误截成「18 字 + …」。
+    if (s.length <= limit) return s
+
+    // ---- 5. 软截断 ----
+    // 断点不能太靠前，否则「帮我编译一下 JiShu 项目」会被砍成「帮我，」。
+    // 取一半是权衡：太高（0.6）会让明明有合适断点的句子被硬切，
+    // 太低会切出「帮我，」这种只剩标题半个语义的开头。
+    val minKeep = limit / 2
+    val head = s.substring(0, limit + 1)
+    val seps = "，。、；：,.;:!！?？ 　\t"
+    val atSep = head.indexOfLast { it in seps }
+    // atSep > 0：句首就是分隔符时不能切成空串
+    if (atSep > 0 && atSep >= minKeep) return head.substring(0, atSep).trimEnd()
+
+    // 退到 ASCII 单词边界，但最多退 8 个字符——退过头会把中文内容丢掉一大截
+    var cutAt = backOffAsciiWord(s, limit, maxBack = 8)
+    if (cutAt < minKeep) cutAt = limit
+    return s.take(cutAt).trimEnd() + "…"
 }

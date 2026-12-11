@@ -2339,29 +2339,62 @@ class AppState(val ctx: Context) {
     fun sessions(): List<SessionMeta> = sessionMetas
 
     /**
-     * 用会话里第一条「真人发言」给会话起名。
+     * 用模型给会话起名。
      *
-     * 三个过滤条件都是必要的：
-     *  - Role.USER：只有用户说的话能代表这个会话的主题
-     *  - 非空：附件消息的正文会是「（见附图）」，当标题毫无意义
-     *  - !isInjectedImageNote：截图 / 生图产物回传的画面说明是引擎自己插的 USER 消息，
-     *    它排在真正的第一句话之前，不过滤就会把所有截图会话都叫成「这是刚才截取的…」
+     * 触发时机：一回合结束。此时库里已有「用户问 + 助手答 + 做过的事」，
+     * 比发送那一刻只有一句提问的信息量大得多，模型才可能起出贴合内容的名字。
      *
-     * 走 IO 线程：要读一次 messages 表，不能压在主线程的回合收尾里。
-     * 写完只有在「当前会话」时才刷新列表缓存，后台会话等切过去自然会读到。
+     * 为什么不再用「第一句话截前 18 字」：那只是把提问原样搬过去，
+     * 「帮我看下这个」「在吗」「这是什么错」这类开头会得到毫无信息量的标题。
+     * 模型读完整轮之后才可能归纳出「修复构建脚本路径」这种真正的主题。
+     *
+     * 成本与失败策略：
+     *  - 只在标题还是默认「新会话」时才发请求（先查一次库，不发就是零成本）；
+     *  - 素材封顶 2400 字，输出上限 12 字，单次花费可以忽略；
+     *  - 模型失败/超时/返回空时，退回旧的「第一句话」规则，绝不让会话停在「新会话」。
      */
     private fun autoTitleFromFirstUser(sid: Long) {
         if (sid <= 0L) return
         scope.launch(Dispatchers.IO) {
-            val first = runCatching {
-                repo.loadMessages(sid).firstOrNull { m ->
+            // 先确认还挂着默认标题：已经起过名的会话不必再花一次模型调用
+            val stillDefault = runCatching { repo.isDefaultTitle(sid) }.getOrDefault(false)
+            if (!stillDefault) return@launch
+
+            val msgs = runCatching { repo.loadMessages(sid) }.getOrDefault(emptyList())
+            if (msgs.isEmpty()) return@launch
+
+            // 模型素材：只要 USER/ASSISTANT，跳过注入的看图消息，见 buildTitleSource
+            val source = dev.jishu.agent.core.buildTitleSource(msgs)
+
+            // 用会话自己绑定的档案：这个会话用什么模型，起名就用什么模型，
+            // 免得出现了「用便宜模型聊天却被贵模型起名」这种账单
+            val bound = runCatching { repo.sessionModel(sid) }.getOrDefault("")
+            val prof = dev.jishu.agent.core.resolveSessionProfile(
+                boundId = bound,
+                profiles = prefs.profiles,
+                activeProfile = prefs.activeProfile,
+            )
+
+            var title: String? = null
+            if (source.isNotBlank()) {
+                title = runCatching {
+                    dev.jishu.agent.llm.OpenAiClient(prefs)
+                        .generateSessionTitle(source, prof)
+                }.getOrNull()
+            }
+
+            // 兜底：模型不可用（未配 key / 断网 / 端点报错）时退回字符串规则，
+            // 宁可要一个粗糙的标题，也不要所有会话都叫「新会话」
+            if (title.isNullOrBlank()) {
+                val first = msgs.firstOrNull { m ->
                     m.role == Role.USER &&
                         m.content.isNotBlank() &&
                         !dev.jishu.agent.core.isInjectedImageNote(m.content)
-                }
-            }.getOrNull() ?: return@launch
-            val title = deriveSessionTitle(first.content)
+                } ?: return@launch
+                title = deriveSessionTitle(first.content)
+            }
             if (title.isBlank()) return@launch
+
             val changed = runCatching { repo.autoTitleIfDefault(sid, title) }.getOrDefault(false)
             if (changed) withContext(Dispatchers.Main) { refreshSessions() }
         }
@@ -3057,11 +3090,14 @@ class AppState(val ctx: Context) {
                      *
                      * 为什么放在回合结束而不是发送时：发送那一刻助手还什么都没答，
                      * 光凭用户一句话起名常常起偏（「帮我看下这个」这种开头毫无信息量）；
-                     * 等这一轮跑完，第一条用户消息 + 实际做过的事都在库里，摘要更贴题。
+                     * 等这一轮跑完，用户问了什么、助手做了什么都在库里，模型才归纳得出主题。
                      *
-                     * 为什么不用模型起名：多一次调用就多一次失败可能和一笔费用，
-                     * 而「用户第一句话截前 18 字」对会话列表这种一行标题来说已经够用。
-                     * 要更讲究的名字，用户点重命名自己改，那条路径不会被自动逻辑覆盖。
+                     * 为什么交给模型而不是截取第一句话：截取只是把提问原样搬过去，
+                     * 「在吗」「这是什么错」「帮我看下这个」这类开头会得到毫无信息量的标题。
+                     * 模型读完整轮之后才可能给出「修复构建脚本路径」这种真正的主题。
+                     *
+                     * 成本控制：素材封顶 2400 字、输出上限 12 字，且只在标题仍是默认值时发请求；
+                     * 模型失败/断网时自动退回字符串规则，绝不让会话停在「新会话」。
                      */
                     runCatching { autoTitleFromFirstUser(sid) }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值

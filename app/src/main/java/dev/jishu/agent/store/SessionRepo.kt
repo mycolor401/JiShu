@@ -554,6 +554,29 @@ class SessionRepo(context: Context) {
         return out
     }
 
+    /**
+     * 这个会话的标题是否还是默认的「新会话」。
+     *
+     * 自动起名前必须先问这一句：已经起过名的会话不该再花一次模型调用，
+     * 也不能覆盖用户手动改的名字。
+     *
+     * 为什么做成方法而不是让调用方比对 [DEFAULT_TITLE] 常量：
+     * 那个常量在 private companion 里，暴露出去等于把「什么是默认标题」
+     * 这个判定散到各处。以后改默认文案时，只要改这里一处就全对。
+     */
+    fun isDefaultTitle(sessionId: Long): Boolean =
+        sessionTitle(sessionId) == DEFAULT_TITLE
+
+    /**
+     * 读取会话当前标题；会话不存在时返回 null。
+     *
+     * 不走 listSessions：那要 LEFT JOIN messages 再 GROUP BY 全表，只为拿一个字段不值当。
+     */
+    fun sessionTitle(sessionId: Long): String? = db.readableDatabase.rawQuery(
+        "SELECT title FROM sessions WHERE id = ?",
+        arrayOf(sessionId.toString())
+    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+
     /** 重命名会话：标题去空白，空标题保留原标题（不允许改成空）。 */
     fun renameSession(sessionId: Long, title: String): Boolean {
         val t = title.trim()

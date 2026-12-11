@@ -188,21 +188,6 @@ fun SettingsScreen(app: AppState) {
             }
         }
     }
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) a11yScope.launch {
-            try {
-                val r = withContext(Dispatchers.IO) { BackupManager.import(ctx, app.repo, app.prefs, uri) }
-                backupMsg = "已导入 ${r.sessions} 个会话，跳过 ${r.skipped} 个（已存在），新增 ${r.profiles} 个模型"
-                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                backupMsg = "导入失败：${e.message}"
-                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
     }
@@ -252,6 +237,36 @@ fun SettingsScreen(app: AppState) {
     fun reloadModels() {
         profiles = p.profiles
         activeId = p.activeProfileId
+    }
+
+    // 导入备份。
+    //
+    // 必须放在所有 remember 状态声明之后：它要把导入结果同步回本页的局部副本
+    // （profiles/schedList/mcpList/quickList/promptList...），这些变量在上面才声明。
+    // 原先这里没有这段同步，表现就是「导入成功、Toast 也弹了，但列表里看不到
+    // 新增的模型和任务，得切走再切回设置页才出现」——也就是那个刷新 bug。
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) a11yScope.launch {
+            try {
+                val r = withContext(Dispatchers.IO) { BackupManager.import(ctx, app.repo, app.prefs, uri) }
+                // BackupManager 写的是 Prefs，而本页列表是 remember 的局部副本，
+                // 不同步 = 界面还停在导入前的旧数据。逐项从 Prefs 重读一遍。
+                reloadModels()
+                schedList = p.schedules
+                mcpList = p.mcpServers
+                quickList = p.quickCommands
+                promptList = p.promptItems()
+                allowList = p.alwaysAllow
+                thinkLvl = p.thinkingLevel
+                backupMsg = "已导入 ${r.sessions} 个会话，跳过 ${r.skipped} 个（已存在），新增 ${r.profiles} 个模型"
+                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                backupMsg = "导入失败：${e.message}"
+                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     fun persist() {
@@ -2020,6 +2035,11 @@ private fun BuildEnvSection(app: AppState) {
     var selEnv by remember { mutableStateOf(p.selectedEnvId) }
     var ready by remember { mutableStateOf<Boolean?>(null) }
     var buildToolsReady by remember { mutableStateOf(false) }
+    // 构建组件缺失数量：由 probe() 在 IO 线程算好，界面直接读，
+    // 不能在组合期调 buildComponentExists（文件系统 + 软链解析，每帧跑一次太贵）。
+    // 初始 -1 = 尚未检测。不能用 0：0 在显示逻辑里等于「全部就绪」，
+    // 万一 probe() 因异常没跑完，就会把「没检测过」误报成「一切正常」。
+    var buildMissing by remember { mutableStateOf(-1) }
     var missing by remember { mutableStateOf<List<String>>(emptyList()) }
     var running by remember { mutableStateOf(EnvInstallState.running) }
     var pct by remember { mutableStateOf(EnvInstallState.percent) }
@@ -2038,27 +2058,59 @@ private fun BuildEnvSection(app: AppState) {
         hasAsset = withContext(Dispatchers.IO) { RootfsInstaller.assetAvailable(ctx) }
         val r = withContext(Dispatchers.IO) { RootfsInstaller.verify(RootfsInstaller.suPath(), ProotEnv.ENV_VERSION) }
         ready = r.first; missing = r.second
-        buildToolsReady = manualOk || withContext(Dispatchers.IO) {
-            dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS.all { dev.jishu.agent.core.ProotEnv.buildComponentExists(it) }
+        // 构建组件检测：一次 IO 里同时算出「是否就绪」和「缺几项」，
+        // 界面直接读这两个状态，不再在组合期重复跑文件系统检查（见下方 Row 处的说明）。
+        val missCount = withContext(Dispatchers.IO) {
+            dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS.count {
+                !dev.jishu.agent.core.ProotEnv.buildComponentExists(it)
+            }
         }
+        buildMissing = missCount
+        buildToolsReady = manualOk || missCount == 0
         // 自动修正陈旧提示：工具已就位但"上次安装结果"还停留在 rootfs 安装时的"缺少构建组件"
         if (buildToolsReady && EnvInstallState.lastResult?.contains("缺少构建组件") == true) {
             EnvInstallState.reportBuildEnv("✅ 构建工具已就位：JDK21/Gradle8.5/Android SDK(arm64 aapt2)，可编译 APK", true)
         }
     }
     LaunchedEffect(Unit) { probe() }
+    // 安装进度轮询。
+    //
+    // 两个要点，都是踩过的：
+    // 1) buildComponentExists 是**文件系统调用**（逐级 isSymbolicLink + readSymbolicLink
+    //    + exists），原先直接写在循环体里，等于设置页一打开就在主线程每 400ms 做一轮
+    //    软链解析。现在包进 Dispatchers.IO。
+    // 2) 这个值只在「安装结束」或「用户点手动校正」时才可能变，压根不需要每 400ms 重算。
+    //    改成只在 running 状态翻转、以及 manualOk 变化时算一次。
+    //
+    // 注意 BuildEnvSection 是无条件调用的（不受 settingsOpen 门控），所以这段代码
+    // 在设置页可见期间一直活着——更要把重活挪走。
     LaunchedEffect(Unit) {
         var lastFinished = EnvInstallState.finishedAt
+        var lastRunning = EnvInstallState.running
+        var lastManual = manualOk
         while (true) {
-            running = EnvInstallState.running
+            val nowRunning = EnvInstallState.running
+            running = nowRunning
             pct = EnvInstallState.percent
             detail = EnvInstallState.detail
             result = EnvInstallState.lastResult
             resultOk = EnvInstallState.ok
-            if (EnvInstallState.finishedAt != lastFinished) { lastFinished = EnvInstallState.finishedAt; probe() }
-            buildToolsReady = manualOk || dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS.all {
-                dev.jishu.agent.core.ProotEnv.buildComponentExists(it)
+
+            // 安装刚结束：整体重探一次（probe 内部已含 buildToolsReady 计算）
+            if (EnvInstallState.finishedAt != lastFinished) {
+                lastFinished = EnvInstallState.finishedAt
+                probe()
+                lastManual = manualOk
+            } else if (manualOk != lastManual || nowRunning != lastRunning) {
+                // 手动校正翻转、或安装开停：只需重算构建组件，不必整体 probe
+                lastManual = manualOk
+                buildToolsReady = manualOk || withContext(Dispatchers.IO) {
+                    dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS.all {
+                        dev.jishu.agent.core.ProotEnv.buildComponentExists(it)
+                    }
+                }
             }
+            lastRunning = nowRunning
             delay(400)
         }
     }
@@ -2132,8 +2184,18 @@ private fun BuildEnvSection(app: AppState) {
                 // 自动检测受软链/权限影响可能误判，"校正"给手动声明入口
                 JDivider()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    val miss = dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS.count { !dev.jishu.agent.core.ProotEnv.buildComponentExists(it) }
-                    JHint(if (miss == 0) "构建组件 ✅ 就绪" else "构建组件 ❌ 缺 ${miss} 项")
+                    // 读 probe() 算好的状态，不再在组合期跑文件系统检查：
+                    // 原先这里是 BUILD_COMPONENTS.count { !buildComponentExists(it) }，
+                    // 每次重组都做一轮软链解析 + exists()，设置页可见期间一直在烧主线程。
+                    // buildMissing 是客观计数（与 manualOk 无关），由 probe()/轮询在 IO 线程更新。
+                    // -1 = 还没检测出结果，三种状态分开说，不能把「没检测」当成「没问题」。
+                    JHint(
+                        when {
+                            buildMissing < 0 -> "构建组件 · 检测中…"
+                            buildMissing == 0 -> "构建组件 ✅ 就绪"
+                            else -> "构建组件 ❌ 缺 $buildMissing 项"
+                        }
+                    )
                     Spacer(Modifier.weight(1f))
                     Text(
                         if (manualOk) "取消手动标记" else "手动校正",
@@ -2553,75 +2615,5 @@ private fun ThemeSection(app: AppState) {
             onChange = { app.applyThemeConfig(cfg.copy(codeFontScale = it)) },
         )
     }
-}
-
-/* ---------------- Linux 环境总览（模块二） ---------------- */
-
-@Composable
-private fun EnvSection(app: AppState) {
-    JCardTitle("容器总览")
-        JHint("机枢在手机本地跑一套 proot + arm64 Linux 容器，所有编译/打包都在里面完成，代码不出设备。")
-        // 运行方式
-        JRawLabel("运行方式")
-        JHint("proot 虚拟化 · EulerOS(aarch64) · 机枢私有目录 rootfs 挂成容器 / · /sdcard 为共享目录（JDK/Gradle/SDK 等构建工具链见本卡上方「构建环境」，不在此重复）")
-        // 工作区与共享
-        JRawLabel("工作区与共享")
-        JHint("容器根：机枢私有目录 rootfs（App 自解压，无需 root）\n外部环境包：机枢私有目录 rootfs.bin\n/sdcard 为共享目录，容器内外都能读\n浏览/执行：终端页输入 ls / cd / 任意命令")
-        // 环境自检
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                JRawLabel("环境自检")
-                if (app.env.envStatus.isBlank()) {
-                    JHint("点右侧按钮跑一次 root 自检，确认 proot 与 rootfs 关键组件是否就位。")
-                } else {
-                    Text(
-                        app.env.envStatus,
-                        color = TextSub,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
-            }
-            JButton(
-                if (app.env.envBusy) "自检中…" else "自检",
-                small = true,
-                kind = JBtn.Secondary,
-                enabled = !app.env.envBusy,
-                onClick = { app.env.refreshEnvStatus() },
-            )
-        }
-        // 可选工具一键装
-        JDivider()
-        JCardTitle("可选工具一键装")
-        JHint("在容器内安装常用工具：点「检测」看是否就绪，点「安装」一键装上（需 root，走容器内 yum/pip）。")
-        ENV_TOOLS.forEach { tool ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(tool.name, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    JHint(tool.desc)
-                    Text(app.env.envToolStatus(tool.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                }
-                JButton("检测", small = true, kind = JBtn.Ghost, onClick = { app.checkEnvTool(tool) })
-                Spacer(Modifier.width(6.dp))
-                JButton("安装", small = true, kind = JBtn.Secondary, onClick = { app.installEnvTool(tool) })
-            }
-        }
-        // 场景 provision：一次装好一类开发环境
-        JDivider()
-        JCardTitle("场景一键装配")
-        JHint("按开发场景一次装齐依赖：点「检测」看是否就绪，点「装配」在容器内 apt 安装（Flutter 会下载 SDK，耗时较长）。")
-        ENV_SCENARIOS.forEach { sc ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(sc.name, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    JHint(sc.desc)
-                    Text(app.env.envToolStatus(sc.id), color = TextSub, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                }
-                JButton("检测", small = true, kind = JBtn.Ghost, onClick = { app.checkEnvTool(sc) })
-                Spacer(Modifier.width(6.dp))
-                JButton("装配", small = true, kind = JBtn.Secondary, onClick = { app.installEnvTool(sc) })
-            }
-        }
 }
 

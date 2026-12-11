@@ -302,10 +302,26 @@ internal fun Composer(
                         modifier = Modifier.size(23.dp),
                     )
                 }
+                /*
+                 * 内边距是「能给手指留出位置」的前提，不是纯装饰。
+                 *
+                 * 原来输入框是 weight(1f) 直接顶到两侧按钮边上，文字与「+」「发送」
+                 * 之间只隔一个 0dp 的缝 —— 长文本要挪光标时，手指往行首/行尾点
+                 * 很容易落在按钮上，表现就是「想换光标却误触了添加附件或发送」。
+                 *
+                 * 水平 12dp：大于手指接触面（～9mm）的一半，手抖也不会越界到按钮；
+                 * 垂直 9dp：多行时首行不贴胶囊上沿，末行不贴下沿，光标更好点中。
+                 *
+                 * 不能只在外层 Row 上加 padding —— 那只是把三个元素整体往中间挤，
+                 * 文字与按钮之间的相对间距不变，误触照旧。
+                 */
                 BasicTextFieldLike(
                     value = value,
                     onChange = onChange,
-                    modifier = Modifier.weight(1f).heightIn(min = 42.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 42.dp)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                 )
                 Surface(
                     shape = CircleShape,

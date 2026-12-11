@@ -13,12 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -378,14 +372,24 @@ internal fun MessageList(
     // 顶部渐隐：消息滚到标题栏下沿时是「一条横线硬切」，断口很突兀。
     // 用 14dp 的 Bg→透明渐变把切口软化。实测 22dp 时连首行文字都被压得发灰，
     // 收到 14dp 刚好只盖住切口本身。
+    //
+    // Brush 必须 remember：原来这一行直接写在 Modifier 里，每次重组都要新建一个
+    // Brush 对象和那个 listOf 的临时 List。它挂在消息列表顶部，列表一有动静就重组，
+    // 是空闲 GC churn 的来源之一。
+    //
+    // 注意 Bg 是 @get:Composable 的属性，读取本身就是一次 Composable 调用，
+    // 不能写在 remember 的 calculation lambda（非 Composable 上下文）里，
+    // 所以先取到局部变量再进 lambda。
+    val bgColor = Bg
+    val fadeBrush = remember(bgColor) {
+        Brush.verticalGradient(listOf(bgColor, bgColor.copy(alpha = 0f)))
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .height(14.dp)
             .align(Alignment.TopCenter)
-            .background(
-                Brush.verticalGradient(listOf(Bg, Bg.copy(alpha = 0f)))
-            )
+            .background(fadeBrush)
     )
     }
 }
@@ -1008,16 +1012,22 @@ internal fun RunningToolCard(
     elapsedMs: Long = 0L,
     parallel: Int = 1,
 ) {
-    val transition = rememberInfiniteTransition(label = "running")
-    val alpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(700, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
-    )
+    /*
+     * 状态点用静态色，不做呼吸动画。
+     *
+     * 原来是 rememberInfiniteTransition + 700ms REVERSE 的无限 alpha 呼吸。
+     * 它只要在屏幕上就让 RenderThread 按刷新率（本机 120Hz）持续重绘，
+     * 实测带这张卡片时 RenderThread 稳定 57~61% 单核、整进程 94~104%，
+     * 而不带时掉回 1~5%——跑一条长命令就是几十分钟的满帧白烧电。
+     *
+     * 这台机器上同一课已经上过一次：CapsuleOverlay 的胶囊早先也是无限呼吸，
+     * 实测待机 RenderThread 25.9%、整进程 47~53%，最后改成静态圆点。
+     * 那边靠「计时秒数在跳」表达存活感，这张卡片右下的「执行中 · 12s」同理——
+     * 秒数每秒在跳，就足以说明它还活着，不需要一个常驻的高刷动画再说一遍。
+     *
+     * 注意别再改成「1Hz 硬切 alpha」：那是胶囊试过的中间方案，CPU 是降了，
+     * 但每秒一次的跳变观感就是一闪一闪，比呼吸更差。
+     */
     Surface(
         color = Card,
         shape = RoundedCornerShape(14.dp),
@@ -1030,7 +1040,7 @@ internal fun RunningToolCard(
                     Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(Accent.copy(alpha = alpha))
+                        .background(Accent)
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(

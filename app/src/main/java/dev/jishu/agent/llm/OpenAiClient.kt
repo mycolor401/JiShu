@@ -4,6 +4,7 @@ import dev.jishu.agent.core.ChatMessage
 import dev.jishu.agent.core.Http
 import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.Role
 import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.ToolCall
 import dev.jishu.agent.core.ToolSpec
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -877,6 +879,16 @@ class OpenAiClient(private val prefs: Prefs) {
         /** 建连阶段最多重试次数（不含首次请求）。 */
         const val MAX_RETRY = 3
 
+        /**
+         * 生成会话标题的超时（毫秒）。
+         *
+         * 正常 1~3 秒就能出结果；设这个闸是因为 stream() 是 callbackFlow，
+         * 端点静默挂起或只推 delta 不推结束帧时，collect 会永远挂着——
+         * 而起名是在回合收尾的协程里被 await 的，挂住等于那个协程永久泄漏。
+         * 超时后宁可退回字符串规则给个粗糙标题，也不能把会话收尾卡死。
+         */
+        const val TITLE_TIMEOUT_MS = 20_000L
+
         fun retryable(code: Int): Boolean = code == 429 || code in 500..599
 
         /** 1s / 2s / 4s … 上限 15s，避免把用户晾太久。 */
@@ -905,6 +917,73 @@ class OpenAiClient(private val prefs: Prefs) {
         var name: String = ""
         val args = StringBuilder()
     }
+
+    /**
+     * 用模型给会话起名。
+     *
+     * 复用 [stream] 而不是另写一套一次性请求：三种协议（OpenAI / Anthropic / Responses）
+     * 的请求体、400 自愈、重试、超时全都在那边已经处理好，这里再抄一遍等于把
+     * 那些坑重新踩一遍，还很容易在某个方言上漏掉。
+     *
+     * 为什么不再自己遍历 stream 收 Delta：那样得处理 Finished/Failure/Retry 三种终止，
+     * 且拿不到 badChunks 之类的信号。用 collect 到 Finished 为止最省心。
+     *
+     * @param source 已经构造好的素材（见 core.buildTitleSource）
+     * @param profile 会话绑定的档案；null = 全局当前档案
+     * @return 清洗过的标题；失败或模型返回空时返回 null，由调用方决定退回什么
+     */
+    suspend fun generateSessionTitle(
+        source: String,
+        profile: ModelProfile? = null,
+        limit: Int = 12,
+    ): String? = withContext(Dispatchers.IO) {
+        if (source.isBlank()) return@withContext null
+        val msgs = listOf(
+            ChatMessage(Role.SYSTEM, dev.jishu.agent.core.titleSystemPrompt(limit)),
+            ChatMessage(Role.USER, source),
+        )
+        val sb = StringBuilder()
+        return@withContext try {
+            /*
+             * 必须包 withTimeout。
+             *
+             * stream() 是 callbackFlow，正常情况下服务端发完会推 Finished 让流关闭；
+             * 但端点异常（静默挂起、只推 delta 不推结束帧）时这个 collect 会一直挂着，
+             * 而本函数是在回合收尾的协程里被 await 的——挂住就等于那个协程永久泄漏，
+             * 每开一个新会话漏一个。
+             *
+             * 20 秒是权衡：一次 12 字标题的正常耗时在 1~3 秒，超时后宁可退回
+             * 字符串规则给个粗糙标题，也不能让起名把会话收尾卡死。
+             * 不能跟随 shellTimeout：那是给用户跑长命令用的，可能设成 900 秒。
+             */
+            withTimeout(TITLE_TIMEOUT_MS) {
+                stream(msgs, emptyList(), profile).collect { ev ->
+                    when (ev) {
+                        is StreamEvent.Delta -> sb.append(ev.text)
+                        is StreamEvent.Finished -> {
+                            // 有的端点把正文只放在 Finished.message 里，Delta 是空的
+                            if (sb.isBlank()) sb.append(ev.message.content)
+                        }
+                        // 失败就别再等了，直接拿已经收到的部分去清洗
+                        is StreamEvent.Failure -> throw TitleAbort(ev.message)
+                        else -> Unit
+                    }
+                }
+            }
+            dev.jishu.agent.core.sanitizeGeneratedTitle(sb.toString(), limit)
+                .takeIf { it.isNotBlank() }
+        } catch (e: TitleAbort) {
+            // 端点明确报错：若已经吐出一些内容就用它，否则交给调用方兜底
+            dev.jishu.agent.core.sanitizeGeneratedTitle(sb.toString(), limit).takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            // 含 TimeoutCancellationException：超时同样只保留已收到的部分
+            dev.jishu.agent.core.EngineLog.log("title", "生成会话标题失败：${e.message}")
+            dev.jishu.agent.core.sanitizeGeneratedTitle(sb.toString(), limit).takeIf { it.isNotBlank() }
+        }
+    }
+
+    /** 端点明确报失败时用它跳出 collect，避免把 Failure 当成正常结束继续等。 */
+    private class TitleAbort(message: String) : Exception(message)
 
     /** 设置页的连通性自检：发一条极短的普通请求。 */
     suspend fun testConnection(): String {

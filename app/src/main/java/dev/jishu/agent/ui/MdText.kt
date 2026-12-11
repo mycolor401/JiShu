@@ -56,7 +56,19 @@ fun MdText(
     lineHeight: TextUnit = 22.sp,
     cursor: Boolean = false,
 ) {
-    val blocks = remember(text) { Markdown.parse(text) }
+    /*
+     * 增量解析：解析器实例跨 text 变化持久，靠它把「已收口的段落」缓存下来，
+     * 流式时每次 flush 只重解析末尾还在长的那一段。
+     *
+     * 原来这里是 `remember(text) { Markdown.parse(text) }`：流式每 40ms 换一个
+     * 新 String，remember 的 key 必然失效，等于把已经吐出来的全文完整重解析一遍。
+     * 一轮 3000 字 / 60 秒＝1500 次 flush，累计两百多万字符，主线程因此常驻近 20% 单核。
+     *
+     * 非流式（历史消息）同样安全：text 不变则 remember 不重算；即便重算，
+     * Incremental 发现不是上一版的延长就整段作废，退化成一次普通 parse。
+     */
+    val parser = remember { Markdown.Incremental() }
+    val blocks = remember(text) { parser.parse(text) }
 
     if (blocks.isEmpty()) {
         if (text.isNotBlank() || cursor) {
@@ -268,7 +280,17 @@ private fun TableBox(lines: List<String>) {
     }
 }
 
-/** 把纯文本 + 区间样式拼成 AnnotatedString */
+/**
+ * 把纯文本 + 区间样式拼成 AnnotatedString。
+ *
+ * 必须 remember：这个函数在每条可见消息的每个块上都会被调一次，而
+ * buildAnnotatedString 每次都会造一个全新的 AnnotatedString（内部含 ParcelableSpan 数组）。
+ * 不缓存的话，列表每重组一次就凭空多出几十个对象——实测空闲时堆稳定在 12MB 不涨，
+ * 却每 4 秒回收 13MB，约 3.25MB/s 的纯分配 churn，GC total 每次 125~150ms。
+ *
+ * 缓存键必须包含全部会影响结果的输入：文本、区间、颜色、字号、粗体权重、尾随光标。
+ * 漏掉任何一个都会渲染出错（比如切换主题后仍用旧颜色）。
+ */
 @Composable
 private fun spans(
     text: String,
@@ -281,27 +303,30 @@ private fun spans(
     // buildAnnotatedString 的 lambda 不是 @Composable 上下文，先把当前主题色取到局部再进 lambda
     val dim = TextDim
     val deep = AccentDeep
-    return buildAnnotatedString {
-        append(text)
-        if (tail.isNotEmpty()) append(tail)
-        list.forEach { s ->
-            val end = s.end.coerceAtMost(text.length)
-            if (s.start >= end) return@forEach
-            val style = when (s.inline) {
-                Markdown.Inline.Bold -> SpanStyle(fontWeight = boldWeight, color = color)
-                Markdown.Inline.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
-                Markdown.Inline.Strike -> SpanStyle(
-                    textDecoration = TextDecoration.LineThrough,
-                    color = dim,
-                )
-                Markdown.Inline.Code -> SpanStyle(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = fontSize * 0.92f,
-                    background = Color(0xFFF0F2F5),
-                    color = deep,
-                )
+    // 主题色也在键里：换主题/换角色配色时 dim、deep 会变，不带上就会沿用旧 SpanStyle
+    return remember(text, list, color, fontSize, boldWeight, tail, dim, deep) {
+        buildAnnotatedString {
+            append(text)
+            if (tail.isNotEmpty()) append(tail)
+            list.forEach { s ->
+                val end = s.end.coerceAtMost(text.length)
+                if (s.start >= end) return@forEach
+                val style = when (s.inline) {
+                    Markdown.Inline.Bold -> SpanStyle(fontWeight = boldWeight, color = color)
+                    Markdown.Inline.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
+                    Markdown.Inline.Strike -> SpanStyle(
+                        textDecoration = TextDecoration.LineThrough,
+                        color = dim,
+                    )
+                    Markdown.Inline.Code -> SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = fontSize * 0.92f,
+                        background = Color(0xFFF0F2F5),
+                        color = deep,
+                    )
+                }
+                addStyle(style, s.start, end)
             }
-            addStyle(style, s.start, end)
         }
     }
 }

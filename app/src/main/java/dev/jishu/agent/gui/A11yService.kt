@@ -31,8 +31,13 @@ class A11yService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            currentPackage = event.packageName?.toString() ?: currentPackage
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ->
+                currentPackage = event.packageName?.toString() ?: currentPackage
+            // TYPE_VIEW_CLICKED 只在脚本 wait_for(package_is=...) 想尽快感知
+            // 「点了之后跳到哪个应用」时有用；其余事件类型一律不再订阅。
+            AccessibilityEvent.TYPE_VIEW_CLICKED ->
+                event.packageName?.toString()?.let { if (it != currentPackage) currentPackage = it }
         }
     }
 

@@ -22,7 +22,8 @@ class MediaBaseTest {
 
     @Test
     fun tokenPlanKeyGoesToTokenPlanEndpoint() {
-        val k = "sk-sp-H.HXLXPL.PTy4.MEUCIGPg8SPglSSV9t0Boy"
+        // 只用假前缀做判定，严禁把真 key 写进测试——本仓库有公开镜像。
+        val k = "sk-sp-0000000000000000000000000000"
         assertEquals(
             "https://token-plan.cn-beijing.maas.aliyuncs.com",
             dashscopeBase("", k),

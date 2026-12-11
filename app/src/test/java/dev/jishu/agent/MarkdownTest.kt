@@ -146,6 +146,90 @@ class MarkdownTest {
         assertTrue(Markdown.parse("   \n\n  ").isEmpty())
     }
 
+    /* ---------------- 增量解析：必须与全量解析逐块等价 ---------------- */
+
+    /**
+     * 流式场景的本质：每次只多几个字符。这里把样例文本按 1 字符递增喂进去，
+     * 每一版都要求增量结果与全量解析**完全一致**。
+     *
+     * 这是整个优化正确性的核心断言：省 CPU 不能以渲染出错为代价。
+     */
+    private fun assertStreamingMatchesFull(src: String) {
+        val inc = Markdown.Incremental()
+        for (n in 1..src.length) {
+            val prefix = src.substring(0, n)
+            assertEquals(
+                "前缀长度 $n 与全量解析不一致：${prefix.replace("\n", "\\n")}",
+                Markdown.parse(prefix),
+                inc.parse(prefix),
+            )
+        }
+    }
+
+    @Test
+    fun incrementalMatchesFullOnMixedDoc() {
+        assertStreamingMatchesFull(
+            """
+            第一段有 **粗体** 和 `行内代码`。
+
+            第二段普通文字，*斜体* 与 ~~删除~~ 混排。
+
+            ## 小标题
+
+            - 列表一
+            - 列表二
+              - 嵌套项
+
+            > 引用一行
+
+            ```kotlin
+            val a = 1
+
+            val b = 2
+            ```
+
+            | 项 | 值 |
+            |---|---|
+            | 电量 | 23% |
+
+            ---
+
+            最后一段。
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun incrementalMatchesFullOnCodeOnly() {
+        assertStreamingMatchesFull("```\nline1\n\nline2\n```")
+    }
+
+    @Test
+    fun incrementalMatchesFullOnNoBlankLines() {
+        // 全篇没有空行：增量解析拿不到任何稳定切点，必须退化成每次全量，结果仍要对
+        assertStreamingMatchesFull("- a\n- b\n- c\n- d")
+    }
+
+    /**
+     * 非追加（切会话 / 重新生成）：新文本不是旧文本的延长，缓存必须整段作废。
+     * 漏了这条会渲染出上一个会话残留的幽灵气泡。
+     */
+    @Test
+    fun incrementalResetsWhenNotAppend() {
+        val inc = Markdown.Incremental()
+        inc.parse("A 会话第一段\n\nA 会话第二段\n\nA 会话第三段")
+        val fresh = "B 完全不同"
+        assertEquals(Markdown.parse(fresh), inc.parse(fresh))
+    }
+
+    @Test
+    fun incrementalHandlesBlankAndEmpty() {
+        val inc = Markdown.Incremental()
+        assertTrue(inc.parse("").isEmpty())
+        assertTrue(inc.parse("   \n\n  ").isEmpty())
+        assertEquals(Markdown.parse("恢复正文"), inc.parse("恢复正文"))
+    }
+
     @Test
     fun spanRangesAlwaysInBounds() {
         // 各种脏输入下区间都不能越界，否则 AnnotatedString 会崩

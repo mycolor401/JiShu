@@ -1,6 +1,7 @@
 package dev.jishu.agent.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -168,6 +169,82 @@ class UiTextTest {
     @Test
     fun `标题折叠多余空白`() {
         assertEquals("看 这里", sessionTitleFrom("看    这里"))
+    }
+
+    // ---------------- 选行：跳过寒暄 / 代码 / 列表符 ----------------
+
+    @Test
+    fun `标题跳过起手寒暄行`() {
+        // 用户常写「在吗」再换行说正事；死取第一行会让这类会话全叫「在吗」
+        assertEquals("帮我编译 JiShu", sessionTitleFrom("在吗\n帮我编译 JiShu"))
+        assertEquals("看下这个报错", sessionTitleFrom("你好\n\n看下这个报错"))
+        assertEquals("帮我改下配置", sessionTitleFrom("请问\n帮我改下配置"))
+        assertEquals("帮个忙", sessionTitleFrom("Hello!\n帮个忙"))
+    }
+
+    @Test
+    fun `寒暄带主题时剥掉前缀`() {
+        // 「你好，」是可剥的寒暄前缀，剥掉后剩下的才是真正的话题
+        assertEquals("帮我改下 build.gradle", sessionTitleFrom("你好，帮我改下 build.gradle"))
+        assertEquals("看下这个报错", sessionTitleFrom("请问：看下这个报错"))
+    }
+
+    @Test
+    fun `标题跳过代码围栏取正文`() {
+        // 用户贴一段日志再问「这是什么错」，标题应是问题而不是日志首行
+        val raw = "```\nFATAL EXCEPTION: main\njava.lang.NullPointerException\n```\n这是什么错"
+        assertEquals("这是什么错", sessionTitleFrom(raw))
+    }
+
+    @Test
+    fun `纯代码消息退回代码首行`() {
+        // 整条消息只有代码：没有正文可选，拿代码首行总比空标题好
+        assertEquals("val a = 1", sessionTitleFrom("```kotlin\nval a = 1\nval b = 2\n```"))
+    }
+
+    @Test
+    fun `标题剥掉列表符`() {
+        assertEquals("修复登录 bug", sessionTitleFrom("- 修复登录 bug"))
+        assertEquals("第一项", sessionTitleFrom("1. 第一项"))
+        assertEquals("第二项", sessionTitleFrom("2) 第二项"))
+        assertEquals("星标项", sessionTitleFrom("+ 星标项"))
+    }
+
+    @Test
+    fun `标题链接只留文字`() {
+        assertEquals("看这个文档", sessionTitleFrom("[看这个文档](https://example.com/a/b)"))
+        assertEquals("示意图", sessionTitleFrom("![示意图](https://example.com/x.png)"))
+    }
+
+    // ---------------- 软截断：不劈开英文词 ----------------
+
+    @Test
+    fun `标题在句读处断开`() {
+        // 超过上限时优先在标点处断，不硬切
+        val t = sessionTitleFrom("帮我改一下这个文件，再把测试跑一遍看看")
+        assertTrue("应在逗号处断开，实际 $t", t.startsWith("帮我改一下这个文件"))
+        assertFalse("不应带上逗号，实际 $t", t.contains("，"))
+    }
+
+    @Test
+    fun `标题不劈开英文单词`() {
+        // build.gradle 被劈成 build.gradl 会很难看
+        val src = "please check the build.gradle file for errors"
+        val t = sessionTitleFrom(src)
+        assertFalse("不应把单词截断，实际 $t", t.endsWith("gradl…"))
+        val body = t.removeSuffix("…")
+        // 核心断言：切点必须落在词边界上（原文中切点前后不能同时是字母数字）
+        val atWordBoundary = body.length == src.length ||
+            !(src[body.length - 1].isLetterOrDigit() && src[body.length].isLetterOrDigit())
+        assertTrue("切点应在词边界，实际 body=「$body」", atWordBoundary)
+    }
+
+    @Test
+    fun `标题全角空格也算断点`() {
+        // 全角空格在 limit 之内且位置够靠后时，应在这里断开而不是硬切
+        val t = sessionTitleFrom("第一段内容说明写得比较长　第二段继续补充更多细节")
+        assertFalse("应在全角空格处断，实际 $t", t.contains("　"))
+        assertTrue("应保留前半段，实际 $t", t.startsWith("第一段内容说明写得比较长"))
     }
 
     // ---------------- 媒体产物路径解析 ----------------
