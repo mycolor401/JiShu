@@ -11,6 +11,7 @@ import dev.jishu.agent.core.ToolSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
@@ -237,6 +238,17 @@ class OpenAiClient(private val prefs: Prefs) {
         // 结果是「回答莫名变短」却没有任何线索，这里记下来交给上层提示。
         var badChunks = 0
         var interrupted = false
+        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
+        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
+        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
+        var gotFirstByte = false
+        val firstByteWatchdog = launch {
+            delay(FIRST_BYTE_TIMEOUT_MS)
+            if (!gotFirstByte) {
+                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
+                runCatching { activeCall?.cancel() }
+            }
+        }
 
         try {
             val source = streamResp.body!!.source()
@@ -248,6 +260,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
+                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 obj.optJSONObject("usage")?.let { u ->
                     // 缓存命中数有两种写法：OpenAI 及多数兼容端点用 prompt_tokens_details.cached_tokens，
@@ -305,6 +318,7 @@ class OpenAiClient(private val prefs: Prefs) {
             val extra = if (badChunks > 0) "，另有 $badChunks 个分片无法解析" else ""
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字$extra）"))
         } finally {
+            firstByteWatchdog.cancel()
             streamResp.close()
         }
 
@@ -454,6 +468,17 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
+        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
+        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
+        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
+        var gotFirstByte = false
+        val firstByteWatchdog = launch {
+            delay(FIRST_BYTE_TIMEOUT_MS)
+            if (!gotFirstByte) {
+                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
+                runCatching { activeCall?.cancel() }
+            }
+        }
         var promptTokens = 0
         var completionTokens = 0
         var curEvent = ""
@@ -469,6 +494,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
+                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 when (curEvent) {
                     "message_start" -> {
@@ -516,6 +542,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
+            firstByteWatchdog.cancel()
             streamResp.close()
         }
 
@@ -669,6 +696,17 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
+        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
+        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
+        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
+        var gotFirstByte = false
+        val firstByteWatchdog = launch {
+            delay(FIRST_BYTE_TIMEOUT_MS)
+            if (!gotFirstByte) {
+                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
+                runCatching { activeCall?.cancel() }
+            }
+        }
         var promptTokens = 0
         var completionTokens = 0
         try {
@@ -682,6 +720,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
+                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
                 val type = obj.safeStr("type")
 
                 when (type) {
@@ -729,6 +768,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
+            firstByteWatchdog.cancel()
             streamResp.close()
         }
 
@@ -856,11 +896,15 @@ class OpenAiClient(private val prefs: Prefs) {
                 onRetryHint("${httpLabel(code)}，${waitMs / 1000}s 后重试（第 $attempt 次）")
                 delay(waitMs)
             } catch (e: java.io.IOException) {
-                val error = "网络请求失败：${e.message ?: e.javaClass.simpleName}"
+                // 网络感知：真断网时给用户一句准话，而不是笼统的「连接失败」。
+                val offline = !prefs.isOnline()
+                val error = (if (offline) "网络已断开：" else "网络请求失败：") +
+                    (e.message ?: e.javaClass.simpleName)
                 if (attempt == MAX_RETRY) return Conn(null, error)
                 val waitMs = backoffMs(attempt)
                 attempt++
-                onRetryHint("连接失败，${waitMs / 1000}s 后重试（第 $attempt 次）")
+                onRetryHint((if (offline) "网络已断开，" else "连接失败，") +
+                    "${waitMs / 1000}s 后重试（第 $attempt 次）")
                 delay(waitMs)
             }
         }
@@ -878,6 +922,9 @@ class OpenAiClient(private val prefs: Prefs) {
 
         /** 建连阶段最多重试次数（不含首次请求）。 */
         const val MAX_RETRY = 3
+
+        /** 首字节看门狗：这么久没有任何 SSE 事件到达即判假活断线（120s，避免误伤长思考）。 */
+        const val FIRST_BYTE_TIMEOUT_MS = 120_000L
 
         /**
          * 生成会话标题的超时（毫秒）。

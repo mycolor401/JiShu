@@ -2474,10 +2474,11 @@ class AppState(val ctx: Context) {
                     }.getOrNull()?.let { pub.absolutePath } ?: f.absolutePath
                 }
             }.getOrElse {
-                shell.notice = "导出失败：${it.message}"
+                toast("导出失败：${it.message}")
                 return@launch
             }
-            shell.notice = "已导出：$path"
+            // 1312 起 shell.notice 全项目无人渲染，导出结果改 Toast 让用户看得见。
+            toast("已导出：$path")
         }
     }
 
@@ -2806,6 +2807,13 @@ class AppState(val ctx: Context) {
                 if (ev.text.contains("已达最大轮次")) turn.turnLimitHit = true
                 // 被长度上限截断同样给「继续」入口：提示条几秒就退了，入口不能跟着一起消失
                 if (ev.text.contains("点「继续」")) turn.lastTruncated = true
+            }
+            is AgentEvent.StreamBroken -> {
+                // 连接断开：对话区自动出带颜色「继续」小字（走 continueWriting → engine.resume，
+                // 真接上干活，不往输入框塞字、不新增用户气泡）。shell.notice 无人渲染，故用 Toast。
+                turn.streamBroken = true
+                toast("连接中断，已保留写出的内容；点对话里的「继续」接着写")
+                dev.jishu.agent.core.EngineLog.log("turn", "stream broken: ${ev.reason}")
             }
             is AgentEvent.StepPaused -> {
                 turn.runningTool = ""
@@ -3167,6 +3175,7 @@ class AppState(val ctx: Context) {
         if (session.messages.isEmpty()) { shell.notice = "还没有可续写的内容"; return }
         turn.turnLimitHit = false
         turn.lastTruncated = false
+        turn.streamBroken = false
         resetStream()
         launchTurn(engine.resume(session.sessionId))
     }
@@ -3199,12 +3208,24 @@ class AppState(val ctx: Context) {
         })
     }
 
+    /**
+     * 轻量提示：后台操作的结果要让用户看见。
+     *
+     * 以前压缩结果写进 shell.notice，但全项目没有任何地方渲染 notice（只赋值不展示），
+     * 用户点了压缩完全看不到反馈，误以为没压。这里直接用 Toast 弹出来。
+     * 调用点都在主线程（Compose 点击回调 / scope=Dispatchers.Main 的协程 IO 之后自动回主线程），
+     * 无需再切线程。
+     */
+    private fun toast(msg: String) {
+        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     /** 一键压缩当前会话上下文：把早期消息折成摘要，立刻省下 token */
     fun compressNow() {
-        if (turn.busy) { shell.notice = "运行中不能压缩上下文，先停止或等这一轮结束"; return }
+        if (turn.busy) { toast("运行中不能压缩上下文，先停止或等这一轮结束"); return }
         if (turn.compacting) return
         turn.compacting = true
-        shell.notice = "正在压缩上下文…"
+        toast("正在压缩上下文…")
         val target = session.sessionId
         scope.launch {
             // 读全量消息 + 拼摘要 + 删旧写新，几百条时在主线做会明显卡顿，统一挪到 IO
@@ -3212,24 +3233,24 @@ class AppState(val ctx: Context) {
             turn.compacting = false
             val removed = res.getOrNull()
             if (removed == null) {
-                shell.notice = "压缩失败，原消息已保留"
+                toast("压缩失败，原消息已保留")
                 return@launch
             }
             if (removed == COMPACT_TOO_FEW) {
-                shell.notice = "消息还不多，暂时不用压缩"
+                toast("消息还不多，暂时不用压缩")
                 return@launch
             }
             if (removed == COMPACT_NO_SAFE_CUT) {
                 // 「消息不多」是另一回事：这里是真的压不动，不能说成没什么可压
-                shell.notice = "这段历史找不到可安全切分的位置（需要一轮问答整体落在早期区间），本次未改动"
+                toast("这段历史找不到可安全切分的位置（需要一轮问答整体落在早期区间），本次未改动")
                 return@launch
             }
             // 压缩期间用户可能已经切走会话，只有还在同一条会话上才刷新界面
             if (target == session.sessionId) reload()
             // 措辞刻意强调「原文还在」：压缩现在只影响模型看到多少，库里一条没删。
             // 旧版本这里写的是「原文折成摘要」，读起来像原文已经没了。
-            shell.notice = if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
-            else "这次没有需要压缩的内容"
+            toast(if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
+            else "这次没有需要压缩的内容")
         }
     }
 

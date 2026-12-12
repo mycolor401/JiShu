@@ -127,6 +127,9 @@ class TurnState(private val scope: CoroutineScope) {
     /** 上一轮是否被长度上限截断（显示「继续」入口用，下一轮开始时清掉）。 */
     var lastTruncated by mutableStateOf(false)
 
+    /** 上一轮是否因连接中断提前结束：对话区出「继续」按钮用，下一轮开始时清掉。 */
+    var streamBroken by mutableStateOf(false)
+
     /* ---------------- 流式缓冲 ---------------- */
 
     /**
@@ -196,6 +199,7 @@ class TurnState(private val scope: CoroutineScope) {
         progressStepLabel = ""
         turnLimitHit = false
         lastTruncated = false
+        streamBroken = false
         stepPaused = false
         startClock()
     }

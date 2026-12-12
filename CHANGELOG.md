@@ -5,6 +5,86 @@
 
 ## 1.2.8
 
+### 悬浮胶囊改挂无障碍 OVERLAY（code 1318）
+
+**问题**：普通悬浮窗（`TYPE_APPLICATION_OVERLAY`，2038）实测 `mBaseLayer=111000`，
+而状态栏（2000）是 `151000`——胶囊画在状态栏下面，看得见、点不动。
+
+- 胶囊改挂 `TYPE_ACCESSIBILITY_OVERLAY`，借无障碍服务的 `WindowManager` 才能拿到这个类型
+- 无障碍连上/断开时立刻让胶囊切宿主重挂（`CapsuleOverlay.onAccessibilityHostChanged()`），
+  两步都不轮询。断开时必须退回普通悬浮窗，否则会留下一个已经无法接收触摸、
+  却还画在状态栏上的窗口
+- 新增 `runtime/CapsuleGeometry.kt`：坐标运算抽成不依赖 View/WindowManager 的纯函数，
+  挖孔屏居中还做了判定（居中、宽度小于屏宽 1/3、贴顶）以便胶囊避让
+- 新增 `test/runtime/CapsuleGeometryTest.kt`
+
+### daemon 修「虚拟屏镜像主屏」（code 1318）
+
+**这是个致命错误**：原来 `FLAGS` 写的是 `1 | 16 | 64`，注释把 16 说成 `FLAG_OWN_FOCUS`。
+但 `android.jar` 里**根本没有 OWN_FOCUS 这个常量**，16 是 `AUTO_MIRROR`——镜像主屏。
+表现就是虚拟屏里看到的是主屏的套娃。
+
+- 改成 `OWN_CONTENT_ONLY(8)`
+- `PROTO` 从 3 升到 5。**改行为必须同时升版本**：否则 App 升级后 ping 到旧 daemon 仍报 v3
+  被判定「版本匹配」直接复用，新 FLAGS 根本没机会生效——实测装了新包第一次开还是套娃
+- `VdDaemon.java` 与 `VirtualDisplayControl.kt` 两处 PROTO 必须一致
+
+### VdLiveGate：live 推帧的全局闸门（code 1318）
+
+对话页小窗和虚拟屏页都会读同一块屏的 live 双缓冲。两页靠 tab 互斥，但「点小窗放大跳到
+虚拟屏页」的瞬间，旧页 `onDispose` 关推帧与新页 `LaunchedEffect` 开推帧会并发发生。
+若各自裸线程发 `setLive`，关命令后到就会把新页刚开的推帧关掉，新页永远停在「等待画面」。
+
+- 所有开关命令串行到单线程 executor
+- 引用计数表示「还有几个消费者在看」：`count > 0` → `setLive(6,3)`，`count == 0` → `setLive(0)`
+- `acquire` 同步等命令结果（页面要靠它决定走 live 还是命令兜底），`release` 异步提交
+- live 不可用（老 daemon / 文件未就绪）时自动退回命令轮询
+
+### 虚拟屏关闭快一个量级（code 1318）
+
+上一版无条件先 `sleep(250)` 再查，而 `am stack remove` 绝大多数情况下是同步生效的——
+第一次查就已经空了，那 250ms 纯属白等（最坏 3 轮 ＝ 750ms，全花在固定睡眠上）。
+
+改成「立刻查 → 没清干净才短间隔重试」：常见路径 0 次 sleep，最坏 2×120ms。
+
+### 首字节看门狗 + StreamBroken 事件（code 1318）
+
+服务端假活（连接建立但一个 SSE 事件都不推）时，旧代码会一直挂着等。
+
+- `FIRST_BYTE_TIMEOUT_MS = 120s`：一个事件都没到就 `cancel()`，走
+  `IOException` → `Failure` → `StreamBroken`
+- 新增 `AgentEvent.StreamBroken`：用专用事件而不是靠 Notice 文本猜「点继续」四个字——
+  文本一改入口就失效，事件能直接驱动 UI
+- 对话区末尾出现带颜色的「继续 ›」小字，点了走 `engine.resume` 真接上干活，
+  不往输入框塞字也不用再点发送
+- 收到任意事件（含 `reasoning_content` 思考流）即取消看门狗，长思考/长回答不受影响
+
+### 切会话时归档摘要串台（code 1318）
+
+摘要卡只看 `compactDigest` 是否为空。切会话时不清的话，新建/切换会话会带着上一个会话的
+「前 N 条已归档摘要」——新会话明明是空的，欢迎区上方却挂着旧会话的摘要卡。
+
+`SessionState.switchTo` 里清 `compactUpto` / `compactDigest` / `compactArchivedCount` 三件套。
+加载会话时 `reload()` 会重新 `setCompact`，所以这里放心清零，不会丢真正属于该会话的摘要。
+
+### 对话页虚拟屏小窗预览（code 1318）
+
+- 对话页可以开一个虚拟屏小窗预览，默认关——没开虚拟屏时不占对话空间
+- 开关状态持久化（`Prefs.vdPreviewOnChat`），重进 App 保持用户选择
+
+### 输入框内的参数入口（code 1318）
+
+新增 `ParamText`：只有文字和下拉箭头，没有背景与描边。
+
+与 `SwitchChip` 的区别就在这——chip 是「独立控件」画法（底色 + 边框），适合放在顶栏那种
+灰底上；放进白色输入胶囊里再套一层浅灰底，就成了「白块里嵌灰块」，视觉上割裂。
+这里靠文字色 + ▾ 表达可点，点击热区仍有 30dp 高。
+
+### 断网提示（code 1318）
+
+`Prefs.isOnline()`：查 `NET_CAPABILITY_INTERNET` 与 `NET_CAPABILITY_VALIDATED`，
+断线重试时给用户一句准确提示，而不是笼统的「请求失败」。
+
 ### 会话标题改用模型生成（code 1287）
 
 原来用「第一句话截前 18 字」：那只是把提问原样搬过去，`帮我看下这个`、`在吗`、

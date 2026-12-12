@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -210,6 +211,54 @@ internal fun SwitchChip(
     }
 }
 
+/**
+ * 输入框内的参数入口：只有文字和下拉箭头，没有背景与描边。
+ *
+ * 与 [SwitchChip] 的区别就在这——chip 是「独立控件」的画法（底色 + 边框），
+ * 适合放在顶栏那种灰底上；放进白色输入胶囊里再套一层浅灰底，
+ * 就成了「白块里嵌灰块」，视觉上割裂。这里靠文字色 + ▾ 表达可点，
+ * 点击热区仍然有 30dp 高，不用担心点不准。
+ */
+@Composable
+internal fun ParamText(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            color = TextSub,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            /*
+             * label 必须参与 weight 分配（fill=false：短名仍按内容宽）。
+             *
+             * 修「模型名一长整行往上移位」的根因：上一版 label 是普通 Text，
+             * 名字长时它独占内容宽、把 " ▾" 挤到 0 宽——Text 拿到 0 宽会把字符
+             * 竖着折行（每字符一行），高度暴涨十几 dp，ParamText 变高、整行 Row
+             * 被撑高，CenterVertically 重新居中后所有元素错位。
+             * 图一里长名后面的 ▾ 直接消失就是这条路的铁证；图二短名 ▾ 在、所以正常。
+             * weight 让 " ▾" 先量自然宽度、label 拿剩余并省略号：
+             * ▾ 恒可见、高度恒定，行不再随名字长短上下跳。
+             */
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Text(
+            " ▾",
+            color = TextDim,
+            fontSize = 10.sp,
+        )
+    }
+}
+
 /** 把一段文本交给系统分享面板（只分享，不往输入框里塞）。 */
 internal fun shareOut(ctx: android.content.Context, text: String) {
     if (text.isBlank()) return
@@ -241,6 +290,18 @@ internal fun Composer(
     onPreviewImage: (String) -> Unit = {},
     /** 机枢正在跑且输入框为空时，右侧按钮变成「停止」。null 表示当前没在跑。 */
     onCancel: (() -> Unit)? = null,
+    /**
+     * 模型与思考等级 chip。从顶栏移到这里：
+     * 顶栏原来要挤「标题 + 两个 chip + 余额 + 三四颗圆钮」，591px 屏上反复出现
+     * 标题被压成竖排、chip 被 Ellipsis 截断的问题（代码里留过两次回滚记录）。
+     * 参考图的做法是把它们放进输入胶囊的下一行——那里横向空间是整屏宽，
+     * 而且这两个东西本来就是「发之前最后确认的参数」，紧贴发送键更顺。
+     * 传 null 表示没有可用档案配置，整颗 chip 不渲染。
+     */
+    modelLabel: String? = null,
+    onShowModelPick: (() -> Unit)? = null,
+    thinkLabel: String? = null,
+    onShowThinkPick: (() -> Unit)? = null,
 ) {
     val enabled = value.isNotBlank() || atts.isNotEmpty()
     /*
@@ -273,82 +334,112 @@ internal fun Composer(
             }
         }
 
-        // 单胶囊：外圈一个白色圆角容器，加号 / 输入框 / 发送都在它内部。
-        // 输入框自身去掉背景与边框，融进胶囊，只剩里面的文字。
+        /*
+         * 输入胶囊改成「上下两行」：上面整行给文字输入，下面一行放
+         * 加号 / 模型 chip / 思考 chip / 发送。
+         *
+         * 为什么这么排：原来「+ / 输入框 / 发送」挤在一行，输入框只剩中间一条，
+         * 多行文本时可视高度被压得很扁；模型与思考 chip 又占着顶栏。
+         * 现在输入区拿到整屏宽度，参数 chip 落到拇指最顺手的底部一行。
+         */
         Surface(
-            // 26dp 在全高 52dp 的容器上正好是半高，看起来像颗药丸；
-            // 20dp 保留圆润但不至于"太胶囊"，更接近圆角矩形的手感
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(22.dp),
             color = Card,
             shadowElevation = 2.dp,
-            // 键盘弹出时（compact）底部留白从 4dp 加到 16dp：
-            // 输入胶囊原来几乎贴着键盘顶沿，打字时手指容易误触到键盘工具栏；
-            // 留出一指宽的空隙，视觉上也更像「悬浮在键盘上方」而不是嵌在键盘里。
             modifier = Modifier.fillMaxWidth()
-                .padding(top = if (compact) 8.dp else 8.dp, bottom = if (compact) 16.dp else 8.dp),
+                .padding(top = 8.dp, bottom = if (compact) 16.dp else 8.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
-                verticalAlignment = Alignment.Bottom,
-            ) {
-                Box(
-                    Modifier.size(42.dp).clip(CircleShape).clickable { onAdd() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Add,
-                        contentDescription = "添加附件",
-                        tint = TextSub,
-                        modifier = Modifier.size(23.dp),
-                    )
-                }
-                /*
-                 * 内边距是「能给手指留出位置」的前提，不是纯装饰。
-                 *
-                 * 原来输入框是 weight(1f) 直接顶到两侧按钮边上，文字与「+」「发送」
-                 * 之间只隔一个 0dp 的缝 —— 长文本要挪光标时，手指往行首/行尾点
-                 * 很容易落在按钮上，表现就是「想换光标却误触了添加附件或发送」。
-                 *
-                 * 水平 12dp：大于手指接触面（～9mm）的一半，手抖也不会越界到按钮；
-                 * 垂直 9dp：多行时首行不贴胶囊上沿，末行不贴下沿，光标更好点中。
-                 *
-                 * 不能只在外层 Row 上加 padding —— 那只是把三个元素整体往中间挤，
-                 * 文字与按钮之间的相对间距不变，误触照旧。
-                 */
+            /*
+             * 文字左边距 16dp（18dp 试后偏多，回调 2dp）。
+             * 其余一律保持 1304 那版原样（top8/bottom2、heightIn 44dp），
+             * 不做任何包裹或居中改造。
+             */
+            Column(Modifier.fillMaxWidth()) {
                 BasicTextFieldLike(
                     value = value,
                     onChange = onChange,
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 42.dp)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
                 )
-                Surface(
-                    shape = CircleShape,
-                    color = when {
-                        showStop -> Accent
-                        enabled -> Accent
-                        else -> Color.Transparent
-                    },
-                    modifier = Modifier.size(42.dp).clickable(enabled = enabled || showStop) {
-                        if (showStop) onCancel?.invoke() else onSend()
-                    },
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (showStop) {
-                            // 停止：实心方块，形状上和「发送↑」一眼能分开
-                            Box(
-                                Modifier
-                                    .size(14.dp)
-                                    .background(Color.White, RoundedCornerShape(3.dp))
-                            )
-                        } else {
-                            Icon(
-                                Icons.Filled.ArrowUpward,
-                                contentDescription = "发送",
-                                tint = if (enabled) Color.White else TextDim,
-                                modifier = Modifier.size(21.dp),
-                            )
+                    /*
+                     * 底行顺序固定：加号 → 模型 → 思考 → 发送。
+                     * 文字区取消了水平内边距，所以这一行的按钮自己留一点边距，
+                     * 否则圆形按钮会直接贴住胶囊弧边。
+                     */
+                    Box(
+                        Modifier
+                            .padding(start = 5.dp, top = 2.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .clickable { onAdd() },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Filled.Add,
+                            contentDescription = "添加附件",
+                            tint = TextSub,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    // 模型 / 思考不再套背景胶囊：直接是「文字 + ▾」，
+                    // 融进输入框这一行，视觉上属于输入区而不是三个独立控件。
+                    if (modelLabel != null && onShowModelPick != null) {
+                        // 间距 4→6：模型离加号太近，拉开一点
+                        Spacer(Modifier.width(6.dp))
+                        ParamText(
+                            modelLabel,
+                            Modifier.widthIn(max = 140.dp).padding(top = 2.dp),
+                            onClick = onShowModelPick,
+                        )
+                    }
+                    if (thinkLabel != null && onShowThinkPick != null) {
+                        Spacer(Modifier.width(16.dp))
+                        ParamText(thinkLabel, Modifier.padding(top = 2.dp), onClick = onShowThinkPick)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = CircleShape,
+                        color = when {
+                            showStop -> Accent
+                            enabled -> Accent
+                            else -> Color.Transparent
+                        },
+                        modifier = Modifier
+                            .padding(end = 5.dp)
+                            /*
+                             * 向上提 4dp（用户确认的位置）。
+                             * 用 offset 而不是 padding：offset 只改绘制位置、不参与测量，
+                             * 行高和各元素间距一个都不动；换成 padding(bottom) 会把
+                             * 自身撑高、连带整行重新居中，等于又把别的元素推下去。
+                             */
+                            .offset(y = (-4).dp)
+                            .size(40.dp)
+                            .clickable(enabled = enabled || showStop) {
+                            if (showStop) onCancel?.invoke() else onSend()
+                        },
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (showStop) {
+                                // 停止：实心方块，形状上和「发送↑」一眼能分开
+                                Box(
+                                    Modifier
+                                        .size(13.dp)
+                                        .background(Color.White, RoundedCornerShape(3.dp))
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Filled.ArrowUpward,
+                                    contentDescription = "发送",
+                                    tint = if (enabled) Color.White else TextDim,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -372,6 +463,15 @@ private fun BasicTextFieldLike(
         cursorBrush = SolidColor(Accent),
         maxLines = 5,
         decorationBox = { inner ->
+            /*
+             * 这里绝对不能用 Modifier.fillMaxSize()。
+             *
+             * 1303 踩过的坑：给它 fillMaxSize 后，Box 会吃下父级给的**最大高度**
+             * （输入区在 Column 里是非权重子项，拿到的是整屏剩余高度），
+             * 输入框当场被撑成整屏大白块。decorationBox 只该按内容高度走。
+             * 垂直居中本来就成立：外层 heightIn(min=44) 把最小高度约束传下来，
+             * Box 会 respect 这个最小约束并按 CenterStart 居中内容。
+             */
             Box(contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) {
                     Text(
@@ -455,7 +555,7 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
-        shape = RoundedCornerShape(20.dp),
+        shape = CardShape,
         title = { Text("本会话用量", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
@@ -621,7 +721,7 @@ internal fun AttachmentDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
+        shape = CardShape,
         title = {
             Text("添加内容", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
         },

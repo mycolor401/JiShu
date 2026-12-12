@@ -189,7 +189,6 @@ internal fun SessionDialog(
      * 让它认识 Prefs 会把「模型档案在哪」这件事散到 UI 各处。
      */
     modelNameOf: (String) -> String,
-    onCompact: () -> Unit,
     onNew: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -208,7 +207,7 @@ internal fun SessionDialog(
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
+        shape = CardShape,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("会话", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -315,6 +314,7 @@ internal fun SessionDialog(
                                                 text = { Text("绑定角色", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; bindingId = s.id },
                                             )
+                                            // 导出每行对应的会话（三点菜单里的「导出当前会话」导的是当前这条，两者不冲突）
                                             DropdownMenuItem(
                                                 text = { Text("导出", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; onExport(s.id) },
@@ -336,12 +336,7 @@ internal fun SessionDialog(
             TextButton(onClick = onNew) { Text("新建会话", color = AccentDeep, fontSize = 13.sp) }
         },
         dismissButton = {
-            Row {
-                TextButton(onClick = { onCompact(); onClose() }) {
-                    Text("压缩上下文", color = AccentDeep, fontSize = 13.sp)
-                }
-                TextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
-            }
+            TextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
         },
     )
 
@@ -349,6 +344,8 @@ internal fun SessionDialog(
         if (renamingId != null) {
             AlertDialog(
                 onDismissRequest = { renamingId = null },
+                containerColor = Card,
+                shape = CardShape,
                 title = { Text("重命名会话", fontSize = 15.sp) },
                 text = {
                     OutlinedTextField(
@@ -377,6 +374,8 @@ internal fun SessionDialog(
         if (bindingId != null) {
             AlertDialog(
                 onDismissRequest = { bindingId = null },
+                containerColor = Card,
+                shape = CardShape,
                 title = { Text("会话绑定角色", fontSize = 15.sp) },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {

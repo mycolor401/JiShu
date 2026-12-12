@@ -363,9 +363,11 @@ internal fun MessageList(
         // 而不是只在提示条里让用户自己去想该说什么。
         // 轮次上限、长度截断都走同一个入口：续跑不新增用户消息，历史里不会多出一条「继续」
         val last = state.session.messages.lastOrNull()
-        if (!state.turn.busy && (state.turn.turnLimitHit || state.turn.lastTruncated) && last != null &&
-            last.role == Role.ASSISTANT && last.text.isNotBlank()
+        if (!state.turn.busy && (state.turn.turnLimitHit || state.turn.lastTruncated || state.turn.streamBroken) &&
+            last != null && last.role == Role.ASSISTANT && last.text.isNotBlank()
         ) {
+            // 断线（streamBroken）也走同一入口：continueWriting → engine.resume 真接上干活，
+            // 不进输入框、不新增用户消息。
             item { ContinueRow(onContinue = { state.continueWriting() }) }
         }
     }

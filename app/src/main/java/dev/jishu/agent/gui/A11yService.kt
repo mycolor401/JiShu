@@ -27,6 +27,10 @@ class A11yService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        // 悬浮胶囊要借这个服务的 WindowManager 才能拿到 TYPE_ACCESSIBILITY_OVERLAY：
+        // 普通悬浮窗在状态栏下面，画上去看得见、点不动。连上后立刻让胶囊切宿主重挂，
+        // 断掉时同理退回普通悬浮窗（在 onDestroy 里），两步都不轮询。
+        runCatching { dev.jishu.agent.runtime.CapsuleOverlay.onAccessibilityHostChanged() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -45,6 +49,9 @@ class A11yService : AccessibilityService() {
 
     override fun onDestroy() {
         if (instance === this) instance = null
+        // 服务没了，无障碍 overlay 的 token 也就失效：让胶囊退回普通悬浮窗，
+        // 否则会留下一个已经无法接收触摸、却还画在状态栏上的窗口。
+        runCatching { dev.jishu.agent.runtime.CapsuleOverlay.onAccessibilityHostChanged() }
         super.onDestroy()
     }
 

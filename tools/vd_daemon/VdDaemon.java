@@ -64,17 +64,34 @@ public final class VdDaemon {
      * App 侧 ping 会校验这个版本号：对不上就说明跑的是旧版 daemon，
      * 必须杀掉重起，否则会出现「App 用新协议、daemon 用老逻辑」的诡异问题
      * （实测踩过一次：新建的逻辑没生效，因为复用了上一个版本还在跑的 daemon）。
+     *
+     * v4：FLAGS 从 AUTO_MIRROR(16) 改成 OWN_CONTENT_ONLY(8)。改行为必须同时升 PROTO，
+     * 否则 App 升级后 ping 到旧 daemon 仍报 v3 被判定"版本匹配"，直接复用那个还在
+     * 镜像主屏的旧进程——新 FLAGS 根本没机会生效（实测：装了新包第一次开还是套娃）。
      */
-    private static final int PROTO = 3;
+    private static final int PROTO = 5;
 
     /*
-     * VirtualDisplay 标志位。这几个常量在 android.jar 里是 @hide，只能写字面量：
-     *   FLAG_PUBLIC(1)          让 AccessibilityManagerService.isValidDisplay() 认这块屏，
-     *                           否则读不到控件树（overlay 屏就是因此永久不可用）
-     *   FLAG_OWN_FOCUS(16)      屏上的应用能拿到焦点，输入事件才不会被主屏吃掉
-     *   FLAG_SUPPORTS_TOUCH(64) 声明支持触摸，input 注入才落在这个 display 上
+     * VirtualDisplay 标志位。常量值以 android.jar 里的 DisplayManager 为准（javap 可查）：
+     *   VIRTUAL_DISPLAY_FLAG_PUBLIC            = 1
+     *   VIRTUAL_DISPLAY_FLAG_PRESENTATION      = 2
+     *   VIRTUAL_DISPLAY_FLAG_SECURE            = 4
+     *   VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY  = 8
+     *   VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR       = 16
+     *
+     * 【曾经的致命错误，别改回去】原来写的是 1 | 16 | 64，注释把 16 说成 FLAG_OWN_FOCUS。
+     * 但 android.jar 里**根本没有 OWN_FOCUS 这个常量**，16 是 AUTO_MIRROR —— 镜像主屏。
+     * 后果：这块屏一直在镜子式复制主屏，而不是跑自己的应用。主屏显示「虚拟屏」预览页时，
+     * 预览抓到的正是镜像回来的自己，于是画面无限自我嵌套（实测 mFlags=81、mDisplayIdToMirror=0）。
+     * 这不是刷新或截图逻辑的问题，改任何 App 侧代码都没用。
+     *
+     * 现在用：
+     *   PUBLIC(1)            让 AccessibilityManagerService.isValidDisplay() 认这块屏，
+     *                        否则读不到控件树
+     *   OWN_CONTENT_ONLY(8)  只显示显式投到这块屏上的应用（am start --display N），不再镜像主屏
+     *   SUPPORTS_TOUCH(64)   声明支持触摸，input 注入才会落在这个 display 上
      */
-    private static final int FLAGS = 1 | 16 | 64;
+    private static final int FLAGS = 1 | 8 | 64;
 
     private static final int MAX_W = 3840;
     private static final int MAX_H = 3840;
@@ -123,6 +140,21 @@ public final class VdDaemon {
     private static volatile int liveScale = 3;
     private static volatile long liveSeq = 0;
 
+    /**
+     * 最后一帧缓存（按 liveScale 档位存）。
+     *
+     * 为什么必须有（实测）：FLAGS 改成 OWN_CONTENT_ONLY 后，虚拟屏上的应用**静止时
+     * SurfaceFlinger 不再合成新帧**，ImageReader 队列是空的。连发 6 次 shot 全
+     * "ok noframe"，点一下屏立刻出帧，再静止又没了——用户表现就是
+     * 「投了应用却一直取帧中 / 退出重进变占位」。
+     * 镜像模式下没这问题，是因为主屏一直在变、持续产帧。
+     *
+     * 所以取不到新帧时回落这份缓存：画面停在最后一帧，而不是变空白。
+     * live 线程同理：没新帧就不写盘（索引不变 → App 侧 seq 不变 → 跳过重绘），
+     * 静止时零 IO，既不卡也不费电。
+     */
+    private static volatile Frame lastFrame;
+
     private static void startLiveThread() {
         Thread t = new Thread(new Runnable() {
             public void run() {
@@ -135,13 +167,18 @@ public final class VdDaemon {
                             continue;
                         }
                         int gap = 1000 / Math.max(1, fps);
-                        Image img = grab();
+                        // 短等待：live 每帧都来取，等 600ms 会把 reader 长时间占住，
+                        // 与 App 的 shot 命令互相抢帧（实测静止时表现为整轮空转+卡顿）。
+                        Image img = grab(120);
                         if (img == null) {
+                            // 屏幕静止没新帧：**不写盘**，保持上一次索引。
+                            // App 读到 seq 不变就跳过重绘，画面自然停在最后一帧。
                             Thread.sleep(Math.max(30, gap));
                             continue;
                         }
                         try {
                             Frame f = copyFrame(img, liveScale);
+                            lastFrame = f;
                             // 只写「索引没指的那块」：buf 就是要写的块
                             writeFrameFile(new File(dir, "f" + buf + ".raw"), f);
                             // 写完才切索引（rename 原子），读者不会读到半帧
@@ -467,7 +504,19 @@ public final class VdDaemon {
                         // 会互相把对方的 buffer 抢走，表现为截图偶发没有帧
                         if (System.currentTimeMillis() - lastGrabAt < 1500) continue;
                         Image img = r.acquireLatestImage();
-                        if (img != null) img.close();
+                        if (img == null) continue;
+                        /*
+                         * 丢帧前必须先存一份。
+                         * 上一版这里直接 close 丢掉：静止屏只有那一帧，被 drain 吃掉后
+                         * 队列就彻底空了，shot 永远 noframe——这正是「投完应用变占位」的
+                         * 直接推手之一。存进 lastFrame 后，丢的是队列里的旧 buffer，
+                         * 缓存里仍留着可显示的最后一帧。
+                         */
+                        try {
+                            lastFrame = copyFrame(img, liveScale > 0 ? liveScale : 3);
+                        } catch (Throwable ignored) {
+                        }
+                        img.close();
                     } catch (Throwable ignored) {
                     }
                 }
@@ -649,9 +698,17 @@ public final class VdDaemon {
             if (out == null) return "err binary on file channel unsupported";
             int scale = clamp(num(p.length > 1 ? p[1] : null, 1), 1, 8);
             Image img = grab();
-            if (img == null) return "ok noframe";
+            if (img == null) {
+                Frame c = lastFrame;
+                if (c == null) return "ok noframe";
+                writeLine(out, "ok frame " + c.w + " " + c.h + " " + c.stridePx + " " + c.data.length);
+                out.write(c.data);
+                out.flush();
+                return null;
+            }
             try {
                 Frame f = copyFrame(img, scale);
+                lastFrame = f;
                 writeLine(out, "ok frame " + f.w + " " + f.h + " " + f.stridePx + " " + f.data.length);
                 out.write(f.data);
                 out.flush();
@@ -670,9 +727,23 @@ public final class VdDaemon {
              */
             int scale = clamp(num(p.length > 2 ? p[2] : null, 2), 1, 8);
             Image img = grab();
-            if (img == null) return "ok noframe";
+            if (img == null) {
+                // 静止屏没新帧 → 回落最后一帧缓存，别让用户看空白
+                Frame c = lastFrame;
+                if (c == null) return "ok noframe";
+                FileOutputStream fo2 = new FileOutputStream(new File(p[1]));
+                try {
+                    fo2.write(("JVD1\n" + c.w + " " + c.h + " " + c.stridePx + " " + c.data.length + "\n").getBytes("UTF-8"));
+                    fo2.write(c.data);
+                    fo2.flush();
+                } finally {
+                    fo2.close();
+                }
+                return "ok raw " + c.w + " " + c.h + " " + c.stridePx + " " + c.data.length;
+            }
             try {
                 Frame f = copyFrame(img, scale);
+                lastFrame = f;
                 FileOutputStream fo = new FileOutputStream(new File(p[1]));
                 try {
                     fo.write(("JVD1\n" + f.w + " " + f.h + " " + f.stridePx + " " + f.data.length + "\n").getBytes("UTF-8"));
@@ -749,6 +820,8 @@ public final class VdDaemon {
     // ------------------------------------------------------------------ 屏操作
 
     private static void applySize(int w, int h, int dpi) throws Exception {
+        // 换尺寸/换屏：旧帧的宽高已经不对，必须丢缓存，否则会画花
+        lastFrame = null;
         ImageReader old = reader;
         // 尺寸变了必须换 reader：ImageReader 的宽高在构造后不可改
         ImageReader nr = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);

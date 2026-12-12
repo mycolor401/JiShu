@@ -149,23 +149,22 @@ fun JiShuApp(state: AppState) {
                                     interactionSource = interaction,
                                     indication = null,
                                 ) { navTo(i) }
-                                .padding(vertical = 2.dp),
+                                .padding(vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             // 不再用浅绿胶囊包住图标：选中态只靠颜色与字重区分，
                             // 与参考图一致，也让底部保持「图标浮在背景上」的干净感
+                            /*
+                             * 只留图标、删掉下面的文字标签（用户要求）。
+                             * contentDescription 必须保留：TalkBack 靠它念出「对话/终端/能力/设置」，
+                             * 删了文字不等于删无障碍。
+                             * 尺寸维持 22dp 不动（用户明确要求不要放大）。
+                             */
                             Icon(
                                 t.icon,
                                 contentDescription = t.label,
                                 tint = if (selected) AccentDeep else TextDim,
                                 modifier = Modifier.size(22.dp),
-                            )
-                            Text(
-                                t.label,
-                                color = if (selected) AccentDeep else TextDim,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                modifier = Modifier.padding(top = 3.dp),
                             )
                         }
                     }

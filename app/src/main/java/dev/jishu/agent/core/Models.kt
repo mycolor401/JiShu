@@ -213,6 +213,12 @@ sealed class AgentEvent {
     ) : AgentEvent()
     /** 单步模式下：一批工具执行完，等用户点「继续」再请求下一轮模型 */
     data object StepPaused : AgentEvent()
+    /**
+     * 流式连接在完成前断开（网络断 / 服务端提前关流 / 首字节看门狗掐断假活）。
+     * 用专用事件而不是靠 Notice 文本猜「点「继续」」四个字：文本一改入口就失效，
+     * 事件能直接驱动 UI 在对话区显示带颜色的「继续」小字。断线前已产出的内容引擎已落盘。
+     */
+    data class StreamBroken(val reason: String) : AgentEvent()
     data object LoopEnd : AgentEvent()
 }
 

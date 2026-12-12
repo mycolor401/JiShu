@@ -417,8 +417,12 @@ object VirtualDisplayControl {
      * 为什么需要：daemon 是独立进程，App 升级后旧的 daemon 可能还活着。
      * 如果不校验版本，App 会直接复用旧 daemon，而旧 daemon 不认识新命令
      * （实测踩过：新逻辑全都"没生效"，因为跑的还是上一版 daemon）。
+     *
+     * v4：daemon 的 FLAGS 由 AUTO_MIRROR(16) 改为 OWN_CONTENT_ONLY(8)。改行为必须升版本，
+     * 否则升级后 ping 到旧 daemon 报 v3 仍匹配、被复用 → 镜像主屏的旧进程还在跑，
+     * 新 FLAGS 永不生效（实测装新包第一次开仍套娃）。两处 PROTO 必须与 VdDaemon.java 一致。
      */
-    private const val PROTO = 3
+    private const val PROTO = 5
 
     /**
      * daemon 是否可通信，且协议版本匹配。
@@ -997,9 +1001,16 @@ object VirtualDisplayControl {
          * 写操作一律主动失效，不靠 TTL 兜底 —— 这是 scanStacks 缓存的基本约定。
          */
         invalidateStackCache()
-        // 给它一点时间真正移除，再确认一次；还有残留就补一刀
-        repeat(3) {
-            Thread.sleep(250)
+        /*
+         * 「关闭卡顿」的直接来源：上一版无条件先 sleep(250) 再查，
+         * 而 am stack remove 绝大多数情况下是同步生效的——第一次查就已经空了，
+         * 那 250ms 纯属白等（最坏 3 轮 = 750ms，全花在固定睡眠上）。
+         *
+         * 改成「立刻查 → 没清干净才短间隔重试」：常见路径 0 次 sleep，
+         * 最坏 2×120ms，比原来快一个量级，同时保留补刀语义不变。
+         */
+        repeat(3) { attempt ->
+            if (attempt > 0) Thread.sleep(120)
             val left = scanStacks(rt, null).filter { it.second == displayId }.map { it.first }.distinct()
             if (left.isEmpty()) return ids
             for (id in left) rt.shell("am stack remove $id", true, 25, null)

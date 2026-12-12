@@ -80,6 +80,10 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
@@ -176,24 +180,21 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.key
 import android.graphics.Bitmap
 
-/** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
-
-/** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
+/** 列表末尾的「继续」入口：带颜色可点击小字，点了走 engine.resume 真接上干活。 */
 @Composable
 internal fun ContinueRow(onContinue: () -> Unit) {
+    // 按用户要求：带颜色的可点击「小字」，不要边框胶囊和图标。
+    // 点击走 continueWriting → engine.resume 真续写——不往输入框塞字，也不用用户再点发送。
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        Row(
-            Modifier
-                .clip(RoundedCornerShape(50))
-                .border(1.dp, Line, RoundedCornerShape(50))
+        Text(
+            "继续 ›",
+            color = Accent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier
                 .clickable { onContinue() }
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Filled.ArrowUpward, null, tint = Accent, modifier = Modifier.size(13.dp))
-            Spacer(Modifier.width(5.dp))
-            Text("继续", color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        }
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
     }
 }
 
@@ -202,6 +203,8 @@ internal fun ContinueRow(onContinue: () -> Unit) {
 fun ChatScreen(state: AppState) {
     // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
     var attachMenu by remember { mutableStateOf(false) }
+    // 对话页虚拟屏预览开关：持久化到 Prefs，重进 App 保持用户选择
+    var vdPreviewOn by remember { mutableStateOf(state.prefs.vdPreviewOnChat) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val attachDir = remember { File(ctx.filesDir, "attachments") }
@@ -530,12 +533,18 @@ fun ChatScreen(state: AppState) {
     Column(Modifier.fillMaxSize()) {
         ChatHeader(
             state = state,
-            onShowModelPick = { showModelPick = true },
-            onShowThinkPick = { showThinkPick = true },
             onShowSessions = { showSessions = true },
             onAddTask = { showAddTask = true },
             onShowUsageDetail = { showUsageDetail = true },
+            vdPreviewOn = vdPreviewOn,
+            onToggleVdPreview = {
+                vdPreviewOn = !vdPreviewOn
+                state.prefs.vdPreviewOnChat = vdPreviewOn
+            },
         )
+
+        // 虚拟屏预览不再插在这里：插在 Column 里会占一行高度、把消息挤下去
+        // （用户反馈「占用太大」）。改到下面 Box 层做贴边悬浮窗。
 
         // 任务面板固定在消息列表上方：对话翻滚后也能看到做到第几步。
         // 不塞进气泡里，是因为它是「当前状态」而不是某一条历史消息。
@@ -587,6 +596,9 @@ fun ChatScreen(state: AppState) {
         // 插话的操作行已移到消息流里那条待发气泡下方（见 PendingBubble），
         // 输入框上方不再重复渲染一行提示。
 
+        // 读 configVersion：切换档案后这两行要跟着重组（prefs 本身不是 Compose 状态）
+        val chatCfgVer = state.shell.configVersion
+        val chatHasProfiles = chatCfgVer >= 0 && state.prefs.profiles.isNotEmpty()
         Composer(
             value = state.composer.chatInput,
             onChange = { state.composer.chatInput = it },
@@ -611,8 +623,19 @@ fun ChatScreen(state: AppState) {
             onCancel = if (state.turn.busy) {
                 { state.shell.showStopConfirm = true }
             } else null,
+            modelLabel = if (chatHasProfiles) state.currentModelName() else null,
+            onShowModelPick = { showModelPick = true },
+            thinkLabel = if (chatHasProfiles) "思考：" + thinkLabel(state.prefs.thinkingLevel) else null,
+            onShowThinkPick = { showThinkPick = true },
         )
         }
+    }
+
+    // 虚拟屏悬浮缩略图：贴左边缘、可上下拖动、位置持久化。
+    // 必须挂在 Box 层而不是 Column 里——插进消息流会占掉一行高度，把内容整体挤下去
+    // （用户反馈「占用太大」）。悬浮在边缘只挡一条窄边，不改变布局。
+    if (vdPreviewOn) {
+        VdChatPreview(state, onOpenFull = { state.shell.tabRequest = 7 })
     }
 
     // 一键回顶/回底：长对话翻历史时不用手动滑半天。右侧居中一列两个小圆钮，
@@ -696,8 +719,8 @@ fun ChatScreen(state: AppState) {
         AlertDialog(
             onDismissRequest = { state.shell.showStopConfirm = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("停止这一轮？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            shape = CardShape,
+            title = { Text("停止这一轮？", color = Danger, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
                     "已经执行过的步骤会保留在会话记录里，但这一轮不会继续往下跑。" +
@@ -726,7 +749,7 @@ fun ChatScreen(state: AppState) {
         AlertDialog(
             onDismissRequest = { showModelPick = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = { Text("本会话模型", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
@@ -906,7 +929,7 @@ fun ChatScreen(state: AppState) {
         AlertDialog(
             onDismissRequest = { showThinkPick = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = { Text("思考等级", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -990,7 +1013,7 @@ fun ChatScreen(state: AppState) {
         AlertDialog(
             onDismissRequest = { filePreview = null },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = CardShape,
             title = {
                 Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
@@ -1041,7 +1064,6 @@ fun ChatScreen(state: AppState) {
                     ?: state.prefs.activeProfile
                 if (m.isNotBlank() && m != prof.model) "${prof.name} · $m" else prof.name
             },
-            onCompact = { showSessions = false; state.compressNow() },
             onNew = { showSessions = false; state.newSession() },
             onClose = { showSessions = false },
         )
@@ -1054,7 +1076,7 @@ fun ChatScreen(state: AppState) {
         AlertDialog(
             onDismissRequest = { showAddTask = false },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = CardShape,
             title = {
                 Text("添加未来任务", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             },
@@ -1088,19 +1110,22 @@ fun ChatScreen(state: AppState) {
 @Composable
 internal fun ChatHeader(
     state: AppState,
-    onShowModelPick: () -> Unit,
-    onShowThinkPick: () -> Unit,
     onShowSessions: () -> Unit,
     onAddTask: () -> Unit,
     /** 点副标题上的 token 数字：打开用量明细。弹窗状态在 ChatScreen 里，故以回调下传 */
     onShowUsageDetail: () -> Unit,
+    vdPreviewOn: Boolean,
+    onToggleVdPreview: () -> Unit,
 ) {
-    // 模型与思考等级并到标题行里（余额两侧），正文少占一行空白。
-    // 读一下 configVersion，切换后这里才会跟着重组（prefs 本身不是 Compose 状态）。
-    val cfgVer = state.shell.configVersion
-    val hasProfiles = cfgVer >= 0 && state.prefs.profiles.isNotEmpty()
     // 余额只有提供公开余额接口的厂商才有值，没有的话不占位、不留空档
     val showBalance = state.balanceState.balanceSupported() && (state.balanceState.balance != null || state.balanceState.balanceLoading)
+    // 当前会话标题：titleTrailing 显示 + 删除确认弹窗复用同一份
+    val currentSessionTitle = state.sessionMetas
+        .firstOrNull { it.id == state.session.sessionId }
+        ?.title
+        ?.takeIf { it.isNotBlank() }
+    // 快捷删除当前会话的二次确认（不可逆且连 git 分支一起清）
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     JHeader(
         title = "对话",
         // 副标题只写「现在需要用户知道的那一件事」。
@@ -1163,15 +1188,25 @@ internal fun ChatHeader(
         // 两个 chip 水平并列：上一版用 Column 把余额塞在模型 chip 下面，
         // Column 高度变成 chip+余额，底部对齐时整个 chip 组被顶高、标题反被压低，
         // 和另外三页的标题位置对不上。余额改放副标题行（见 subtitleTrailing）。
+        // 模型 / 思考 chip 已从顶栏移到输入胶囊内（见 Composer），
+        // 标题行腾出来的位置放「当前会话标题」：小字、无背景、融进标题栏，
+        // 点一下打开会话列表切换——比藏在三点菜单里好找。
         titleTrailing = {
-            if (hasProfiles) {
-                // 模型 chip 拿弹性空间（fill=false：内容短就不撑满），思考 chip 保持自然宽。
-                // 绑了子模型后模型 chip 文案是「buddy · qwenwork/flash」这种长串，
-                // 两个 chip 都不给 weight 时会互相抢空间、把标题「对话」压成竖排两行（实测截图）。
-                // 现在长文案由模型 chip 独自 Ellipsis 截断吸收，标题寸土不失。
-                SwitchChip(state.currentModelName(), Modifier.weight(1f, fill = false)) { onShowModelPick() }
-                Spacer(Modifier.width(7.dp))
-                SwitchChip("思考：" + thinkLabel(state.prefs.thinkingLevel)) { onShowThinkPick() }
+            if (currentSessionTitle != null) {
+                Text(
+                    currentSessionTitle + " ▾",
+                    color = TextSub,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    // JHeader 标题行本身有 12dp 的 Spacer；这里再加 8dp，
+                    // 让小字会话标题离「对话」大字松一点，不贴在一起。
+                    // 长标题处理保持原样：widthIn(max=160) + 单行 + 省略号，不撑爆顶栏。
+                    modifier = Modifier
+                        .padding(start = 8.dp, bottom = 3.dp)
+                        .widthIn(max = 160.dp)
+                        .clickable { onShowSessions() },
+                )
             }
         },
         // 副标题行只放「状态 + 一个数字」：余额带「¥」是完整单位，占先位；
@@ -1190,36 +1225,100 @@ internal fun ChatHeader(
                 state.continueStep()
             }
         }
-        // 停止入口只保留一个：输入框右侧按钮（输入框为空时它变成「停止」），
-        // 顶栏再放一个圆图标就是同一件事给两个入口（实测两个都出现，样式还不一致）。
-        // 顶栏这里只在「单步暂停」时给「继续」，运行中不再重复。
-        // 分支隔离：项目对话才有「合并回主对话 / 回退版本」入口
-        if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
-            JIconButton(Icons.Outlined.Hub, "合并到主对话", modifier = Modifier.padding(start = 8.dp)) {
-                state.mergeCurrentToMain()
-            }
-            JIconButton(Icons.Outlined.Refresh, "回退版本", modifier = Modifier.padding(start = 8.dp)) {
-                state.git.showRollback = true
-            }
+        // 新建对话：原来藏在「会话」弹窗里要多点一下，笔是通用符号，直接给到顶栏。
+        JIconButton(Icons.Outlined.Edit, "新对话", modifier = Modifier.padding(start = 8.dp)) {
+            state.newSession()
         }
-        // 任务入口只在「一条任务都没有」时出现：那时面板整块不渲染，
-        // 这个图标就是打开「添加任务 / 添加未来任务」对话框的唯一入口。
-        // 有任务时面板本身就在消息列表上方，顶栏不再重复给第二个入口。
-        if (state.session.tasks.isEmpty()) {
-            // 样式与会话图标保持一致：白底圆钮 + 灰符号 + 细描边。
-            // 之前给的是 AccentSoft 浅青底 + Accent 青符号，和右边白底的会话钮
-            // 并排放着像两个不同层级的控件，用户会以为任务钮是「已选中」状态。
+        /*
+         * 其余低频操作收进三点菜单。
+         *
+         * 原来顶栏平铺「继续 / 合并 / 回退 / 任务 / 预览 / 会话」最多六颗圆钮，
+         * 分支隔离时把标题挤到没地方放（代码里留过「标题被压成竖排两行」的回滚记录）。
+         * 现在只剩笔 + 三点两颗，其余按项出现条件收进菜单。
+         */
+        var menuOpen by remember { mutableStateOf(false) }
+        Box {
             JIconButton(
-                Icons.Outlined.Schedule,
-                "任务",
+                Icons.Outlined.MoreVert,
+                "更多",
                 modifier = Modifier.padding(start = 8.dp),
-            ) { onAddTask() }
+            ) { menuOpen = true }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                /*
+                 * 顺序（用户 1315 指定）：添加任务 → 压缩上下文 → 虚拟屏预览
+                 * → 条件项（合并/回退，主对话不显示）→ 导出当前会话 → 删除当前会话。
+                 * 「暂时不显示」的条件项排在虚拟屏预览后面，出现时也不打乱固定项的顺序。
+                 * 「历史会话」入口已移到顶栏的当前会话标题，这里不再重复。
+                 */
+                // 任务入口：一条任务都没有时面板整块不渲染，菜单就是唯一入口
+                if (state.session.tasks.isEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("添加任务", fontSize = 14.sp) },
+                        onClick = { menuOpen = false; onAddTask() },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("压缩上下文", fontSize = 14.sp) },
+                    onClick = { menuOpen = false; state.compressNow() },
+                )
+                DropdownMenuItem(
+                    text = { Text(if (vdPreviewOn) "关闭虚拟屏预览" else "虚拟屏预览", fontSize = 14.sp) },
+                    onClick = { menuOpen = false; onToggleVdPreview() },
+                )
+                // 分支隔离：项目对话才有「合并回主对话 / 回退版本」，主对话不显示。
+                if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
+                    DropdownMenuItem(
+                        text = { Text("合并到主对话", fontSize = 14.sp) },
+                        onClick = { menuOpen = false; state.mergeCurrentToMain() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("回退版本", fontSize = 14.sp) },
+                        onClick = { menuOpen = false; state.git.showRollback = true },
+                    )
+                }
+                // 导出当前会话：与下面的「删除」同属对当前会话的操作，挨着放。
+                DropdownMenuItem(
+                    text = { Text("导出当前会话", fontSize = 14.sp) },
+                    onClick = { menuOpen = false; state.exportSession(state.session.sessionId) },
+                )
+                // 快捷删除当前会话：不可逆且会连 git 分支、工作副本一起清，
+                // 所以这里只打开确认弹窗，不直接删。放在菜单最末，避免误触。
+                DropdownMenuItem(
+                    text = { Text("删除当前会话", fontSize = 14.sp, color = Danger) },
+                    onClick = { menuOpen = false; showDeleteConfirm = true },
+                )
+            }
         }
-        // 会话入口只留一个：列表 / 搜索 / 切换 / 导出 / 新建 都在同一个弹窗里，
-        // 不再让「历史会话」和「新会话」两个按钮抢同一件事。
-        JIconButton(Icons.Outlined.ChatBubbleOutline, "会话", modifier = Modifier.padding(start = 8.dp)) {
-            onShowSessions()
-        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("删除当前会话？", color = Danger, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "会删除「${currentSessionTitle ?: "当前会话"}」的全部消息，并清理它的 git 分支与工作副本，" +
+                        "删除后无法恢复。",
+                    color = TextSub,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteConfirm = false
+                    state.removeSession(state.session.sessionId)
+                }) {
+                    Text("删除", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("取消", color = TextSub, fontSize = 13.sp)
+                }
+            },
+        )
     }
 }
 
@@ -1231,7 +1330,9 @@ internal fun RollbackDialog(state: AppState, onDismiss: () -> Unit) {
     val commits = remember(state.session.sessionId) { state.gitLog() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("回退到历史版本") },
+        containerColor = Card,
+        shape = CardShape,
+        title = { Text("回退到历史版本", color = Danger) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
@@ -1315,22 +1416,22 @@ internal fun EmptyState(
     configured: Boolean = true,
     onOpenSettings: () -> Unit = {},
 ) {
-    Column(Modifier.fillMaxWidth().padding(top = 26.dp)) {
+    Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             color = AccentSoft,
-            modifier = Modifier.size(56.dp),
+            modifier = Modifier.size(44.dp),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(28.dp))
+                Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(22.dp))
             }
         }
         Text(
             "机枢 · 端侧智能体",
             color = TextMain,
-            fontSize = 20.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 14.dp),
+            modifier = Modifier.padding(top = 10.dp),
         )
         // 没配模型时先说这一步：之前空态只讲能干什么，
         // 用户点第一句话发出去才看到报错，等于把最容易卡住的一步藏起来了。
@@ -1376,26 +1477,23 @@ internal fun EmptyState(
                 }
             }
         }
+        /*
+         * 原来这里是两段共 5 行多的「说明书」，把下面三个可点建议卡片
+         * 推到屏幕下半部，新用户第一眼看不到能做什么。
+         * 压成一句 tagline：能力点到了，篇幅省下来给建议卡片。
+         */
         Text(
-            "我能真的操作这台手机：跑 shell（含 root）、读写文件、点屏幕、输入文字、跨 App 完成任务。",
+            "能操作这台手机：跑 shell、读写文件、点屏幕、跨 App 完成任务，也能在对话里直接编译 APK。",
             color = TextSub,
             fontSize = 13.sp,
             lineHeight = 19.sp,
-            modifier = Modifier.padding(top = 12.dp),
-        )
-        // 构建能力单独一段：这是和"会点屏幕"完全不同的卖点，挤在上句末尾会读漏。
-        Text(
-            "还能在手机里直接编译 APK：内置 JDK 21、Gradle 8.5、Android SDK 与 Maven 依赖，装好构建环境后全程离线可用 —— 改代码、出包、装回手机都能在会话里让它做。",
-            color = TextSub,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(top = 10.dp),
         )
         Text(
             "试试这些",
             color = TextDim,
             fontSize = 11.sp,
-            modifier = Modifier.padding(start = 2.dp, top = 20.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = 2.dp, top = 12.dp, bottom = 6.dp),
         )
         listOf(
             "看看我现在在哪个应用，屏幕上有什么",

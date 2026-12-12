@@ -1030,6 +1030,9 @@ class AgentEngine(
                                 "iter=$iterations interrupted-but-salvaged contentLen=${contentBuf.length} reasonLen=${reasoningBuf.length}"
                             )
                         }
+                        // 专用断线事件：UI 据此在对话区显示带颜色「继续」小字 + 弹 Toast，
+                        // 不再依赖 Notice 里「点「继续」」的文本匹配（文本一改就失效）。
+                        emit(AgentEvent.StreamBroken(ev.message))
                     }
                     is StreamEvent.Retry -> {
                         EngineLog.log("stream", "iter=$iterations retry ${ev.hint}")

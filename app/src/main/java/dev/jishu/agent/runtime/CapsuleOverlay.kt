@@ -1,6 +1,17 @@
 package dev.jishu.agent.runtime
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.SystemClock
+import android.view.WindowInsets
+import android.view.animation.PathInterpolator
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -40,6 +51,45 @@ object CapsuleOverlay : CapsuleBus.Listener {
 
     private var wm: WindowManager? = null
     private var root: LinearLayout? = null
+
+    /* ---------- 窗口宿主 / 屏幕几何 ---------- */
+    private var baseContext: Context? = null
+    /** 当前承载窗口的无障碍服务实例；null 表示退回普通悬浮窗 */
+    private var accessibilityHost: dev.jishu.agent.gui.A11yService? = null
+    /**
+     * 窗口类型。
+     *
+     * 这不是可随便换的样式选项，而是「能不能点」的前提：实测本机
+     * TYPE_APPLICATION_OVERLAY(2038) mBaseLayer=111000，状态栏(2000)=151000，
+     * 普通悬浮窗排在状态栏**下面**——画到胶囊槽位置会看着像在、触摸全被状态栏吃掉。
+     * TYPE_ACCESSIBILITY_OVERLAY(2032) 是 631000，压在状态栏之上，才真的点在岛上。
+     */
+    private var windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+    private var screen = CapsuleGeometry.Screen(1, 1, 0)
+    private var boxGeometry: CapsuleGeometry.Box? = null
+    private var displayManager: DisplayManager? = null
+    private var overlayDisplayId = android.view.Display.DEFAULT_DISPLAY
+
+    /* ---------- 形变动画 ---------- */
+    private var morph: ValueAnimator? = null
+    /** 动画代次：连点时让旧动画的收尾回调失效，不会覆盖新状态 */
+    private var morphGeneration = 0L
+    private var contentSnapshot: BitmapDrawable? = null
+    private var hiding = false
+    private var shadeRequested = false
+    private var pillGap: View? = null
+    private var pillGeometryTitle = ""
+    /** 贴岛胶囊里「隔离区中点」距盒子左边的像素；非对称布局靠它对准孔心 */
+    private var dockedAnchor = 0
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != overlayDisplayId) return
+            main.post { if (root?.parent != null && refreshScreen() && shouldShow()) relayoutNow() }
+        }
+    }
 
     // 收起态控件
     private var pillRow: LinearLayout? = null
@@ -124,8 +174,19 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var moved = false
     private val longPressDelay = android.view.ViewConfiguration.getLongPressTimeout().toLong()
     private val startDrag = Runnable {
+        val v = root ?: return@Runnable
+        if (v.parent == null) return@Runnable
+        // 先固定当前动画几何再起拖：否则从中间态开始拖，窗口会先跳到动画终点。
+        cancelMorph()
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        downParamX = loc[0]
+        downParamY = loc[1]
+        winX = loc[0]
+        winY = loc[1]
         dragging = true
-        runCatching { root?.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
+        applyPosition()
+        runCatching { v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS) }
     }
 
     /* ---------- 性能优化用的变更检测缓存 ----------
@@ -153,7 +214,18 @@ object CapsuleOverlay : CapsuleBus.Listener {
                     // 展开态的「进行中」行要跟着跳秒，否则一行 RUNNING 挂 3 分钟看着像卡死。
                     refreshStepTimes()
                 }
-                FORM_PILL -> pillTime?.text = txt
+                FORM_PILL -> {
+                    pillTime?.text = txt
+                    // 秒表从 9s 变 10s 会让翼宽变，贴岛态要重新量一次；
+                    // 只在没有动画、没在拖、没在隐藏时做，避免和形变互相踩。
+                    if (morph == null && root?.parent != null && !dragging && !hiding) {
+                        val c = ctx
+                        if (c != null) {
+                            val g = measureTarget(c)
+                            if (g != boxGeometry) applyBox(g)
+                        }
+                    }
+                }
                 // 圆点形态不显示时间：32dp 里塞秒表会挤成一团，它就是个「还在跑」的信号
                 else -> Unit
             }
@@ -164,8 +236,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
     /** 进程启动时调一次：注册监听 + 起 WindowManager 引用。重复调用安全。 */
     fun install(c: Context) {
         if (attached) return
-        ctx = c.applicationContext
-        wm = c.applicationContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        val app = c.applicationContext
+        baseContext = app
+        displayManager = app.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        overlayDisplayId = android.view.Display.DEFAULT_DISPLAY
+        selectWindowHost()
+        displayManager?.registerDisplayListener(displayListener, main)
         // 恢复用户上次的形态与位置：他把它缩成圆点、拖到角落，是明确表达，
         // 下次开任务又鼓成居中胶囊，等于每次都无视他的摆放。
         prefsRef = runCatching { dev.jishu.agent.core.Prefs(c.applicationContext) }.getOrNull()
@@ -186,8 +262,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
 
     fun uninstall() {
         CapsuleBus.removeListener(this)
-        main.post { hide() }
         attached = false
+        displayManager?.unregisterDisplayListener(displayListener)
+        main.post { hide() }
     }
 
     override fun onState(s: CapsuleBus.State) {
@@ -240,9 +317,14 @@ object CapsuleOverlay : CapsuleBus.Listener {
     }
 
     private fun shouldShow(): Boolean =
-        lastState.active && !foreground && CapsuleBus.enabled && canDraw()
+        attached && lastState.active && !foreground && CapsuleBus.enabled && canDraw()
 
+    /**
+     * 无障碍 overlay 不走 SYSTEM_ALERT_WINDOW，服务连着就允许画；
+     * 否则仍需悬浮窗权限，此时窗口退回状态栏下方（不会假装能点在岛上）。
+     */
     private fun canDraw(): Boolean {
+        if (dev.jishu.agent.gui.A11yService.instance != null) return true
         val c = ctx ?: return false
         return runCatching { Perms.overlayOn(c) }.getOrDefault(false)
     }
@@ -250,8 +332,10 @@ object CapsuleOverlay : CapsuleBus.Listener {
     /* ---------------- 显示 / 隐藏 ---------------- */
 
     private fun show(s: CapsuleBus.State) {
+        // 无障碍服务可能刚连上/刚断开：先对齐窗口宿主，再决定画在哪一层。
+        selectWindowHost()
         val c = ctx ?: return
-        val manager = wm ?: return
+        if (wm == null) return
         if (!canDraw()) return
 
         val v = root ?: build(c).also { root = it }
@@ -269,7 +353,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val title = s.title
         if (title != lastTitle) {
             lastTitle = title
-            pillText?.text = shortTitle(title)
+            // 这里就直接给出最终文案（贴岛 3 字 / 常态 5 字封顶），
+            // 不能再让 configurePill 事后改一次——同一次刷新里改两回文字就是肉眼看到的「跳一下」。
+            pillText?.text = pillTitleOf(title)
             cardTitle?.text = title
             val glyph = iconOf(title)
             cardIcon?.text = glyph
@@ -295,30 +381,23 @@ object CapsuleOverlay : CapsuleBus.Listener {
         renderProgress(s)
 
         val shapeSwitched = form != lastForm
+        // 贴岛时标题要缩到 3 字，翼宽随文案变，必须在测量前定下来。
+        if (form == FORM_PILL && (shapeSwitched || title != pillGeometryTitle)) configurePill(c)
 
-        if (v.parent == null) {
-            runCatching { manager.addView(v, layoutParams(c)) }
-                .onFailure { Safe.warn("capsule.add", it) }
-        } else if (shapeSwitched) {
-            // 收起 ↔ 展开是「尺寸变了」的形态切换，必须整窗重挂。
-            // 只 updateViewLayout 时实测触摸区域仍停在旧位置：点展开出来的「停止」按钮
-            // 会落到外层容器的范围里，表现成「点停止只是折叠了一下」，按钮永远点不到。
-            // 重挂一次代价是一次 addView，对这种低频交互完全可接受。
-            runCatching { manager.removeView(v) }
-            runCatching { manager.addView(v, layoutParams(c)) }
-                .onFailure { Safe.warn("capsule.relayout", it) }
-        }
-        // 同形态不必再动窗口：收起态是 WRAP_CONTENT，文案变了 View 自己会重新量，
-        // WindowManager 会跟着子 View 的测量结果调整窗口（wrap 内容时这就是它的职责）。
-        // 上一版这里靠 targetWidth 比较来 updateViewLayout，宽度与文字脱钩的 bug 就出在那。
+        // 切换起点取屏幕真实几何；快照必须在切 visibility 之前抓，否则抓到的是空面板。
+        val startBox = currentBox()
+        val snapshot = if (shapeSwitched && v.parent != null) snapshotOf(v) else null
+        if (shapeSwitched) cancelMorph()
+
+        presentGeometry(startBox, snapshot, shapeSwitched)
         lastForm = form
 
         // 先取消上一次 hide() 的动画：否则「隐藏动画跑到一半又要显示」时，
         // hide 的 withEndAction 会把刚显示的视图移除，表现为闪一下就永久消失。
-        v.animate().cancel()
-        if (v.alpha < 1f) {
-            v.alpha = 0f
-            v.animate().alpha(1f).setDuration(180).start()
+        if (hiding) {
+            v.animate().cancel()
+            hiding = false
+            v.alpha = 1f
         }
         startPulse()
     }
@@ -326,15 +405,23 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private fun hide() {
         val v = root ?: return
         if (v.parent == null) return
+        cancelMorph()
+        main.removeCallbacks(startDrag)
+        dragging = false
+        hiding = true
         v.animate().cancel()
         v.animate().alpha(0f).setDuration(150)
             .withEndAction {
                 // 动画期间可能又进入「需要显示」的状态，此时不能撤视图
-                if (lastState.active && !foreground) {
+                if (shouldShow()) {
                     v.alpha = 1f
                     return@withEndAction
                 }
                 runCatching { wm?.removeView(v) }
+                hiding = false
+                boxGeometry = null
+                lastForm = -1
+                shapeApplied = -1
                 v.alpha = 1f
                 form = savedForm
             }
@@ -346,69 +433,40 @@ object CapsuleOverlay : CapsuleBus.Listener {
     /**
      * 窗口参数。
      *
-     * y 的取值靠实测：本机 statusBarHeight=160px、胶囊槽 seedlingHeight=120px，
-     * 挖孔区约 y=39..121，所以 y=12dp(≈32px) 正好压在状态栏胶囊位上。
-     * FLAG_LAYOUT_IN_SCREEN 不能省：没有它窗口原点在状态栏下沿，y 给 0 也压不上去。
-     * 展开态改为居中偏上的大卡片，所以此时 y 下移到状态栏下方。
+     * 为什么全部改成「显式像素 + TOP|LEFT」：老实现靠
+     * CENTER_HORIZONTAL(居中，x 是相对中线的偏移) 与 TOP|START(绝对) 两套坐标系切换，
+     * 换 gravity 的那一刻要先把居中位置折算成绝对坐标，折算一错窗口就横跳；
+     * 而动画期间每帧都必须给出确定的 x，容不下「这一帧用哪种语义」的分歧。
+     * 现在只有一种语义：x/y 就是屏幕左上角像素，与 [CapsuleGeometry.Box] 完全一致。
      *
-     * 宽度：**收起态用 WRAP_CONTENT**，让窗口真正包住内容。
-     *
-     * 这里纠正上一版的一个设计错误。上一版为了「宽度随进度伸缩」，把收起态宽度
-     * 写成固定 dp（118~158），结果与文字内容彻底脱钩：标题从「机枢工作中」改成
-     * 「工作中」少了两个字，窗口宽度一个像素都没变——因为在 progress<0 时它恒等于
-     * 最小值。用户看到的就是「删了字还是那么长」。
-     *
-     * 正确做法是让 View 自己量：LinearLayout 的 WRAP_CONTENT 会把
-     * 「图标 + 间距 + 标题 + 间距 + 秒表 + padding」加起来，标题短了窗口就短。
-     * 而「随进度伸缩」这个动效需求，改由胶囊内部底部一根细进度线表达（见 pillBar），
-     * 那才是进度该待的地方——进度条在胶囊里，胶囊本身跟着字走。
-     *
-     * WRAP_CONTENT 会不会导致换文案时宽度跳动？会，而且这正是想要的：
-     * 跳动的量就是文案差的量（「跑命令」→「生视频」两三个字），幅度很小；
-     * 相比之下固定宽度让短文案留一大片空白，比跳一下更难看。
+     * WRAP_CONTENT 也随之消失：窗口尺寸由 measureTarget 精确算出后写死，
+     * 这样动画插值的宽度就是真实窗口宽度，不会出现「画得大、点得小」。
      */
-    /**
-     * 窗口参数。
-     *
-     * 位置策略：
-     *  - 没拖过（winY == NO_Y）：保持原来的「水平居中 + 顶部固定偏移」，各形态默认值不同
-     *  - 拖过：切到 Gravity.TOP|START，用绝对坐标 winX/winY，让用户能把它放到任意位置
-     *
-     * 为什么拖过之后要换 gravity：CENTER_HORIZONTAL 下 x 是「相对屏幕中线的偏移」，
-     * 换算和夹取都得先知道 view 宽度；换成 TOP|START 后 x 就是左边距，拖动逻辑直接、
-     * 夹到屏幕内也简单。代价是首次拖拽要先把当前居中位置折算成绝对坐标（见 beginDrag）。
-     */
-    private fun layoutParams(c: Context): WindowManager.LayoutParams {
-        val dragged = winY != NO_Y
-        val w = when (form) {
-            FORM_DOT -> dp(c, DOT_DP)
-            FORM_CARD -> cardWidth(c)
-            else -> WindowManager.LayoutParams.WRAP_CONTENT
-        }
-        return WindowManager.LayoutParams(
-            w,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+    private fun layoutParams(c: Context, g: CapsuleGeometry.Box): WindowManager.LayoutParams =
+        WindowManager.LayoutParams(
+            g.width.coerceAtLeast(1),
+            g.height.coerceAtLeast(1),
+            windowType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             android.graphics.PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = if (dragged) Gravity.TOP or Gravity.START else Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            /*
-             * 拖过之后必须重新夹一次 x。
-             *
-             * 场景：用户把胶囊拖到屏幕右边缘（圆点形态，宽 32dp），然后短按切成卡片——
-             * 卡片宽是屏幕的 90%。若沿用原来的 winX，窗口左侧不动、右侧直接伸到屏幕外，
-             * 用户看到的是一张被裁掉大半、还找不到「停止」按钮的卡片。
-             * 宽度未知（WRAP_CONTENT = -2）时无从夹取，跳过。
-             */
-            x = if (dragged && w > 0) {
-                winX.coerceIn(0, (c.resources.displayMetrics.widthPixels - w).coerceAtLeast(0))
-            } else if (dragged) winX else 0
-            y = effectiveY(c)
+            title = "JiShu Capsule"
+            // 固定 LEFT：RTL 下 START 会镜像，x 的含义会跟着变，动画就错位。
+            gravity = Gravity.TOP or Gravity.LEFT
+            x = g.x
+            y = g.y
+            if (Build.VERSION.SDK_INT >= 30) {
+                // 允许画进挖孔区；同时清空 fit insets，否则系统会把窗口挤出状态栏。
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                setFitInsetsTypes(0)
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
-    }
 
     /**
      * 收起态是胶囊，展开态是卡片：同一个容器换圆角与内边距。只在形态变化时调一次。
@@ -424,7 +482,8 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val v = root ?: return
         val c = ctx ?: return
         panelDrawable?.let {
-            it.setFill(COLOR_PANEL)
+            // 贴岛时与系统胶囊一致用纯黑；离开状态栏回到半透明面板色。
+            it.setFill(if (isDockedPill()) Color.BLACK else COLOR_PANEL)
             it.setExpanded(expanded)
             // 圆点形态是一个正圆：圆角必须等于半径，否则会看出「圆角方块」的方肩膀
             it.setCorner(if (form == FORM_DOT) dp(c, DOT_DP / 2).toFloat() else dp(c, 26).toFloat())
@@ -455,35 +514,48 @@ object CapsuleOverlay : CapsuleBus.Listener {
         pillRow?.visibility = if (form == FORM_PILL) View.VISIBLE else View.GONE
         cardBox?.visibility = if (form == FORM_CARD) View.VISIBLE else View.GONE
         dotBox?.visibility = if (form == FORM_DOT) View.VISIBLE else View.GONE
+        // 圆点在贴岛态缩到 26dp，字体与内边距必须一起缩，否则字被裁掉。
+        if (form == FORM_DOT) {
+            val d = dotDiameter(c)
+            dotIcon?.layoutParams = LinearLayout.LayoutParams(d, d)
+        }
+        // 紧凑胶囊的三翼布局、贴岛底色都要在形态落定后再覆写一次 padding。
+        if (form == FORM_PILL) configurePill(c)
+        v.clipToOutline = true
     }
 
     /* ---------------- 拖拽 / 形态切换 ---------------- */
 
-    /** 当前形态下的默认 y（没被拖动过时使用）。卡片要下移到状态栏下方。 */
-    private fun effectiveY(c: Context): Int =
-        if (winY != NO_Y) winY else if (form == FORM_CARD) dp(c, 40) else dp(c, 12)
-
-    /** 拖动中实时改窗口位置。只改 x/y，不重挂 view。 */
+    /** 拖动中实时改窗口几何：只 updateViewLayout，绝不重挂（重挂会断输入序列）。 */
     private fun applyPosition() {
-        val v = root ?: return
-        val manager = wm ?: return
         val c = ctx ?: return
-        runCatching { manager.updateViewLayout(v, layoutParams(c)) }
-            .onFailure { Safe.warn("capsule.drag", it) }
+        if (root?.parent == null) return
+        applyBox(measureTarget(c))
     }
 
-    /** 拖动结束：落盘位置，下次进来还在原地。 */
+    /**
+     * 松手：只有拖回顶部挖孔附近才吸附归位，其余位置一律保留用户的摆放。
+     *
+     * 不做「任何位置都吸回顶部」——那等于用户每拖一次都被弹回去，
+     * 比不能拖更烦。判定阈值在 [CapsuleGeometry.shouldDock] 里，可单测。
+     */
     private fun persistPosition() {
         val c = ctx ?: return
-        val v = root ?: return
-        // 夹在屏幕内：拖到边缘之外再回来时，至少还能看见一角
-        val dm = c.resources.displayMetrics
-        winX = winX.coerceIn(0, (dm.widthPixels - v.width).coerceAtLeast(0))
-        winY = winY.coerceIn(0, (dm.heightPixels - v.height).coerceAtLeast(0))
-        applyPosition()
+        val g = currentBox() ?: return
+        if (CapsuleGeometry.shouldDock(screen, g, c.resources.displayMetrics.density)) {
+            winX = 0
+            winY = NO_Y
+            applyShape()
+            shapeApplied = form
+            presentGeometry(g, root?.let { snapshotOf(it) }, true)
+        } else {
+            winX = g.x
+            winY = g.y
+            applyPosition()
+        }
         prefsRef?.let {
             it.capsuleX = winX
-            it.capsuleY = winY
+            it.capsuleY = if (winY == NO_Y) -1 else winY
         }
     }
 
@@ -506,6 +578,426 @@ object CapsuleOverlay : CapsuleBus.Listener {
         show(lastState)
     }
 
+    /* ---------------- 挖孔几何 / 可中断形变 / 状态栏触摸 ---------------- */
+
+    /**
+     * 选窗口宿主。
+     *
+     * 为什么必须换成 A11yService 的 WindowManager：实测 dumpsys window 里
+     * 普通 TYPE_APPLICATION_OVERLAY(2038) 的 mBaseLayer=111000，状态栏(2000) 是
+     * 151000 —— 普通悬浮窗**排在状态栏下面**，画到胶囊槽位置时看着像在，
+     * 触摸却全被状态栏吃掉，表现就是「胶囊点不动」。
+     * TYPE_ACCESSIBILITY_OVERLAY(2032) 的 mBaseLayer=631000，压在状态栏之上，
+     * 而且无障碍 overlay 的输入不受状态栏遮挡，才真的能在岛上点。
+     * 这个类型只能由已连接的无障碍服务上下文取得，普通应用 Context 造不出来，
+     * 所以拿不到服务时老老实实退回 2038 并让胶囊待在状态栏下方 ——
+     * 宁可少一个位置，也不给用户一个看得见点不动的假胶囊。
+     */
+    private fun selectWindowHost(): Boolean {
+        val app = baseContext ?: return false
+        val service = dev.jishu.agent.gui.A11yService.instance
+        if (ctx != null && accessibilityHost === service) return false
+        val old = root
+        cancelMorph()
+        old?.animate()?.cancel()
+        if (old?.parent != null) runCatching { wm?.removeViewImmediate(old) }
+        // 视图的 context 与目标 WindowManager 必须同源：换宿主就整棵树重建，
+        // 把一个 A 上下文 inflate 的 View 塞进 B 上下文的 WM 属于越界行为。
+        root = null
+        boxGeometry = null
+        lastTitle = ""
+        lastDetail = ""
+        lastTime = ""
+        lastSteps = emptyList()
+        lastForm = -1
+        shapeApplied = -1
+        hiding = false
+        accessibilityHost = service
+        windowType = if (service != null) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val display = displayManager?.getDisplay(overlayDisplayId)
+        ctx = service ?: if (Build.VERSION.SDK_INT >= 30 && display != null) runCatching {
+            app.createDisplayContext(display).createWindowContext(windowType, null)
+        }.getOrDefault(app) else app
+        wm = ctx!!.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        refreshScreen()
+        return true
+    }
+
+    /** 无障碍服务连上/断掉时调：只重挂窗口，不碰任务状态与开关。 */
+    fun onAccessibilityHostChanged() {
+        main.post {
+            if (!attached) return@post
+            selectWindowHost()
+            if (shouldShow()) show(lastState) else hide()
+        }
+    }
+
+    /**
+     * 读当前显示器的真实几何。
+     *
+     * 坑一：overlay 的 WindowInsets 是**窗口局部坐标**，DisplayCutout 是**显示器坐标**，
+     * 直接把两者混算，挖孔避让会偏掉一个状态栏高度。这里统一走
+     * WindowMetrics（显示器坐标），只在没有 WindowMetrics 时退回 display 真实尺寸。
+     * 坑二：系统给的 cutout 是保守矩形，不等于镜头可见轮廓；按它避让只会多留一点空隙，
+     * 按猜测的「39..121」避让才可能压到镜头上。
+     */
+    private fun refreshScreen(fallback: WindowInsets? = null): Boolean {
+        val c = ctx ?: return false
+        val metrics = if (Build.VERSION.SDK_INT >= 30) runCatching { wm?.maximumWindowMetrics }.getOrNull() else null
+        val dm = android.util.DisplayMetrics()
+        if (metrics == null) {
+            @Suppress("DEPRECATION")
+            displayManager?.getDisplay(overlayDisplayId)?.getRealMetrics(dm)
+            if (dm.widthPixels <= 0) dm.setTo(c.resources.displayMetrics)
+        }
+        val w = metrics?.bounds?.width() ?: dm.widthPixels
+        val h = metrics?.bounds?.height() ?: dm.heightPixels
+        val insets = if (Build.VERSION.SDK_INT >= 30) metrics?.windowInsets else fallback
+        val id = c.resources.getIdentifier("status_bar_height", "dimen", "android")
+        val bar = if (Build.VERSION.SDK_INT >= 30) {
+            insets?.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars())?.top?.takeIf { it > 0 }
+                ?: (if (id > 0) c.resources.getDimensionPixelSize(id) else dp(c, 24))
+        } else if (id > 0) c.resources.getDimensionPixelSize(id) else dp(c, 24)
+        val hole = if (Build.VERSION.SDK_INT >= 28) insets?.displayCutout?.boundingRects
+            ?.filter { it.width() > 0 && it.height() > 0 }?.minByOrNull { it.top }
+            ?.let { CapsuleGeometry.Hole(it.left, it.top, it.right, it.bottom) } else null
+        val next = CapsuleGeometry.Screen(w.coerceAtLeast(1), h.coerceAtLeast(1), bar, hole)
+        if (next == screen) return false
+        screen = next
+        return true
+    }
+
+    /** 贴顶且宿主能压过状态栏，才算「进了岛」；否则按普通悬浮胶囊画。 */
+    private fun isDockedPill(): Boolean = form == FORM_PILL && winY == NO_Y &&
+        windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY && screen.centeredHole() != null
+
+    private fun dotDiameter(c: Context): Int =
+        dp(c, if (winY == NO_Y && windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY &&
+            screen.centeredHole() != null) 26 else DOT_DP)
+
+    /**
+     * 进岛的紧凑胶囊：左翼「图标+短标题」、中间挖孔隔离区、右翼计时。
+     *
+     * 不能用「整行居中 + 左右留白」糊过去：居中会让文字正好压在镜头保守矩形上，
+     * 中间留空才是系统卡片的做法（实测手电筒/热点卡片也是把图标甩到挖孔两侧）。
+     * 三翼宽度对称，挖孔区彻底留给系统，文字缩到 3 字保证不溢出翼宽。
+     */
+    private fun configurePill(c: Context) {
+        val icon = pillIcon ?: return
+        val title = pillText ?: return
+        val time = pillTime ?: return
+        val row = pillRow ?: return
+        val docked = isDockedPill()
+        pillGeometryTitle = lastState.title
+
+        if (!docked) {
+            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            title.setPadding(dp(c, 7), 0, 0, 0)
+            icon.layoutParams = LinearLayout.LayoutParams(dp(c, 22), dp(c, 22))
+            title.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            time.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            time.gravity = Gravity.CENTER_VERTICAL
+            time.setPadding(dp(c, 6), 0, dp(c, 2), 0)
+            pillGap?.visibility = View.GONE
+            pillGap?.layoutParams = LinearLayout.LayoutParams(0, 1)
+            row.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            dockedAnchor = 0
+            return
+        }
+
+        val hole = screen.centeredHole() ?: return
+        /*
+         * 贴岛宽度算法（上一版这里把胶囊撑得太长，根因是「对称翼」）。
+         *
+         * 上一版：wing = max(左内容, 右内容)，两侧各用 wing。
+         * 取 max 等于把较宽那侧的宽度复制到较窄那侧，多出来的宽度恒等于
+         * 「左右内容宽度差」——纯粹白拉长一颗胶囊，没有任何信息价值。
+         *
+         * 现在左右各用**自己的真实宽度**，中间隔离区 = 孔宽 + 一点余量。
+         * 相对对称写法省下的量可以精确写出来，不是估算：
+         *   对称：outer×2 + 2×max(L,R) + gap
+         *   现在：outer×2 + L + R + gap
+         *   差值：2×max(L,R) − (L+R) = |L−R|
+         * 这个恒等式在 CapsuleGeometryTest 里有断言。
+         * 再用 anchorInBox 把隔离区中点对准孔心，所以左右不等宽也不会压到镜头。
+         */
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        title.setPadding(dp(c, 3), 0, 0, 0)
+        icon.layoutParams = LinearLayout.LayoutParams(dp(c, 16), dp(c, 16))
+
+        val gap = hole.width + dp(c, 6)
+        val outer = dp(c, 5)
+        val iconBox = dp(c, 16) + dp(c, 3)
+        // 计时按固定字宽留白：真按当前文字量，「9s → 10s」会让整颗胶囊右移一下。
+        val timeW = time.paint.measureText("88m88s").toInt().coerceAtLeast(dp(c, 18)) + dp(c, 2)
+        val maxTotal = (screen.width * .58f).toInt()
+        var titleW = title.paint.measureText(title.text.toString()).toInt().coerceAtLeast(dp(c, 12))
+        // 超宽就先压标题，压到下限仍超就让它自己省略号，绝不整体溢出到系统图标上。
+        val budget = (maxTotal - outer * 2 - gap - timeW - iconBox).coerceAtLeast(dp(c, 12))
+        if (titleW > budget) titleW = budget
+
+        title.layoutParams = LinearLayout.LayoutParams(titleW, LinearLayout.LayoutParams.WRAP_CONTENT)
+        time.layoutParams = LinearLayout.LayoutParams(timeW, LinearLayout.LayoutParams.WRAP_CONTENT)
+        time.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        time.setPadding(0, 0, dp(c, 2), 0)
+        pillGap?.visibility = View.VISIBLE
+        pillGap?.layoutParams = LinearLayout.LayoutParams(gap, 1)
+        row.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(c, 22))
+        root?.setPadding(outer, dp(c, 4), outer, dp(c, 4))
+        dockedAnchor = outer + iconBox + titleW + gap / 2
+    }
+
+    /** 用一次精确 measure 拿到目标几何，不让 WRAP_CONTENT 窗口参与动画插值。 */
+    private fun measureTarget(c: Context): CapsuleGeometry.Box {
+        val v = root ?: return CapsuleGeometry.Box(0, 0, 1, 1, 0f)
+        // 2038 宿主打不过状态栏，退回栏下可点区域（hole=null 让几何走「无挖孔」分支）。
+        val usable = if (windowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+            screen.copy(hole = null) else screen
+        val fixedW = when (form) {
+            FORM_CARD -> cardWidth(c)
+            FORM_DOT -> dotDiameter(c)
+            else -> -1
+        }
+        val maxH = (screen.height - screen.statusBar - dp(c, 24)).coerceAtLeast(dp(c, 24))
+        v.measure(
+            View.MeasureSpec.makeMeasureSpec(if (fixedW > 0) fixedW else (screen.width * .9f).toInt(),
+                if (fixedW > 0) View.MeasureSpec.EXACTLY else View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST),
+        )
+        val width = if (fixedW > 0) fixedW else v.measuredWidth.coerceAtLeast(dp(c, 60))
+        val height = if (form == FORM_DOT) width else v.measuredHeight.coerceAtLeast(dp(c, 24))
+        return CapsuleGeometry.target(usable, form, width, height, c.resources.displayMetrics.density,
+            if (winY == NO_Y) null else winX, if (winY == NO_Y) null else winY,
+            if (isDockedPill()) dockedAnchor else null)
+    }
+
+    /** 屏幕上的真实几何（动画起点），拿不到就已提交的 boxGeometry 兜底。 */
+    private fun currentBox(): CapsuleGeometry.Box? {
+        val v = root ?: return boxGeometry
+        if (v.parent == null || v.width <= 0 || v.height <= 0) return boxGeometry
+        val xy = IntArray(2)
+        v.getLocationOnScreen(xy)
+        return CapsuleGeometry.Box(xy[0], xy[1], v.width, v.height,
+            panelDrawable?.cornerRadius ?: minOf(v.width, v.height) / 2f)
+    }
+
+    private fun snapshotOf(v: View): BitmapDrawable? {
+        if (v.width <= 0 || v.height <= 0 || v.width.toLong() * v.height > 1_600_000L) return null
+        return runCatching {
+            val bmp = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+            v.draw(Canvas(bmp))
+            BitmapDrawable(v.resources, bmp).apply { setBounds(0, 0, v.width, v.height) }
+        }.getOrNull()
+    }
+
+    private fun contentAlpha(alpha: Float) {
+        val v = root ?: return
+        for (i in 0 until v.childCount) v.getChildAt(i).alpha = alpha
+    }
+
+    private fun cancelMorph() {
+        morphGeneration++
+        val old = morph
+        morph = null
+        old?.cancel()
+        contentSnapshot?.let { root?.overlay?.remove(it) }
+        contentSnapshot = null
+        contentAlpha(1f)
+    }
+
+    private fun applyBox(g: CapsuleGeometry.Box): Boolean {
+        val v = root ?: return false
+        val c = ctx ?: return false
+        if (v.parent == null) return false
+        return runCatching {
+            wm?.updateViewLayout(v, layoutParams(c, g))
+            panelDrawable?.setCorner(g.radius)
+            boxGeometry = g
+            true
+        }.onFailure { Safe.warn("capsule.morph.layout", it) }.getOrDefault(false)
+    }
+
+    /**
+     * 形态切换收尾重挂一次。
+     *
+     * 这段不能省：源码里已记录过只 updateViewLayout 时「停止」按钮点不到的实测结论
+     * ——窗口输入尺寸改了但输入区域没跟上。动画期间不反复 remove/add（会闪），
+     * 只在终点做一次，且保持终点几何，用户看不到跳帧。
+     */
+    private fun reattach(g: CapsuleGeometry.Box) {
+        val v = root ?: return
+        val c = ctx ?: return
+        val manager = wm ?: return
+        runCatching {
+            if (v.parent != null) manager.removeViewImmediate(v)
+            manager.addView(v, layoutParams(c, g))
+            panelDrawable?.setCorner(g.radius)
+            boxGeometry = g
+            v.requestApplyInsets()
+        }.onFailure { Safe.warn("capsule.input.rebind", it) }
+    }
+
+    /**
+     * 三态形变：位置、宽高、圆角一起插值，旧画面快照交叉淡出。
+     *
+     * 为什么不直接 scaleX/scaleY：缩放会把文字一起拉糊，而且窗口尺寸不变
+     * 就等于「画得大、点得小」——正是这次要修的触摸错位。
+     * 跨进程 updateViewLayout 比改 alpha 贵，这里限流到 ~60fps，静止时零动画开销。
+     */
+    private fun presentGeometry(from: CapsuleGeometry.Box?, snapshot: BitmapDrawable?, shapeChanged: Boolean) {
+        val c = ctx ?: return
+        val v = root ?: return
+        val target = measureTarget(c)
+
+        if (v.parent == null) {
+            cancelMorph()
+            reattach(target)
+            contentAlpha(1f)
+            v.alpha = 0f
+            v.animate().alpha(1f).setDuration(180).start()
+            return
+        }
+        if (!shapeChanged && (morph != null || target == boxGeometry)) return
+        val start = from ?: target
+        cancelMorph()
+
+        val animated = Build.VERSION.SDK_INT >= 26 && ValueAnimator.areAnimatorsEnabled()
+        if (!animated || start == target) {
+            applyBox(target)
+            contentAlpha(1f)
+            return
+        }
+
+        /*
+         * 交叉淡入的规则（上一版闪烁的两个根因都在这）：
+         *
+         * 根因一：中途就让子内容淡入。窗口还在中间尺寸时，子 View 已经按**新**布局排好，
+         *   文字一边淡入一边被重新折行/换字号，看到的就是「文字跳一下」。
+         *   现在子内容全程 alpha=0，只有旧画面快照在淡出；到终点几何落定后一次性显示。
+         *
+         * 根因二：结束时 removeViewImmediate + addView 重挂。remove 与 add 之间必然有
+         *   一帧没有窗口 → 肉眼一黑，这就是「闪」。
+         *   现在用显式像素几何，窗口尺寸与内容尺寸始终一致，输入区域跟着窗口走，
+         *   不需要再靠重挂纠正，终点只做一次 updateViewLayout。
+         *   （原始 touch 修复针对的是旧实现里 WRAP_CONTENT 与固定宽打架的情况。）
+         */
+        if (snapshot != null) {
+            contentSnapshot = snapshot
+            v.overlay.add(snapshot)
+        }
+        if (shapeChanged) {
+            contentAlpha(0f)
+        } else if (snapshot == null) {
+            // 同形态微调且没有快照：内容直接跟着窗口走，不必隐藏。
+            contentAlpha(1f)
+        }
+        // 动画期间关掉轮廓裁剪：圆角每帧都在变，裁剪边界抖动会沿边缘产生闪烁。
+        v.clipToOutline = false
+
+        val generation = morphGeneration
+        morph = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = if (!shapeChanged) 180L else if (form == FORM_CARD) 300L else 250L
+            interpolator = PathInterpolator(.2f, 0f, 0f, 1f)
+            addUpdateListener { a ->
+                if (generation != morphGeneration || v.parent == null) return@addUpdateListener
+                val p = a.animatedValue as Float
+                // 不再手动 16ms 限流：ValueAnimator 本来就按 vsync 回调，
+                // 上一版额外丢帧反而让几何一顿一顿地跳。
+                if (!applyBox(start.lerp(target, p))) {
+                    cancelMorph()
+                    return@addUpdateListener
+                }
+                contentSnapshot?.alpha = ((1f - p) * 255f).toInt()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (generation != morphGeneration) return
+                    morph = null
+                    contentSnapshot?.let { v.overlay.remove(it) }
+                    contentSnapshot = null
+                    v.clipToOutline = true
+                    if (!shouldShow()) {
+                        hide()
+                        return
+                    }
+                    // 终点按最新内容再量一次（动画期间文案可能变过），只 updateViewLayout。
+                    applyBox(measureTarget(c))
+                    contentAlpha(1f)
+                }
+            })
+            start()
+        }
+    }
+
+    /** 显示器/挖孔变了：不做动画，直接落到新几何，避免插值期间窗口跑到屏外。 */
+    private fun relayoutNow() {
+        val c = ctx ?: return
+        cancelMorph()
+        main.removeCallbacks(startDrag)
+        dragging = false
+        applyShape()
+        shapeApplied = form
+        applyBox(measureTarget(c))
+    }
+
+    /**
+     * 把触摸区域收紧到圆角轮廓，并把挖孔矩形挖穿（让手指在镜头处落回系统）。
+     *
+     * InternalInsetsInfo 不在公开 API 里，所以整段反射 + 失败即弃。
+     * 反射不成立也不影响可点性：窗口本身就是胶囊的实际矩形，
+     * 区别只有「圆角外那圈透明像素」和「镜头孔」要不要放行。
+     */
+    private fun installTouchRegion(v: View) {
+        runCatching {
+            val observer = v.viewTreeObserver
+            val listenerType = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
+            val infoType = Class.forName("android.view.ViewTreeObserver\$InternalInsetsInfo")
+            val regionField = infoType.getField("touchableRegion")
+            val setMode = infoType.getMethod("setTouchableInsets", Int::class.javaPrimitiveType)
+            val density = (ctx ?: baseContext ?: return@runCatching).resources.displayMetrics.density
+            val listener = java.lang.reflect.Proxy.newProxyInstance(
+                listenerType.classLoader, arrayOf(listenerType)
+            ) { proxy, method, args ->
+                when (method.name) {
+                    "onComputeInternalInsets" -> {
+                        val info = args?.getOrNull(0) ?: return@newProxyInstance null
+                        val width = v.width.coerceAtLeast(1)
+                        val height = v.height.coerceAtLeast(1)
+                        if (width <= 1 || height <= 1) return@newProxyInstance null
+                        setMode.invoke(info, 3) // TOUCHABLE_INSETS_REGION
+                        val region = regionField.get(info) as android.graphics.Region
+                        val path = android.graphics.Path()
+                        val r = panelDrawable?.cornerRadius ?: 0f
+                        path.addRoundRect(android.graphics.RectF(0f, 0f, width.toFloat(), height.toFloat()), r, r,
+                            android.graphics.Path.Direction.CW)
+                        region.setPath(path, android.graphics.Region(0, 0, width, height))
+                        val hole = screen.centeredHole()
+                        if (hole != null && windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                            val loc = IntArray(2)
+                            v.getLocationOnScreen(loc)
+                            val pad = (4 * density).toInt()
+                            region.op(
+                                android.graphics.Rect(hole.left - loc[0] - pad, hole.top - loc[1],
+                                    hole.right - loc[0] + pad, hole.bottom - loc[1]),
+                                android.graphics.Region.Op.DIFFERENCE,
+                            )
+                        }
+                        null
+                    }
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "equals" -> proxy === args?.getOrNull(0)
+                    "toString" -> "CapsuleTouchRegion"
+                    else -> null
+                }
+            }
+            observer.javaClass.getMethod("addOnComputeInternalInsetsListener", listenerType).invoke(observer, listener)
+        }.onFailure { Safe.warn("capsule.input.region.fallback", it) }
+    }
+
     /* ---------------- 视图构建 ---------------- */
 
     private fun build(c: Context): LinearLayout {
@@ -520,6 +1012,21 @@ object CapsuleOverlay : CapsuleBus.Listener {
          * 而 OnTouchListener 一旦返回 true，click 就永远不会触发。两套机制不能共存，
          * 所以「短按=切换」也在这里手动判定（UP 时若没进入拖拽、也没移动超阈值）。
          */
+        /*
+         * 触摸的三条硬要求：
+         *  1) 胶囊要真能点：靠无障碍 overlay 层级（见 [windowType]），不是靠加点击监听；
+         *  2) 挖孔那块要放行：由 [installTouchRegion] 把 Region 挖穿，手指落到系统状态栏；
+         *  3) 从胶囊向下滑要能拉下通知栏：窗口是 NOT_TOUCH_MODAL，手势不能吞完就当没发生。
+         */
+        box.isClickable = true
+        box.isFocusable = true
+        box.contentDescription = "机枢任务悬浮窗：点按切换大小，长按拖动"
+        box.setOnClickListener { cycleForm() }
+        box.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = installTouchRegion(v)
+            override fun onViewDetachedFromWindow(v: View) = Unit
+        })
+        val touchSlop = android.view.ViewConfiguration.get(c).scaledTouchSlop
         box.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
@@ -542,6 +1049,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
                     downParamY = loc[1]
                     dragging = false
                     moved = false
+                    shadeRequested = false
                     main.postDelayed(startDrag, longPressDelay)
                     true
                 }
@@ -549,14 +1057,21 @@ object CapsuleOverlay : CapsuleBus.Listener {
                     val dx = e.rawX - downRawX
                     val dy = e.rawY - downRawY
                     if (!dragging) {
-                        // 移动超过系统阈值就取消长按：这是滑动不是长按拖拽
-                        if (kotlin.math.abs(dx) > dp(c, 6) || kotlin.math.abs(dy) > dp(c, 6)) {
+                        // 超过系统 touchSlop 才算滑动（之前用固定 6dp，和系统阈值不一致）。
+                        if (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop) {
                             moved = true
                             main.removeCallbacks(startDrag)
                         }
+                        // 贴岛态向下滑 = 拉通知栏。只在窗内起手才触发，且一次手势只触发一次。
+                        if (!shadeRequested && winY == NO_Y && dy > touchSlop * 3 &&
+                            dy > kotlin.math.abs(dx) * 1.3f) {
+                            shadeRequested = true
+                            accessibilityHost?.performGlobalAction(
+                                android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS,
+                            )
+                        }
                     } else {
-                        // 长按成立后才启用绝对定位；首帧就把 winY 置成具体值，
-                        // layoutParams 里据此切到 TOP|START，坐标与 downParam 同一套。
+                        // 拖动：winX/winY 是绝对屏幕坐标，与 downParam 同一套语义。
                         winX = downParamX + dx.toInt()
                         winY = downParamY + dy.toInt()
                         applyPosition()
@@ -572,6 +1087,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
                         cycleForm()
                     }
                     dragging = false
+                    true
+                }
+                // 第二根手指按下即视为「不是点击」，并取消长按，避免多点误触切态/起拖。
+                android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                    moved = true
+                    main.removeCallbacks(startDrag)
                     true
                 }
                 else -> false
@@ -631,6 +1152,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
             )
         }
         pillRow!!.addView(pillText)
+        // 贴岛时中间这块宽度 = 挖孔宽度 + 余量，把镜头彻底让出来（左翼|空|右翼）。
+        pillGap = View(c).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, 1)
+        }
+        pillRow!!.addView(pillGap)
 
         pillTime = TextView(c).apply {
             setTextColor(COLOR_ACCENT)
@@ -747,6 +1274,8 @@ object CapsuleOverlay : CapsuleBus.Listener {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             gravity = Gravity.CENTER
             text = "停止"
+            contentDescription = "停止当前任务"
+            minimumHeight = dp(c, 48)
             setPadding(dp(c, 20), dp(c, 10), dp(c, 20), dp(c, 10))
             background = GradientDrawable().apply {
                 cornerRadius = dp(c, 22).toFloat()
@@ -1142,6 +1671,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
      * 左右两侧的时间与信号（真机胶囊槽 400px，5 字 + 图标 + 计时约 217px，余量充足）。
      * 展开态显示的是完整标题，不受这个限制影响。
      */
+    /** 贴岛时缩到 3 字：左右翼只有孔两侧那么点地方，多一个字就挤到系统图标上。 */
+    private fun pillTitleOf(title: String): String {
+        val t = shortTitle(title)
+        return if (isDockedPill()) t.take(3) else t
+    }
+
     private fun shortTitle(title: String): String {
         // 先剥掉「机枢」品牌前缀（「机枢·生图」和「机枢工作中」两种写法都要吃掉）。
         // 胶囊左侧本来就有一颗写着「枢」的圆底图标，标题里再写一次品牌是纯重复占宽。
@@ -1171,8 +1706,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
         }
     }
 
-    private fun cardWidth(c: Context): Int =
-        (c.resources.displayMetrics.widthPixels * 0.9f).toInt()
+    private fun cardWidth(c: Context): Int = (screen.width * 0.9f).toInt()
 
     private fun dp(c: Context, v: Int): Int =
         (v * c.resources.displayMetrics.density).toInt()
@@ -1195,11 +1729,11 @@ object CapsuleOverlay : CapsuleBus.Listener {
     /* ---------------- 形态 ---------------- */
 
     /** 圆点：只剩一颗小圆球，最小、最不挡视线 */
-    private const val FORM_DOT = 0
+    internal const val FORM_DOT = 0
     /** 胶囊：图标 + 短标题 + 计时（默认形态） */
-    private const val FORM_PILL = 1
+    internal const val FORM_PILL = 1
     /** 卡片：完整步骤流 */
-    private const val FORM_CARD = 2
+    internal const val FORM_CARD = 2
 
     /** 圆点直径（dp）。32 是与状态栏图标同量级的视觉尺寸 */
     private const val DOT_DP = 32

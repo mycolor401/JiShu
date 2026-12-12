@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.gui.VirtualDisplay
 import dev.jishu.agent.gui.VirtualDisplayControl
+import dev.jishu.agent.gui.VdLiveGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -110,6 +111,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     val shotFail = remember { intArrayOf(0) }
     var pickerOpen by remember { mutableStateOf(false) }
     var apps by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var appsLoading by remember { mutableStateOf(false) }
     // 预览框的实际尺寸（px）：点击坐标要按它和图片原尺寸换算
     var boxW by remember { mutableStateOf(0) }
     var boxH by remember { mutableStateOf(0) }
@@ -285,42 +287,34 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
      */
     LaunchedEffect(info?.displayId, auto) {
         val d = info ?: return@LaunchedEffect
-        if (!auto) {
-            withContext(Dispatchers.IO) { runCatching { VirtualDisplayControl.setLive(rt, 0) } }
-            return@LaunchedEffect
-        }
-        // 开 live：6fps、1/3 下采样（1440x3168 → 480x1056，一帧约 2.0MB）
-        val liveOn = withContext(Dispatchers.IO) {
-            runCatching { VirtualDisplayControl.setLive(rt, 6, 3) }.getOrDefault(false)
-        }
-        if (liveOn) {
-            // 先抓一帧兜底，避免 live 首帧还没写盘时画面空着
-            grab()
-            while (auto) {
-                // 轮询间隔略小于帧间隔（1000/6 ≈ 167ms）：太密只是空转读文件，
-                // 太疏就会攒帧——daemon 只保留最新一帧，攒了也白攒，但会看着掉帧。
-                val got = grabLive()
-                delay(if (got) 120L else 180L)
+        if (!auto) return@LaunchedEffect
+        var held = false
+        try {
+            // 走全局闸门：与对话页小窗共用引用计数，避免「小窗放大跳过来」时
+            // 旧页关命令后到、把新页刚开的推帧关掉（表现成新页一直等待画面）。
+            held = withContext(Dispatchers.IO) {
+                runCatching { VdLiveGate.acquire(rt) }.getOrDefault(false)
             }
-            withContext(Dispatchers.IO) { runCatching { VirtualDisplayControl.setLive(rt, 0) } }
-        } else {
-            // live 不可用（老 daemon / 文件未就绪）：退回轮询
-            while (auto) {
-                grab()
-                delay(1200)
+            if (held) {
+                liveSeq = -1L  // 换屏后帧序号重置
+                grab()         // 首帧兜底
+                while (auto) {
+                    val got = grabLive()
+                    delay(if (got) 120L else 180L)
+                }
+            } else {
+                // live 不可用（老 daemon / 文件未就绪）：退回命令轮询
+                while (auto) {
+                    grab()
+                    delay(1200)
+                }
             }
+        } finally {
+            if (held) VdLiveGate.release(rt)
         }
     }
-
-    // 离开页面时一定要关掉 live：否则 daemon 会一直写盘。
-    // 必须放到后台线程：setLive 走文件通道时要轮询 result，主线程上等就是直接卡 UI。
-    androidx.compose.runtime.DisposableEffect(Unit) {
-        onDispose {
-            Thread {
-                runCatching { VirtualDisplayControl.setLive(rt, 0) }
-            }.start()
-        }
-    }
+    // 关推帧统一由 VdLiveGate.release 在 finally 里做；这里不再裸线程 setLive(0)，
+    // 否则切页时与另一页的 acquire 竞态，谁后到谁说了算。
 
     /** 真机尺寸与密度：虚拟屏默认按它来，比例才对得上。 */
     fun realScreen(): Triple<Int, Int, Int> {
@@ -378,18 +372,30 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     }
 
     fun loadApps() {
-        scope.launch {
-            apps = withContext(Dispatchers.IO) {
-                val pm = app.ctx.packageManager
-                pm.getInstalledApplications(0)
-                    .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
-                    .mapNotNull { ai ->
-                        val label = runCatching { pm.getApplicationLabel(ai).toString() }.getOrDefault("")
-                        if (label.isBlank()) null else label to ai.packageName
-                    }
-                    .sortedBy { it.first }
-            }
+        /*
+         * 卡顿主因（实测本机 465 个包 / 只有 87 个可启动）：
+         * 上一版是 getInstalledApplications(0) 拿 465 条，再对**每一条**调
+         * getLaunchIntentForPackage —— 那是 465 次 intent 解析，几百毫秒起步，
+         * 而且扫完才 pickerOpen = true。用户点「选应用」后要盯着空屏等，
+         * 体感就是「点了卡一下才出弹窗」。
+         *
+         * 现在三处一起改：
+         *  1. queryIntentActivities(MAIN/LAUNCHER) 一次 binder 拿回 87 条，不做无效解析；
+         *  2. 弹窗立刻打开显示「正在读取…」，不等扫描；
+         *  3. 结果按进程缓存，第二次点开直接显示，零等待。
+         */
+        if (VdAppsCache.list.isNotEmpty()) {
+            apps = VdAppsCache.list
             pickerOpen = true
+            return
+        }
+        pickerOpen = true
+        appsLoading = true
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { queryLaunchableApps(app.ctx) }
+            apps = list
+            VdAppsCache.list = list
+            appsLoading = false
         }
     }
 
@@ -402,7 +408,12 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 runCatching { VirtualDisplayControl.launchOnDisplay(rt, d.displayId, pkg) }
                     .getOrElse { it.message ?: it.javaClass.simpleName }
             }
-            delay(1200)
+            /*
+             * 原来固定 delay(1200) 再抓帧：选完应用要干等 1.2 秒按钮才恢复，
+             * 是「选应用卡顿」的另一半。live 循环本来就会持续刷新，这里只需要
+             * 给 Activity 启动留一点时间抓个首帧兜底，500ms 足够。
+             */
+            delay(500)
             grab()
             busy = false
             msg = if (err == null) "已在那块屏上启动 $pkg" else "启动失败：$err"
@@ -412,12 +423,6 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         JHeader(
             title = "虚拟屏",
-            subtitle = when {
-                busy -> "处理中…"
-                info != null -> "已开启 · displayId=${info!!.displayId} · ${info!!.width}x${info!!.height}"
-                else -> "没开。开一块第二屏，把应用丢进去跑，主屏不受影响"
-            },
-            subtitleColor = if (info != null) AccentDeep else TextDim,
             leading = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
@@ -561,7 +566,38 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             } else {
-                                Text("正在取画面…", color = TextDim, fontSize = 12.sp)
+                                /*
+                                 * 虚拟屏现在用 OWN_CONTENT_ONLY：没往这块屏投应用时
+                                 * SurfaceFlinger 不产帧，daemon 拿不到画面会返回 noframe。
+                                 * 这里给一张明确的状态占位，而不是黑底上一句含糊的
+                                 * 「正在取画面」——那会让人以为预览坏了。
+                                 */
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        tint = AccentDeep,
+                                        modifier = Modifier.size(32.dp),
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        "虚拟屏已就绪",
+                                        color = Color(0xFFECEEF1),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        "往这块屏启动应用后，画面会显示在这里",
+                                        color = Color(0xFF9AA1AA),
+                                        fontSize = 12.sp,
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    JChip("点右上角刷新可重试", AccentDeep, AccentSoft)
+                                }
                             }
                         }
                         JMonoHint(
@@ -722,7 +758,9 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     val hit = apps.filter {
                         query.isBlank() || it.first.contains(query, true) || it.second.contains(query, true)
                     }
-                    if (hit.isEmpty()) {
+                    if (appsLoading && apps.isEmpty()) {
+                        JHint("正在读取应用列表…")
+                    } else if (hit.isEmpty()) {
                         JHint("没有匹配的应用（共 ${apps.size} 个可启动应用）")
                     }
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
@@ -750,4 +788,41 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             confirmButton = { TextButton(onClick = { pickerOpen = false }) { Text("取消") } },
         )
     }
+}
+
+/**
+ * 可启动应用列表缓存（进程内）。
+ *
+ * 应用列表基本不变，每次点开「选应用」都重扫一遍纯属白等。
+ * 装在 object 里而不是 composable 的 remember：页面切走再回来 remember 会丢，
+ * 而用户恰恰是「开屏→选应用→退出→再进来选第二个」这个序列最频繁。
+ */
+internal object VdAppsCache {
+    var list: List<Pair<String, String>> = emptyList()
+}
+
+/**
+ * 只查 LAUNCHER 入口。
+ *
+ * 比 getInstalledApplications + 逐个 getLaunchIntentForPackage 便宜一个量级：
+ * 前者一次 binder 调用直接返回系统已解析好的启动入口（本机 87 条），
+ * 后者要拿全量 465 个包再逐条做 intent 解析，绝大多数是系统服务、根本不可启动。
+ */
+internal fun queryLaunchableApps(ctx: android.content.Context): List<Pair<String, String>> {
+    val pm = ctx.packageManager
+    val intent = android.content.Intent(android.content.Intent.ACTION_MAIN)
+        .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+    @Suppress("DEPRECATION")
+    val hits = pm.queryIntentActivities(intent, 0) ?: return emptyList()
+    val seen = HashSet<String>(hits.size)
+    val out = ArrayList<Pair<String, String>>(hits.size)
+    for (ri in hits) {
+        val pkg = ri.activityInfo?.packageName ?: continue
+        // 同一个应用可能有多个启动入口（分身/快捷方式），按包名去重
+        if (!seen.add(pkg)) continue
+        val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault("")
+        if (label.isNotBlank()) out.add(label to pkg)
+    }
+    out.sortBy { it.first }
+    return out
 }

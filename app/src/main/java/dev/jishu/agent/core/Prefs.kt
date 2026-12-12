@@ -2,6 +2,8 @@ package dev.jishu.agent.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 
 /**
  * 极简配置层。离线环境没有 DataStore，用手写 SharedPreferences 分面替代，
@@ -21,6 +23,16 @@ class Prefs(private val ctx: Context) {
 
     /** 给同包的统计模块用的原始句柄（不含业务语义，只做读写）。 */
     internal val rawSp: SharedPreferences get() = sp
+
+    /** 当前是否有可用的、已验证可上网的网络：断线重试时给用户一句准确提示。 */
+    fun isOnline(): Boolean {
+        val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
 
     /**
      * 配置能否真正落盘的自检。
@@ -900,4 +912,14 @@ class Prefs(private val ctx: Context) {
     var capsuleY: Int
         get() = sp.getInt("capsule_y", -1)
         set(v) = sp.edit().putInt("capsule_y", v).apply()
+
+    /** 对话页是否显示虚拟屏小窗预览。默认关：没开虚拟屏时不占对话空间。 */
+    var vdPreviewOnChat: Boolean
+        get() = sp.getBoolean("vd_preview_on_chat", false)
+        set(v) = sp.edit().putBoolean("vd_preview_on_chat", v).apply()
+
+    /** 悬浮预览距顶部的偏移（dp）。用户拖到哪儿就停哪儿，别每次进来都弹回原位。 */
+    var vdPreviewY: Int
+        get() = sp.getInt("vd_preview_y", 120)
+        set(v) = sp.edit().putInt("vd_preview_y", v).apply()
 }
