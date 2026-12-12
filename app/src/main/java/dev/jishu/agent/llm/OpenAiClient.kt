@@ -70,40 +70,24 @@ class OpenAiClient(private val prefs: Prefs) {
      */
     private val http = sharedHttp
 
-    private fun endpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        return when {
-            base.endsWith("/chat/completions") -> base
-            base.endsWith("/v1") -> "$base/chat/completions"
-            else -> "$base/v1/chat/completions"
-        }
-    }
+    /*
+     * 四个端点函数都转发到 [dev.jishu.agent.core.Endpoints]：界面上的地址预览与
+     * 真正发请求必须是同一套归一规则，各写一遍迟早对不上。
+     */
+    private fun endpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.chat(baseUrl)
 
     /** Anthropic Messages 端点：统一归到 /v1/messages。 */
-    private fun anthropicEndpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        if (base.endsWith("/v1/messages")) return base
-        val root = base.removeSuffix("/chat/completions").removeSuffix("/v1")
-        return "$root/v1/messages"
-    }
+    private fun anthropicEndpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.anthropic(baseUrl)
 
     /** OpenAI Responses 端点：统一归到 /v1/responses。 */
-    private fun responsesEndpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        if (base.endsWith("/v1/responses")) return base
-        val root = base.removeSuffix("/chat/completions").removeSuffix("/v1")
-        return "$root/v1/responses"
-    }
+    private fun responsesEndpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.responses(baseUrl)
 
     /** 模型清单端点：把 chat 端点去掉尾巴换成 /models。 */
-    private fun modelsEndpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        return when {
-            base.endsWith("/chat/completions") -> base.removeSuffix("/chat/completions") + "/models"
-            base.endsWith("/v1") -> "$base/models"
-            else -> "$base/v1/models"
-        }
-    }
+    private fun modelsEndpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.models(baseUrl)
 
     /**
      * 这个档案是否还允许发思考参数。
@@ -175,6 +159,14 @@ class OpenAiClient(private val prefs: Prefs) {
         // 用 degradedHistory 而不是 sanitizeHistoryStrict：必须让模型知道工具结果被剥离了，
         // 否则它会以为工具没跑过而反复重做同一件事（见 degradedHistory 注释）。
         // withThinking=false 是 400 的两级自愈里最轻的那一级：只摘思考参数，历史原样。
+        //
+        // thinkLevel 是**本次请求实际生效的档位**，与 prefs.thinkingLevel 分开：
+        // 400 自愈可能会把它降档（端点只认到 high、我们发了 max），
+        // 降完之后这一轮就按新档位发，但不改用户设置里的档位。
+        var thinkLevel = prefs.thinkingLevel
+        // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了，
+        // 否则每次切到「关」都先撞一次 400。
+        val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
         fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
             val history = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                           else dev.jishu.agent.core.sanitizeHistory(messages)
@@ -192,8 +184,10 @@ class OpenAiClient(private val prefs: Prefs) {
                 if (prof.resolvedMaxOutput > 0) put("max_tokens", prof.resolvedMaxOutput)
                 // 思考等级：按端点方言翻译，off 也要显式关（不发 ≠ 关，多数端点默认开着）
                 Thinking.applyChat(
-                    this, prefs.thinkingLevel, prof.baseUrl,
+                    this, thinkLevel, prof.baseUrl,
                     paramsSupported = withThinking && thinkAllowed(prof),
+                    allowNone = allowNone,
+                    model = prof.model,
                 )
             }
             return Request.Builder()
@@ -214,6 +208,45 @@ class OpenAiClient(private val prefs: Prefs) {
             req = buildReq(false),
             onCall = { activeCall = it },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
+            // 400 第一级：按错误内容分三种情况处置，**从轻到重**：
+            //  a) 档位值非法 → 降一档重发（thinking_effort 合法值集合比想象中小）
+            //  b) 不许关闭     → 关档降成最低档（端点强制开思考）
+            //  c) 压根不认参数 → 彻底摘掉并永久拉黑该档案
+            // 顺序不能颠倒：a/b 都是可恢复的，c 才是最后一档。
+            rebuildThinking = { errBody ->
+                val key = Thinking.profileKey(prof.baseUrl, prof.model)
+                when {
+                    Thinking.errorMentionsBadLevel(errBody) -> {
+                        val down = Thinking.stepDown(thinkLevel)
+                        if (down != null) {
+                            thinkLevel = down
+                            dev.jishu.agent.core.EngineLog.log(
+                                "http", "400 thinking-level: ${thinkLevel} <- $down",
+                            )
+                            trySend(StreamEvent.Retry("端点不认该思考档位，已降到「${Thinking.label(down)}」重试"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorRejectsOff(errBody) -> {
+                        if (Thinking.normalize(thinkLevel) == Thinking.OFF) {
+                            thinkLevel = Thinking.LOW
+                            // 只记「关档不可用」，不记「端点不认思考参数」——
+                            // 拉黑整个档案会让用户之后切回 low 也毫无反应。
+                            prefs.markThinkOffUnsupported(key)
+                            dev.jishu.agent.core.EngineLog.log("http", "400 thinking-off-rejected")
+                            trySend(StreamEvent.Retry("该端点强制开启思考，「关」已按最低档处理"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorMentionsThinking(errBody) -> {
+                        thinkStripped = true
+                        // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
+                        prefs.markThinkUnsupported(key)
+                        buildReq(false, withThinking = false)
+                    }
+                    else -> null
+                }
+            },
             rebuildWithoutThinking = {
                 thinkStripped = true
                 // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
@@ -593,6 +626,12 @@ class OpenAiClient(private val prefs: Prefs) {
         // 400 自愈时可重建：strict=true 时丢弃工具调用与结果，只保留纯文本历史。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         // withThinking=false 是两级自愈里最轻的一级：只摘思考参数，历史原样。
+        //
+        // thinkLevel 是**本次请求实际生效的档位**，与 prefs.thinkingLevel 分开：
+        // 400 自愈可能会把它降档，降完之后这一轮按新档位发，但不改用户设置。
+        var thinkLevel = prefs.thinkingLevel
+        // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了。
+        val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
         fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
         val clean = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                     else dev.jishu.agent.core.sanitizeHistory(messages)
@@ -652,8 +691,10 @@ class OpenAiClient(private val prefs: Prefs) {
             }
             // 思考等级：Responses 用 reasoning.effort，none 即显式关闭
             Thinking.applyResponses(
-                this, prefs.thinkingLevel,
+                this, thinkLevel, prof.baseUrl,
                 paramsSupported = withThinking && thinkAllowed(prof),
+                allowNone = allowNone,
+                model = prof.model,
             )
         }
 
@@ -674,6 +715,36 @@ class OpenAiClient(private val prefs: Prefs) {
             req = buildReq(false),
             onCall = { activeCall = it },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
+            // 第零级：档位值非法就降档重发，不许关闭就把「关」按最低档发——
+            // 这两种都保得住思考能力，不该动「摘掉思考参数」那条不可逆的路。
+            rebuildThinking = { errBody ->
+                val key = Thinking.profileKey(prof.baseUrl, prof.model)
+                when {
+                    Thinking.errorMentionsBadLevel(errBody) -> {
+                        val down = Thinking.stepDown(thinkLevel)
+                        if (down != null) {
+                            thinkLevel = down
+                            dev.jishu.agent.core.EngineLog.log("http", "400 thinking-level: -> $down")
+                            trySend(StreamEvent.Retry("端点不认该思考档位，已降到「${Thinking.label(down)}」重试"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorRejectsOff(errBody) -> {
+                        if (Thinking.normalize(thinkLevel) == Thinking.OFF) {
+                            thinkLevel = Thinking.LOW
+                            prefs.markThinkOffUnsupported(key)
+                            trySend(StreamEvent.Retry("该端点强制开启思考，「关」已按最低档处理"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorMentionsThinking(errBody) -> {
+                        thinkStripped = true
+                        prefs.markThinkUnsupported(key)
+                        buildReq(false, withThinking = false)
+                    }
+                    else -> null
+                }
+            },
             // 第一级：只摘思考参数（历史原样），避免一个参数方言不对就掉整段工具历史
             rebuildWithoutThinking = {
                 thinkStripped = true
@@ -843,11 +914,27 @@ class OpenAiClient(private val prefs: Prefs) {
          * 传 null 表示这条协议压根不发思考参数，没有这一级。
          */
         rebuildWithoutThinking: (() -> Request)? = null,
+        /**
+         * 400 的**第零级**自愈：按错误体内容判断能不能「换个方式继续思考」。
+         *
+         * 传错误体进去、返回新的请求（或 null 表示这条路走不通，交给下一级）。
+         * 分三种情况：
+         *  - 档位值非法（端点只认到 high、我们发了 max）→ 降一档重发；
+         *  - 不许关闭（端点强制开思考）→ 关档按最低档发；
+         *  - 压根不认参数 → 摘掉思考字段重发（并由调用方拉黑该档案）。
+         *
+         * 之所以要把它排在「摘掉思考字段」之前：摘字段是**不可逆的降级**，
+         * 一次 400 就让这个档案再也发不出思考参数；而前两种情况本来能继续思考，
+         * 只是深一点浅一点的差别。把可恢复的情况当成不可恢复来处理，
+         * 就是「切回低档也没反应」的根源。
+         */
+        rebuildThinking: ((String) -> Request?)? = null,
     ): Conn {
         var attempt = 0
         var curReq = req
         var healed = false
         var thinkStripped = false
+        var thinkRetried = false
         while (true) {
             val call = http.newCall(curReq)
             onCall(call)
@@ -859,6 +946,20 @@ class OpenAiClient(private val prefs: Prefs) {
                 val retryAfter = r.header("Retry-After")?.trim()?.toLongOrNull()
                 r.close()
                 val error = friendlyHttpError(code, errBody)
+                // 400 第零级：先问「能不能换个方式继续思考」。
+                // 档位值非法 / 不许关闭，这两种都能救回来，且不需要牺牲这个档案的思考能力。
+                if (code == 400 && !thinkRetried && rebuildThinking != null) {
+                    val alt = rebuildThinking(errBody)
+                    if (alt != null) {
+                        thinkRetried = true
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http",
+                            "400 thinking-retry: body=${errBody.take(400).replace('\n', ' ')}",
+                        )
+                        curReq = alt
+                        continue
+                    }
+                }
                 // 400 第一级：错误体点名思考参数时，只摘这一个字段重发，历史不动。
                 // 顺便把这个档案记进黑名单，以后不再发，免得每次请求都先撞一次 400。
                 if (code == 400 && !thinkStripped && rebuildWithoutThinking != null &&

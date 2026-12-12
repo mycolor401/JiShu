@@ -108,6 +108,9 @@ import dev.jishu.agent.core.QuickCommand
 import dev.jishu.agent.core.PromptItem
 import dev.jishu.agent.core.RootfsInstaller
 import dev.jishu.agent.core.Schedule
+import dev.jishu.agent.core.Thinking
+import dev.jishu.agent.core.Endpoints
+import dev.jishu.agent.core.ModelName
 import dev.jishu.agent.gui.A11yBootstrap
 import dev.jishu.agent.runtime.RunnerService
 import dev.jishu.agent.runtime.ScheduleRunner
@@ -439,10 +442,22 @@ fun SettingsScreen(app: AppState) {
                         "会真的关掉；端点不认这个参数时会自动摘掉，且以后不再发。" +
                         "说明：思考是模型级属性，reasoner 类模型靠参数关不彻底，要彻底不思考请换不带思考的模型。"
                 )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("off" to "关", "low" to "低", "medium" to "中", "high" to "高")
-                        .forEach { (v, label) ->
+                // 六档横排放不下，改成两行三列：关/低/中 一行，高/超高/最高 一行。
+                // 档位顺序与 Thinking.LEVELS 一致，label 也由 Thinking 统一提供，
+                // 避免两处 UI 各写一份字符串、改档位时漏改一处。
+                val thinkRows = Thinking.LEVELS.chunked(3)
+                thinkRows.forEach { row ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        row.forEach { v ->
                             val on = thinkLvl == v
+                            // 该端点的原生上限：超过它的档位会被夹住，标灰免得以为调了没用。
+                            // 判定要同时看地址与模型名——中转地址后面挂的往往才是决定方言的那个。
+                            val cap = Thinking.maxNativeLevel(p.baseUrl, p.model)
+                            val beyond = cap != null && v != Thinking.OFF &&
+                                Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (on) AccentSoft else CardAlt,
@@ -460,14 +475,31 @@ fun SettingsScreen(app: AppState) {
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
-                                        label,
-                                        color = if (on) AccentDeep else TextSub,
+                                        Thinking.label(v),
+                                        color = when {
+                                            on -> AccentDeep
+                                            beyond -> TextSub.copy(alpha = 0.45f)
+                                            else -> TextSub
+                                        },
                                         fontSize = 12.sp,
                                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                                     )
                                 }
                             }
                         }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                // 明确说出「这一档会被端点夹住」，否则用户选完发现没变化会以为设置坏了
+                val capLvl = Thinking.maxNativeLevel(p.baseUrl, p.model)
+                when {
+                    capLvl == null && Thinking.switchOnly(p.baseUrl, p.model) ->
+                        JHint("当前模型只支持思考开关，没有档位区分——「低」到「最高」效果相同。")
+                    capLvl == null ->
+                        JHint("当前模型没有思考档位概念（干脆没有思考参数），高档位不生效。")
+                    Thinking.LEVELS.indexOf(capLvl) < Thinking.LEVELS.indexOf(Thinking.MAX) ->
+                        JHint("当前模型原生最高只到「${Thinking.label(capLvl)}」，选更高的会被自动夹到这一档。")
+                    else -> Unit
                 }
                 JHint("档次越高，同一句话越慢、token 越多，但难题的推理更完整。")
             }
@@ -1391,6 +1423,8 @@ private fun ScheduleEditorDialog(
 
 /* ---------------- 模型编辑 ---------------- */
 
+// FlowRow 在 compose-foundation 1.5.x（BOM 2023.10.01）仍是实验 API，不加这个注解编译不过
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ModelEditorDialog(
     initial: ModelProfile,
@@ -1406,6 +1440,12 @@ private fun ModelEditorDialog(
     var apiKey by remember { mutableStateOf(initial.apiKey) }
     var model by remember { mutableStateOf(initial.model) }
     var vision by remember { mutableStateOf(initial.vision) }
+    // 协议：openai / anthropic / responses。字段早就在 ModelProfile 里，
+    // 引擎也按它分流，但这个弹窗一直没暴露它——anthropic 与 responses 两条协议
+    // 以前只能靠导入备份或改代码用上，界面上根本选不到。
+    var apiType by remember { mutableStateOf(initial.apiType.ifBlank { "openai" }) }
+    // 厂商预设展开开关。默认收起：新建时才需要，老档案编辑时展开只会占地方。
+    var showPresets by remember { mutableStateOf(isNew) }
     // 0/留空 = 自动（按模型名推断）。显示成空串而不是 "0"，否则看着像要填个 0
     var ctxWin by remember {
         mutableStateOf(if (initial.contextWindow > 0) initial.contextWindow.toString() else "")
@@ -1451,8 +1491,108 @@ private fun ModelEditorDialog(
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 JField("名称", name, { name = it }, "DeepSeek 日常")
                 Spacer(Modifier.height(10.dp))
+
+                // —— 厂商预设：点一下填好地址与协议，省得抄 URL ——
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "厂商预设",
+                        color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        if (showPresets) "收起" else "展开",
+                        color = AccentDeep, fontSize = 11.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showPresets = !showPresets }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
+                if (showPresets) {
+                    // 用 FlowRow 而不是 Row：预设有 9 个，一行放不下，
+                    // 横向滚动在弹窗里又容易和纵向滚动打架。
+                    androidx.compose.foundation.layout.FlowRow(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Endpoints.PRESETS.forEach { v ->
+                            val picked = baseUrl.trim() == v.baseUrl
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (picked) AccentSoft else CardAlt,
+                                modifier = Modifier.clickable {
+                                    baseUrl = v.baseUrl
+                                    apiType = v.apiType
+                                    // 只在用户还没填模型名时补推荐值：
+                                    // 填了就不覆盖，用户可能是故意用别的模型
+                                    if (model.isBlank() && v.model.isNotBlank()) model = v.model
+                                    // 预设换了端点，旧端点拉回来的清单已经失效
+                                    fetched = emptyList()
+                                    fetchErr = ""
+                                },
+                            ) {
+                                Text(
+                                    v.label,
+                                    color = if (picked) AccentDeep else TextSub,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    JHint("点一下填好地址与协议。模型名拿不准的留空，用下面的「获取可用模型」自己拉。")
+                }
+                Spacer(Modifier.height(10.dp))
+
                 JField("API 地址", baseUrl, { baseUrl = it }, "https://api.deepseek.com/v1")
                 Spacer(Modifier.height(10.dp))
+
+                // —— 协议：选错会 404/400，所以给出实际请求地址预览 ——
+                Text("协议", color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(5.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Endpoints.TYPES.forEach { t ->
+                        val on = apiType == t
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (on) AccentSoft else CardAlt,
+                            border = BorderStroke(1.dp, if (on) Color(0xFFBFE8D8) else Color.Transparent),
+                            modifier = Modifier.fillMaxWidth().clickable { apiType = t },
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                                Text(
+                                    Endpoints.typeLabel(t),
+                                    color = if (on) AccentDeep else TextMain,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                                Text(
+                                    Endpoints.typeHint(t),
+                                    color = TextDim, fontSize = 10.5.sp, lineHeight = 15.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                // 预览归一后的真实地址：以前补全规则只藏在 OpenAiClient 里，
+                // 用户填错一级路径就 404，还以为是 key 的问题
+                if (baseUrl.isNotBlank()) {
+                    JMonoHint(
+                        "实际请求：${Endpoints.forType(apiType, baseUrl)}",
+                        color = TextDim,
+                        singleLine = false,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+
                 JField("API Key", apiKey, { apiKey = it }, "sk-…", password = true)
                 Spacer(Modifier.height(10.dp))
                 JField("模型名", model, { model = it }, "deepseek-chat / gpt-4o / qwen-vl-max")
@@ -1583,6 +1723,8 @@ private fun ModelEditorDialog(
                         apiKey = apiKey.trim(),
                         model = model.trim(),
                         vision = vision,
+                        // 协议：以前这个弹窗没暴露它，anthropic / responses 只能靠导入备份用上
+                        apiType = apiType,
                         // 留空/填 0 = 自动推断；填了值就收敛到合法区间。
                         // 用 parseCount 而不是 toIntOrNull：用户照提示填 128k / 1M / 20万 都要认。
                         contextWindow = parseCount(ctxWin)?.takeIf { it > 0 }?.coerceIn(8_000, 2_000_000) ?: 0,

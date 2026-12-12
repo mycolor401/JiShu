@@ -1032,10 +1032,12 @@ private fun SkillNewDialog(onClose: () -> Unit, onSave: (String, String) -> Unit
 
 /* ---------------- 多 Agent 团队看板（CodeForge 移植） ---------------- */
 
-/** 模型分档行：点开弹层选档案；「回退主对话模型」= 留空。 */
+/** 模型分档行：点开弹层选档案或子模型；「回退主对话模型」= 留空。 */
 @Composable
 private fun TeamModelRow(label: String, currentId: String, profiles: List<dev.jishu.agent.core.ModelProfile>, onClick: () -> Unit) {
-    val cur = profiles.firstOrNull { it.id == currentId }
+    // currentId 是绑定串（`id` 或 `id|子模型名`），旧的纯 id 数据照常解析
+    val (pid, sub) = dev.jishu.agent.core.decodeSessionBinding(currentId)
+    val cur = profiles.firstOrNull { it.id == pid }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1043,7 +1045,12 @@ private fun TeamModelRow(label: String, currentId: String, profiles: List<dev.ji
         Column(Modifier.weight(1f)) {
             Text(label, color = TextMain, fontSize = 13.sp)
             Text(
-                if (cur != null) "${cur.name}（${cur.model}）" else "未指定 · 回退主对话当前模型",
+                when {
+                    cur == null -> "未指定 · 回退主对话当前模型"
+                    // 绑了子模型就把子模型名亮出来，否则同一档案下换了模型这里看不出变化
+                    sub.isNotBlank() -> "${cur.name} · ${dev.jishu.agent.core.ModelName.short(sub, 26)}"
+                    else -> "${cur.name}（${dev.jishu.agent.core.ModelName.short(cur.model, 26)}）"
+                },
                 color = if (cur != null) AccentDeep else TextDim,
                 fontSize = 11.sp,
             )
@@ -1355,23 +1362,34 @@ private fun TeamSection(
         }
     }
 
-    // 模型分档选择弹层：列全部档案 + 「回退主对话模型」
+    // 模型分档选择弹层：列全部档案（可展开子模型）+「回退主对话模型」
     if (mapPicker != null) {
         val slot = mapPicker
+        // 当前这一档存的值，用来标高亮（绑定串：id 或 id|子模型）
+        val curVal = when (slot) {
+            "strong" -> prefs.teamModelStrong
+            "medium" -> prefs.teamModelMedium
+            else -> prefs.teamModelLight
+        }
+        val (curPid, curSub) = dev.jishu.agent.core.decodeSessionBinding(curVal)
+        // 写回某一档：binding 已经是绑定串，直接落
+        val apply: (String) -> Unit = { v ->
+            when (slot) {
+                "strong" -> prefs.teamModelStrong = v
+                "medium" -> prefs.teamModelMedium = v
+                "light" -> prefs.teamModelLight = v
+            }
+            onMapPicker(null)
+        }
+        // 展开中的档案 id：一次只展开一个，避免十几个模型一次性铺满弹层
+        var expandedId by remember(slot, curVal) { mutableStateOf(curPid) }
         AlertDialog(
             onDismissRequest = { onMapPicker(null) },
             title = { Text("选择模型", fontSize = 15.sp) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Row(
-                        Modifier.fillMaxWidth().clickable {
-                            when (slot) {
-                                "strong" -> prefs.teamModelStrong = ""
-                                "medium" -> prefs.teamModelMedium = ""
-                                "light" -> prefs.teamModelLight = ""
-                            }
-                            onMapPicker(null)
-                        }.padding(vertical = 10.dp),
+                        Modifier.fillMaxWidth().clickable { apply("") }.padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("↩️", fontSize = 17.sp)
@@ -1379,22 +1397,82 @@ private fun TeamSection(
                         Text("回退主对话当前模型", color = TextMain, fontSize = 13.sp)
                     }
                     profiles.forEach { prof ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                when (slot) {
-                                    "strong" -> prefs.teamModelStrong = prof.id
-                                    "medium" -> prefs.teamModelMedium = prof.id
-                                    "light" -> prefs.teamModelLight = prof.id
+                        // 这个档案下能选的模型：默认模型永远在首位，清单其余项去重后跟上
+                        val choices = (listOf(prof.model) + prof.models).filter { it.isNotBlank() }.distinct()
+                        val hasSub = choices.size > 1
+                        val expanded = hasSub && expandedId == prof.id
+                        val profOn = curPid == prof.id
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    // 有子模型时点档案行 = 展开/收起，不直接选（直接选默认模型会让人误选）
+                                    if (hasSub) expandedId = if (expanded) "" else prof.id
+                                    else apply(prof.id)
+                                }.padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("🤖", fontSize = 17.sp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            prof.name,
+                                            color = if (profOn) AccentDeep else TextMain,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (profOn) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                        if (hasSub) {
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                "${choices.size} 个模型 " + (if (expanded) "▲" else "▼"),
+                                                color = TextDim, fontSize = 10.sp,
+                                            )
+                                        }
+                                    }
+                                    // 当前生效的模型名：绑了子模型就显示子模型，否则显示默认模型
+                                    val shownRaw = if (profOn && curSub.isNotBlank()) curSub else prof.model
+                                    Text(
+                                        dev.jishu.agent.core.ModelName.short(shownRaw, 28),
+                                        color = TextDim, fontSize = 11.sp,
+                                    )
                                 }
-                                onMapPicker(null)
-                            }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("🤖", fontSize = 17.sp)
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(prof.name, color = TextMain, fontSize = 13.sp)
-                                Text(prof.model, color = TextDim, fontSize = 11.sp)
+                                if (profOn) JChip("当前", Color.White, AccentDeep)
+                            }
+                            // 子模型列表：缩进一层。点一项存 `id|模型名`，
+                            // 选默认模型时存纯 id（与旧数据同形）
+                            if (expanded) {
+                                choices.forEach { m ->
+                                    // 高亮比对必须用原始模型名，不能拿显示简化后的串
+                                    val subOn = profOn && (if (curSub.isNotBlank()) m == curSub else m == prof.model)
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .padding(start = 32.dp)
+                                            .clickable {
+                                                apply(
+                                                    dev.jishu.agent.core.encodeSessionBinding(
+                                                        prof.id, if (m == prof.model) "" else m
+                                                    )
+                                                )
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            dev.jishu.agent.core.ModelName.short(m, 30),
+                                            color = if (subOn) AccentDeep else TextSub,
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (m == prof.model) {
+                                            Text(
+                                                "默认", color = TextDim, fontSize = 10.sp,
+                                                modifier = Modifier.padding(end = 6.dp),
+                                            )
+                                        }
+                                        if (subOn) JChip("当前", Color.White, AccentDeep)
+                                    }
+                                }
                             }
                         }
                     }

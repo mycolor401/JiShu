@@ -832,20 +832,32 @@ class AppState(val ctx: Context) {
     }
 
     /**
-     * 当前会话实际生效的模型名（顶栏 chip 用），优先会话绑定，绑定失效则回落到全局。
+     * 当前会话实际生效的**模型名**（输入框那枚 chip 用）。
+     *
+     * 只给模型名，不带档案名。原先是 `档案名 · 模型名`（如 `MiniMax · MiniMax-M4`），
+     * 但模型名本身通常已经带着厂商信息，前面再挂一个档案名只是把同一件事说两遍，
+     * 还把 chip 挤掉一半宽度——`MiniMax · MiniMax-…` 后面真正有用的部分被省略号吃掉了。
+     * 「这个模型是哪家的」在点开的模型选择弹窗里一目了然（每行都有档案名与子模型清单），
+     * 不必在输入框里重复。
      *
      * 绑定串可能是 `id` 或 `id|model`（见 [encodeSessionBinding]）：先解出档案 id 再查，
-     * 绑了子模型时把模型名也带上——`DeepSeek · deepseek-reasoner`，
-     * 否则同一档案下切了子模型，chip 看不出变化。
+     * 绑了子模型时用子模型名，否则用档案的默认模型名；绑定失效则回落全局档案。
+     *
+     * 显示走 [dev.jishu.agent.core.ModelName.short]：去掉中转前缀、超长中间截断。
+     * **发请求用的仍是 `prof.model` 原值**，这里只影响文案。
      */
     fun currentModelName(): String {
-        if (sessionModelId.isNotBlank()) {
+        val p = if (sessionModelId.isNotBlank()) {
             val (pid, m) = decodeSessionBinding(sessionModelId)
-            prefs.profiles.firstOrNull { it.id == pid }?.let { p ->
-                return if (m.isNotBlank() && m != p.model) "${p.name} · $m" else p.name
+            prefs.profiles.firstOrNull { it.id == pid }?.let { prof ->
+                // 绑了清单里的子模型就用它，否则用档案默认模型
+                return dev.jishu.agent.core.ModelName.short(
+                    if (m.isNotBlank() && m != prof.model) m else prof.model
+                )
             }
-        }
-        return prefs.activeProfile.name
+            null
+        } else null
+        return dev.jishu.agent.core.ModelName.short((p ?: prefs.activeProfile).model)
     }
 
     /** 设置思考等级：off / low / medium / high */
@@ -960,21 +972,39 @@ class AppState(val ctx: Context) {
      * 模型分档解析：CODE→强模型；TEST→中档；DOCS/RESEARCH→轻量。
      * 逐级回退：轻空→中、中空→强、强空→空串（引擎回退主对话当前模型）。
      * spec.model 非空（派遣确认里手动指定）时优先，仅本次生效。
+     *
+     * 返回的是**会话绑定串**（`id` 或 `id|子模型名`，见 [encodeSessionBinding]），
+     * 直接喂给 [dev.jishu.agent.store.SessionRepo.setSessionModel]，
+     * 引擎侧 [resolveSessionProfile] 负责解析——与主对话的会话绑定走同一条通路，
+     * 不必为团队模式另写一套模型选择逻辑。
      */
     private fun resolveTeamModel(type: String, manual: String = ""): String {
         if (manual.isNotBlank()) {
-            // 手动指定允许写模型名或档案 id：匹配到档案归一成 id；匹配不到（手打错名字）回退分档解析，
-            // 避免把非档案 id 写进会话导致引擎 profileFor 找不到又静默回退当前模型
-            val hit = prefs.profiles.firstOrNull { it.id == manual || it.model == manual || it.name == manual }
-            return hit?.id ?: ""
+            val raw = manual.trim()
+            // 1) 档案 id：直接用
+            prefs.profiles.firstOrNull { it.id == raw }?.let { return it.id }
+            // 2) 模型名（默认模型或清单里的子模型）：绑到那个档案并带上模型名，
+            //    这样同一个档案下换子模型也生效（以前只认档案默认模型）
+            prefs.profiles.firstOrNull { it.model == raw || raw in it.models }?.let { p ->
+                return encodeSessionBinding(p.id, if (raw == p.model) "" else raw)
+            }
+            // 3) 档案名：按默认模型用
+            prefs.profiles.firstOrNull { it.name == raw }?.let { return it.id }
+            // 4) 全都匹配不到（手打错名字）：回退分档解析。
+            //    绝不能把一个非档案 id 写进会话——引擎 profileFor 找不到会静默回退当前模型，
+            //    用户以为指定成功了，实际跑的是别的模型。
+            return tierModel(type)
         }
-        return when (type) {
-            TeamTask.TYPE_CODE -> prefs.teamModelStrong
-            TeamTask.TYPE_TEST -> prefs.teamModelMedium.ifBlank { prefs.teamModelStrong }
-            else -> prefs.teamModelLight
-                .ifBlank { prefs.teamModelMedium }
-                .ifBlank { prefs.teamModelStrong }
-        }
+        return tierModel(type)
+    }
+
+    /** 按任务类型取分档绑定串，逐级回退；全空返回空串（引擎回退主对话当前模型）。 */
+    private fun tierModel(type: String): String = when (type) {
+        TeamTask.TYPE_CODE -> prefs.teamModelStrong
+        TeamTask.TYPE_TEST -> prefs.teamModelMedium.ifBlank { prefs.teamModelStrong }
+        else -> prefs.teamModelLight
+            .ifBlank { prefs.teamModelMedium }
+            .ifBlank { prefs.teamModelStrong }
     }
 
     /**

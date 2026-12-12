@@ -821,8 +821,10 @@ fun ChatScreen(state: AppState) {
                         val hasSub = choices.size > 1
                         val expanded = hasSub && expandedId == p.id
                         // 绑定了子模型时把实际用的模型名显示出来，不然用户看不出选了哪个。
-                        // 提到 Column 外：子模型列表（Column 层）也要用它判高亮，放内层 Row 里访问不到
-                        val shown = if (on && boundModel.isNotBlank() && boundModel != p.model) boundModel else p.model
+                        // 提到 Column 外：子模型列表（Column 层）也要用它判高亮，放内层 Row 里访问不到。
+                        // 显示走 ModelName.short：去掉中转前缀、超长中间截断；发请求仍用原值。
+                        val shownRaw = if (on && boundModel.isNotBlank() && boundModel != p.model) boundModel else p.model
+                        val shown = dev.jishu.agent.core.ModelName.short(shownRaw, 28)
                         Column(Modifier.fillMaxWidth()) {
                             Row(
                                 Modifier.fillMaxWidth()
@@ -882,7 +884,9 @@ fun ChatScreen(state: AppState) {
                             // 子模型列表：缩进一层，点一项就把 (档案, 模型) 编码进绑定
                             if (expanded) {
                                 choices.forEach { m ->
-                                    val subOn = on && m == shown
+                                    // 高亮必须拿**原始**模型名比对：shown 是显示简化后的串，
+                                    // 拿它比会永远不匹配（去掉前缀后更不可能相等）
+                                    val subOn = on && m == shownRaw
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .padding(start = 16.dp)
@@ -896,7 +900,8 @@ fun ChatScreen(state: AppState) {
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            m,
+                                            // 列表里空间宽裕，给 30 字上限
+                                            dev.jishu.agent.core.ModelName.short(m, 30),
                                             color = if (subOn) AccentDeep else TextSub,
                                             fontSize = 12.sp,
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -933,13 +938,23 @@ fun ChatScreen(state: AppState) {
             title = { Text("思考等级", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    // 六档：档位与说明都集中在这里，顺序与 Thinking.LEVELS 一致。
+                    // 标签文案由 Thinking.label 提供，避免与设置页各写一份。
                     listOf(
-                        "off" to "关 — 跳过思考，最快最省",
-                        "low" to "低 — 顺手想一步",
-                        "medium" to "中 — 默认，日常权衡",
-                        "high" to "高 — 难题多推演，更耗 token",
+                        Thinking.OFF to "跳过思考，最快最省",
+                        Thinking.LOW to "顺手想一步",
+                        Thinking.MEDIUM to "默认，日常权衡",
+                        Thinking.HIGH to "难题多推演，更耗 token",
+                        Thinking.XHIGH to "很深的推演",
+                        Thinking.MAX to "最深一档，最慢最贵",
                     ).forEach { (v, desc) ->
                         val on = state.prefs.thinkingLevel == v
+                        // 超过该模型原生上限的档位标灰，并提示会被夹住。
+                        // 判定同时看地址与模型名：中转地址后面挂的模型才决定方言。
+                        val prof = state.effectiveProfile()
+                        val cap = Thinking.maxNativeLevel(prof.baseUrl, prof.model)
+                        val beyond = cap != null && v != Thinking.OFF &&
+                            Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
@@ -949,11 +964,16 @@ fun ChatScreen(state: AppState) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                desc,
-                                color = if (on) AccentDeep else TextMain,
+                                Thinking.label(v) + " — " + desc,
+                                color = when {
+                                    on -> AccentDeep
+                                    beyond -> TextSub.copy(alpha = 0.55f)
+                                    else -> TextMain
+                                },
                                 fontSize = 13.sp,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (beyond) JChip("会被夹", TextSub, CardAlt)
                             if (on) JChip("当前", Color.White, AccentDeep)
                         }
                     }

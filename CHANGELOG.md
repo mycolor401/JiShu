@@ -5,6 +5,80 @@
 
 ## 1.2.8
 
+### 思考档位扩到六档，按端点裁值域（code 1326）
+
+MiniMax 的 M4 / M3.1-Flash 原生支持五档：`low < medium < high < xhigh < max`，省略时默认
+`max`。之前机枢最高只到 `high`，等于把 MiniMax 用户锁在官方中位。
+
+但「加两档」不是加两个常量就完事，因为各家的值域根本不一致：
+
+| 端点 | 原生值域 | 关档可行？ |
+|---|---|---|
+| MiniMax M4 / M3.1-Flash | low/medium/high/xhigh/max | **不可**（强制开思考，`none` 与 `disabled` 都 400） |
+| OpenAI 官方 Responses | minimal/low/medium/high | 可（none） |
+| 智谱 GLM / 通义 | 无档位，只有开关 | 可（disabled / enable_thinking=false） |
+| DeepSeek 官方 | 无思考参数，靠模型名区分 | 不适用 |
+| Anthropic 协议 | 本就不支持 | 不适用 |
+| 其余 OpenAI 兼容 | low/medium/high，部分支持 xhigh | 可（none） |
+
+所以做法是**按端点裁剪值域**，而不是把档位原样丢出去等 400：能原生支持高档的发高档；
+不认档位的只发开关；强制开思考的端点把「关」降级成最低档。真判断不了的（某个中转自己
+实现了一套档位）交给 `OpenAiClient` 的 400 降档阶梯兜底，而不是在 `Thinking.kt` 里猜。
+
+- `Thinking.LEVELS` 六档，UI 顺序以此为准，label 也由 `Thinking` 统一提供，避免两处 UI
+  各写一份字符串、改档位时漏改一处
+- 设置页六档横排放不下，改成两行三列（关/低/中 ‖ 高/超高/最高）
+- 超过该端点原生上限的档位标灰，判定同时看地址与模型名——中转地址后面挂的往往才是决定
+  方言的那个
+
+### 400 降档自愈：两类情况分开记（code 1326）
+
+- `thinkLevel` 是**本次请求实际生效的档位**，与 `prefs.thinkingLevel` 分开：400 自愈可能
+  把它降档（端点只认到 high、我们发了 max），降完之后这一轮按新档位发，但**不改用户设置**
+- `thinkUnsupportedProfiles`（端点压根不认思考参数）与 `thinkOffUnsupportedProfiles`
+  （不许关闭，MiniMax 强制开思考）**分开记**。两种 400 的补救完全不同：前者以后干脆不发
+  思考字段；后者思考照发，只是「关」这一档降成最低档。混在一起拉黑就是「切回低档也没反应」
+  的根源
+- 被拒过一次后这个档案的关档就不发 `none` 了，否则每次切到「关」都先撞一次 400
+
+### 三条协议的地址归一抽成一份（code 1326）
+
+新增 `core/Endpoints.kt`，抽出来有两个原因：
+
+1. **界面要能预览**。用户填 `https://api.deepseek.com`，实际请求的是
+   `…/v1/chat/completions`——这个补全规则以前只藏在 `OpenAiClient` 的四个 private 函数里，
+   界面上看不到也说不清，用户填错一级路径就 404。现在编辑页直接显示归一后的完整 URL
+2. **只有一份实现**。预览和真正发请求必须是同一套规则，各写一遍的话，界面显示的 URL 和
+   实际请求的迟早对不上
+
+`OpenAiClient` 的四个私有函数现在只是转发到这里。同时补了 `typeLabel` / `typeHint`，
+说清选错协议会 404/400，免得用户来回试。
+
+### 模型名显示（code 1326）
+
+新增 `core/ModelName.kt`：
+
+- `stripVendor()` 剥掉 `vendor/model` 的前缀，只留模型名。前缀或主体为空（`/foo`、`foo/`）
+  时不动——这种写法本身就不规范，擅自改写反而让显示名和真实 id 对不上
+- 超长时保留首尾、中间省略，总长不超上限
+
+用在分档选择、chip、会话绑定显示上，避免长模型名把行撑破。
+
+### 团队派遣支持分档模型（code 1326）
+
+- `TeamRepo` 新增 `teamModelStrong` 等分档绑定，存的是绑定串（`档案 id` 或 `档案 id|子模型名`）
+- 存绑定串而不是裸档案 id：分档要能选到档案下的某个子模型，引擎侧 `resolveSessionProfile`
+  早已支持解析 `id|model`，顺着同一条通路走
+- 派遣确认里可单任务手改；留空 = 回退主对话当前模型
+- 模型分档行点开弹层选档案或子模型，绑了子模型就把子模型名亮出来，否则同一档案下换了模型
+  这里看不出变化
+
+### 新增测试（code 1326）
+
+- `test/core/ThinkingTest.kt`：值域裁剪、400 降档、关档降级
+- `test/core/ModelNameTest.kt`：剥前缀的各种边界、省略规则
+- `test/core/EndpointsTest.kt`：三条协议的地址归一（根地址 / `/v1` / 完整路径 / 尾斜杠）
+
 ### 悬浮胶囊改挂无障碍 OVERLAY（code 1318）
 
 **问题**：普通悬浮窗（`TYPE_APPLICATION_OVERLAY`，2038）实测 `mBaseLayer=111000`，

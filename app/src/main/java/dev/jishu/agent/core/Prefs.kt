@@ -265,11 +265,11 @@ class Prefs(private val ctx: Context) {
         }
 
     /**
-     * 思考等级：off / low / medium / high。
+     * 思考等级：off / low / medium / high / xhigh / max。
      *
      * 不放进档案里，是因为它更像「这一轮想问多深」的会话级偏好：
      * 同一个模型写代码时要 high、闲聊时要 off，来回切档案太麻烦。
-     * 请求时由 OpenAiClient 翻译成各家的原生写法（见 thinkingPayload）。
+     * 请求时由 OpenAiClient 翻译成各家的原生写法（见 [Thinking]）。
      */
     var thinkingLevel: String
         get() = sp.getString("thinking_level", "off") ?: "off"
@@ -281,6 +281,11 @@ class Prefs(private val ctx: Context) {
      * 为什么要记：把 off 从「不发字段」改成「显式发 none」之后，不认这个字段的端点
      * 会回 400。虽然有「只摘思考字段重试」兜着，但每次请求都先撞一次 400 会白白
      * 多一个往返和一段延迟。记住之后这个档案直接不发，一次代价换永久安静。
+     *
+     * 注意：这个黑名单只用于「端点压根不认思考参数」这一种情况。
+     * 「档位值非法」（端点只认到 high、我们发了 max）降一档就能继续，
+     * 「关档不被允许」（MiniMax 强制开思考）另有单独的记录——
+     * 这两类混在一起拉黑，就是「切回低档也没反应」的根源。
      */
     val thinkUnsupportedProfiles: Set<String>
         get() = sp.getStringSet("think_unsupported", emptySet()) ?: emptySet()
@@ -290,6 +295,26 @@ class Prefs(private val ctx: Context) {
         val cur = thinkUnsupportedProfiles
         if (key in cur) return
         sp.edit().putStringSet("think_unsupported", cur + key).apply()
+    }
+
+    /**
+     * 「关」档不被允许的档案指纹。
+     *
+     * 与 [thinkUnsupportedProfiles] 分开记，因为两种 400 的补救完全不同：
+     *  - 不认思考参数 → 以后干脆不发思考字段；
+     *  - 不许关闭（MiniMax 强制开思考）→ 思考照发，只是「关」这一档降成最低档。
+     *
+     * 混在一起记的后果：用户被拒一次后切回 low/medium 也再也发不出思考参数，
+     * 界面显示档位已切换、请求体却毫无变化——「调档位毫无反应且无提示」。
+     */
+    val thinkOffUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("think_off_unsupported", emptySet()) ?: emptySet()
+
+    fun markThinkOffUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = thinkOffUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("think_off_unsupported", cur + key).apply()
     }
 
     /* ---------------- MCP 服务器 ---------------- */
@@ -781,19 +806,25 @@ class Prefs(private val ctx: Context) {
 
     /* ---------------- 多 Agent 团队（CodeForge 移植） ----------------
      * 一个项目内多个子 Agent 在独立 git 分支 + worktree 并行干活。
-     * 模型分三档按任务类型自动分配；档位留空 = 回退主对话当前模型。 */
+     * 模型分三档按任务类型自动分配；档位留空 = 回退主对话当前模型。
+     *
+     * 三档存的是**会话绑定串**（见 [encodeSessionBinding]），不是裸档案 id：
+     * 一个档案下常常挂着十几个模型（MiniMax 那条就有 10 个），分档只让选档案
+     * 等于把档位锁死在档案的默认模型上——想给写代码那档换个更强的子模型做不到。
+     * 绑定串既兼容旧的纯 id（= 用档案默认模型），又能带子模型名，
+     * 且引擎侧 [resolveSessionProfile] 早已支持解析，无需另开一条通路。 */
 
-    /** 强模型档案 id：写代码 / 重构 / 修 bug 类任务。空=主对话当前模型。 */
+    /** 强模型绑定串：写代码 / 重构 / 修 bug 类任务。空=主对话当前模型。 */
     var teamModelStrong: String
         get() = sp.getString("team_model_strong", "") ?: ""
         set(value) { sp.edit().putString("team_model_strong", value).apply() }
 
-    /** 中档模型档案 id：测试 / 调研 / 分析类任务。空=回退强模型档，再空回退当前模型。 */
+    /** 中档模型绑定串：测试 / 调研 / 分析类任务。空=回退强模型档，再空回退当前模型。 */
     var teamModelMedium: String
         get() = sp.getString("team_model_medium", "") ?: ""
         set(value) { sp.edit().putString("team_model_medium", value).apply() }
 
-    /** 轻量模型档案 id：文档 / 翻译 / 整理类任务。空=回退中档档，再空回退当前模型。 */
+    /** 轻量模型绑定串：文档 / 翻译 / 整理类任务。空=回退中档档，再空回退当前模型。 */
     var teamModelLight: String
         get() = sp.getString("team_model_light", "") ?: ""
         set(value) { sp.edit().putString("team_model_light", value).apply() }
