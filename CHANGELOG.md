@@ -7,7 +7,7 @@
 
 ### Agent 评测：把「跑得怎么样」变成能算的数字（code 1398）
 
-机枢有 27 个单测覆盖纯逻辑，但「这一版 Agent 到底跑得怎么样」一直没有量化口径——
+机枢有 28 项单测覆盖纯逻辑，但「这一版 Agent 到底跑得怎么样」一直没有量化口径——
 工具成功率、任务完成率、平均轮次、token 效率、压缩率，全靠翻 `engine.log` 肉眼数。
 
 新增 `core/AgentMetrics.kt`（274 行）把这些做成可重复计算的指标，两条数据来源：
@@ -147,6 +147,21 @@ androidx 官方 keep 规则不覆盖这些 internal 成员，漏掉的话 releas
   用户还得等键盘缩回去再选
 - 文件页搜索框与排序按钮收进顶栏：点一下才展开 / 在名称·时间·大小间循环，
   省掉内容区两行常驻空间
+
+### 新增测试（code 1398）
+
+8 个测试类：`AgentMetricsTest` / `ContextFidelityTest` / `RecoveryPolicyTest` /
+`LeastPrivilegeTest` / `MemoryRecallTest` / `ScreenDigestTest` / `DecisionTraceTest` /
+`ChangelogTest`。全库 35 个测试文件、368 条用例。
+
+两个刻意的设计约束，写在这里是因为它们决定了这些模块长什么样：
+
+- **新模块一律不碰 `org.json`**。JVM 单测里它是 Android 桩，一调用就抛，所以
+  `Changelog.parseAuto` 用纯文本逐行格式（`code=` / `date=` / `- 条目`）而不是 JSON，
+  `AgentMetrics` 直接按行解析 `engine.log` 而不是读结构化数据
+- **解析类模块对脏输入必须宽容**。`engine.log` 和控件树文本都是给人看的产物，
+  可能被截断、被手工编辑、混入别的行；解析失败返回 null 或原样返回，绝不抛异常——
+  否则评测器和摘要器会在最该出结果的时候崩掉
 
 ### 思考档位扩到六档，按端点裁值域（code 1326）
 
