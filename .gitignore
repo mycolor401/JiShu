@@ -49,6 +49,9 @@ app/src/main/assets/skills.bak/
 # ---- 临时/草稿 ----
 .tmp_*
 *.log
+# 更新公告草稿：assemble 成功时读它生成 assets/changelog.txt，读完即删。
+# 属于一次性输入，不该进版本库（留着会让下一个包重复带上同一条公告）。
+docs/changelog-draft.md
 
 # ---- 例外：这些是源码产物，必须入库 ----
 # 虚拟屏 daemon 的 dex。Gradle 不编译它，由 tools/build_vd_daemon.sh 从

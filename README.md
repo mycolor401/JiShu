@@ -117,7 +117,30 @@ echo "sdk.dir=/你的/android/sdk" > local.properties
 ./gradlew assembleRelease
 ```
 
-产物在 `app/build/outputs/apk/<variant>/`。
+产物在 `app/build/outputs/apk/<variant>/`。想同时拷一份到指定目录（手机端自举构建常用）：
+
+```sh
+./gradlew assembleRelease -PexportDir=/sdcard/Download
+```
+
+不传这个参数就不往项目外写任何东西。
+
+### 更新公告的生成
+
+出包时 Gradle 会生成 `build/generated/changelog/assets/changelog.txt` 并打进 APK，
+App 启动后按 `versionCode` 判断「这是不是我还没见过的构建号」，是就弹一次更新公告。
+条目来源按优先级：
+
+1. `docs/changelog-draft.md` —— 你在出包前手写的本次改动清单，`- ` 开头的行即条目
+2. 没有草稿就取 `git log --since=<上次出包时间>` 的提交标题
+3. 两者都没有 → 不写条目，App 端解析为 null，不弹空框
+
+两个要注意的行为：
+
+- **出包成功后会删掉 `docs/changelog-draft.md`**。那份条目已经编进本包，留着会让下一个
+  包把同一条公告再带上一次（旧闻重复弹）。所以它是草稿、不是文档，已在 `.gitignore` 里
+- 判定用 `versionCode` 而不是 `versionName`。本项目的 `versionName` 长期固定，
+  拿它比对会导致「看过一次就再也不弹」
 
 ### 签名
 
