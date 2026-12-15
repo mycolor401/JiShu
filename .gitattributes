@@ -32,5 +32,5 @@ gradlew    text eol=lf
 # Gradle wrapper jar 是唯一允许入库的 jar（官方分发包）
 gradle/wrapper/gradle-wrapper.jar binary
 
-# 这些是自动生成/第三方文件，折叠在 GitHub diff 里不展开
-tools/legacy/build-release.log linguist-generated=true
+# 构建期生成的更新公告：每次 assemble 重写，diff 里没有阅读价值
+build/generated/changelog/assets/changelog.txt linguist-generated=true
