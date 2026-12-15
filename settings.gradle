@@ -4,14 +4,14 @@
 // jar 全部下载失败时，构建在配置阶段就死了、连错误都看不清。
 // 阿里云镜像走 IPv4，实测稳定；官方源留在最后，镜像缺某个 artifact 时仍能兜住。
 //
-// 本地离线仓 /opt/maven-repo 只在「手机本地自举构建」环境里存在，
-// 开源用户那边没有这个目录，所以做存在性判断，不存在就跳过，不会报错。
-def localMavenRepo = '/opt/maven-repo'
-def hasLocalRepo = new File(localMavenRepo).isDirectory()
-
+// 【别在 pluginManagement 之前写任何语句】Gradle 强制要求 pluginManagement 是
+// 脚本里的第一个语句（注释不算），提前放 `def` 会直接报
+// "The pluginManagement {} block must appear before any other statements"。
+// 所以本地离线仓的存在性判断只能内联到每个 repositories 里，别提成顶部变量。
 pluginManagement {
     repositories {
-        if (hasLocalRepo) { maven { url localMavenRepo } }
+        // 本地离线仓只在「手机本地自举构建」环境里存在，没有就跳过而不是报错
+        if (new File('/opt/maven-repo').isDirectory()) { maven { url '/opt/maven-repo' } }
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/public' }
         maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
@@ -22,7 +22,7 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        if (hasLocalRepo) { maven { url localMavenRepo } }
+        if (new File('/opt/maven-repo').isDirectory()) { maven { url '/opt/maven-repo' } }
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/public' }
         google()

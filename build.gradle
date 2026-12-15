@@ -1,12 +1,12 @@
 // 与 settings.gradle 保持一致的仓库顺序：本地离线仓(可选) → 国内镜像 → 官方兜底。
 // buildscript 的 classpath（AGP / Kotlin 插件）在配置阶段就要解析，
 // 这里若只写 google() 打头，dl.google.com 解析失败会让整个构建起不来。
-def localMavenRepo = '/opt/maven-repo'
-def hasLocalRepo = new File(localMavenRepo).isDirectory()
-
+//
+// 同样不能在 buildscript 之前提 `def`（Gradle 要求它是首个语句），
+// 离线仓的存在性判断只能内联。
 buildscript {
     repositories {
-        if (hasLocalRepo) { maven { url localMavenRepo } }
+        if (new File('/opt/maven-repo').isDirectory()) { maven { url '/opt/maven-repo' } }
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/public' }
         maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }

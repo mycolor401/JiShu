@@ -46,8 +46,14 @@ def prevCode = 0
 // 第二真源＝产物导出目录里历次产物名 JiShu-v{name}({code}).apk 的最大 code，
 // 它是「这台机器实际出过什么包」的客观记录，不受文件丢失影响。
 // 导出目录由 -PexportDir=... 指定；未指定时（普通开发机）这一真源不参与。
+//
+// 【必须是闭包，不能是 def 方法】Groovy 脚本里 `def 方法名(){}` 的方法体
+// 捕获不到脚本级 `def` 局部变量——引用 exportDirProp 会报
+// "Could not get unknown property 'exportDirProp' for project ':app'"，
+// 配置阶段直接炸。闭包是对象、带词法作用域，才捕获得到。
+// （原项目这里读的是 '/sdcard/Download' 字面量，不碰变量，所以没暴露这个坑。）
 def exportDirProp = project.findProperty('exportDir')
-def downloadMaxCode() {
+def downloadMaxCode = {
     if (exportDirProp == null) return 0
     def dir = new File(exportDirProp.toString())
     if (!dir.isDirectory()) return 0
