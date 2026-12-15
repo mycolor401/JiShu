@@ -1,24 +1,16 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.ui.draw.drawBehind
 import android.content.Intent
 import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -198,7 +190,7 @@ internal fun SwitchChip(
         color = CardAlt,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         // 标题行里位置有限：模型名过长时截断，不挤压右侧的余额 / 会话按钮
-        modifier = modifier.widthIn(max = 130.dp).clickable(onClick = onClick),
+        modifier = modifier.widthIn(max = 130.dp).clip(RoundedCornerShape(9.dp)).clickable(onClick = onClick),
     ) {
         Text(
             label + " ▾",
@@ -302,8 +294,12 @@ internal fun Composer(
     onShowModelPick: (() -> Unit)? = null,
     thinkLabel: String? = null,
     onShowThinkPick: (() -> Unit)? = null,
+    /** 待引用摘录：非 null 时在输入框上方显示一张带竖线的引用卡 */
+    stateQuote: Quote? = null,
+    onRemoveQuote: () -> Unit = {},
 ) {
-    val enabled = value.isNotBlank() || atts.isNotEmpty()
+    // 有引用也算「有内容可发」：只引用一段再打两个字就能发，不该因为输入框空而禁用
+    val enabled = value.isNotBlank() || atts.isNotEmpty() || stateQuote != null
     /*
      * 右侧按钮三态：
      *  - 有字/有附件 → 发送（↑）
@@ -342,11 +338,20 @@ internal fun Composer(
          * 多行文本时可视高度被压得很扁；模型与思考 chip 又占着顶栏。
          * 现在输入区拿到整屏宽度，参数 chip 落到拇指最顺手的底部一行。
          */
+        val showComposerHighlight = LocalJiShuColors.current.dark
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = Card,
-            shadowElevation = 2.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
             modifier = Modifier.fillMaxWidth()
+                .drawBehind {
+                    drawLine(
+                        color = Color.White.copy(alpha = if (showComposerHighlight) 0.10f else 0f),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, 0f),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
                 .padding(top = 8.dp, bottom = if (compact) 16.dp else 8.dp),
         ) {
             /*
@@ -355,6 +360,12 @@ internal fun Composer(
              * 不做任何包裹或居中改造。
              */
             Column(Modifier.fillMaxWidth()) {
+                // 待引用摘录卡：贴在输入框上方，左侧竖线 + 「引用」标记 + 摘录（最多 3 行）。
+                // 放在 Column 内而不是浮层：它属于「我要发出去的东西」，应该参与布局把
+                // 输入框往下推，而不是盖住刚打的字。
+                stateQuote?.let { q ->
+                    QuoteChip(q, onRemove = onRemoveQuote)
+                }
                 BasicTextFieldLike(
                     value = value,
                     onChange = onChange,
@@ -418,8 +429,12 @@ internal fun Composer(
                              * 行高和各元素间距一个都不动；换成 padding(bottom) 会把
                              * 自身撑高、连带整行重新居中，等于又把别的元素推下去。
                              */
-                            .offset(y = (-4).dp)
-                            .size(40.dp)
+                            .offset(y = (-2).dp)
+                            // 用户要求「等比缩小一点」：发送态与结束态共用这一个圆，
+                            // 所以直径一改两个状态一起缩；里面的箭头 / 方块按同比例跟着缩
+                            // （40→34 是 0.85 倍：箭头 20→17、方块 13→11、圆角 3→2.5）。
+                            .size(34.dp)
+                            .clip(CircleShape)
                             .clickable(enabled = enabled || showStop) {
                             if (showStop) onCancel?.invoke() else onSend()
                         },
@@ -429,15 +444,15 @@ internal fun Composer(
                                 // 停止：实心方块，形状上和「发送↑」一眼能分开
                                 Box(
                                     Modifier
-                                        .size(13.dp)
-                                        .background(Color.White, RoundedCornerShape(3.dp))
+                                        .size(11.dp)
+                                        .background(Color.White, RoundedCornerShape(2.5.dp))
                                 )
                             } else {
                                 Icon(
                                     Icons.Filled.ArrowUpward,
                                     contentDescription = "发送",
                                     tint = if (enabled) Color.White else TextDim,
-                                    modifier = Modifier.size(20.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
@@ -501,7 +516,7 @@ internal fun QuickBar(quicks: List<QuickCommand>, onPick: (QuickCommand) -> Unit
             Surface(
                 color = AccentSoft,
                 shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.clickable { onPick(q) },
+                modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onPick(q) },
             ) {
                 Text(
                     q.label.ifBlank { "未命名" },
@@ -532,7 +547,7 @@ internal fun BalanceTag(state: AppState) {
     Text(
         text,
         color = if (b != null && b.available) TextSub else Warn,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
         // 绝不折行：副标题空间紧张时先截副标题文字，余额这个完整单位不能被拆成两行
         maxLines = 1,
@@ -556,7 +571,7 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
-        title = { Text("本会话用量", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("本会话用量", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -620,7 +635,7 @@ internal fun SessionUsageTag(state: AppState, onClick: () -> Unit) {
         // 同样是 Medium 时纯数字比带「¥」的金额视觉上重得多，放一起像两种字。
         // 让余额当锚点、token 做附注，扫读时先看到「还剩多少钱」再看「用了多少」。
         color = TextDim,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         fontWeight = FontWeight.Normal,
         // 绝不折行：「92.05M」这类数字被挤窄时若允许折行会变成两行数字，把副标题行撑高
         maxLines = 1,
@@ -633,9 +648,60 @@ internal fun SessionUsageTag(state: AppState, onClick: () -> Unit) {
     )
 }
 
-/** 待发附件的小方片：图片给缩略图，文件给类型标签。右上角的 × 单独可点。 */
+/**
+ * 待引用摘录卡：左侧一条主色竖线 + 「引用」小标记 + 摘录正文。
+ *
+ * 为什么限 3 行：摘录可能很长（整段回答），全展开会把输入框顶到屏幕中间；
+ * 3 行足够认出是哪一段，真要看全文点气泡本身就行。
+ * 为什么不用气泡样式：它还不是消息，本质是「带在身上的一个片段」，
+ * 做成缩进引用条的视觉更符合 IM 的既有心智（Slack/微信引用都长这样）。
+ */
 @Composable
-internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Unit = {}) {
+private fun QuoteChip(q: Quote, onRemove: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        // 竖线：用画的主色细条，不用 border，避免四边都描上
+        Box(
+            Modifier
+                .padding(top = 2.dp, bottom = 2.dp)
+                .width(3.dp)
+                .height(34.dp)
+                .background(Accent, RoundedCornerShape(2.dp))
+        )
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(
+                "引用" + if (q.fromUser) " · 你的提问" else " · 我的回答",
+                color = AccentDeep,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                q.text,
+                color = TextSub,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 1.dp),
+            )
+        }
+        Box(
+            Modifier
+                .clickable { onRemove() }
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .align(Alignment.Top),
+        ) {
+            Icon(Icons.Filled.Close, "取消引用", tint = TextDim, modifier = Modifier.size(13.dp))
+        }
+    }
+}
+
+@Composable
+internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: (() -> Unit) = {}) {
     // 缩略图提到 Box 外层算：图片解出来了 chip 就是 64dp 方块(点它看大图)，
     // 解不出/非图片(以及解码失败的图)走自适应宽的文件条——显示真名，不再只给个扩展名。
     val bmp = if (a.isImage) remember(a.path) { Images.thumbnail(a.path, 160) } else null
@@ -675,7 +741,7 @@ internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Un
                     Text(
                         a.name,
                         color = TextMain,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 3.dp),
@@ -688,7 +754,7 @@ internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Un
                     Text(
                         meta,
                         color = TextDim,
-                        fontSize = 9.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -699,7 +765,7 @@ internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: () -> Un
         Surface(
             shape = CircleShape,
             color = Color(0xB3000000),
-            modifier = Modifier.align(Alignment.TopEnd).size(19.dp).clickable { onRemove() },
+            modifier = Modifier.align(Alignment.TopEnd).size(19.dp).clip(CircleShape).clickable { onRemove() },
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(Icons.Filled.Close, "移除", tint = Color.White, modifier = Modifier.size(11.dp))
@@ -766,7 +832,7 @@ internal fun AttachOption(
     Surface(
         color = CardAlt,
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick() },
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = CircleShape, color = AccentSoft, modifier = Modifier.size(34.dp)) {
@@ -811,7 +877,7 @@ internal fun PendingChip(
             Text(
                 p.text,
                 color = TextMain,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 150.dp).clickable { onEdit() },

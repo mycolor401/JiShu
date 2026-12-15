@@ -1,13 +1,13 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.animateContentSize
 import android.content.Intent
 import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -268,7 +268,6 @@ internal fun MessageList(
                         streaming = false,
                         isLastAssistant = g.index == lastAssistantIdx,
                         onLongPress = { at, r ->
-                            focusMgr.clearFocus()
                             if (g.assistant.text.isNotBlank())
                                 onSetCopyTarget(CopyTarget(g.index, g.assistant.text, at, r, user = false))
                         },
@@ -304,9 +303,9 @@ internal fun MessageList(
                 m,
                 index = i,
                 cfg = state.themeConfig,
-                // 长按：先收键盘（别让键盘压住浮条），再按触点定位浮条
+                // 长按：直接进入选择文字。刻意不收键盘——打字时想复制一段，
+                // 键盘一收整屏重排，用户还得等键盘缩回去再选，手就被打断了。
                 onLongPress = { at, r ->
-                    focusMgr.clearFocus()
                     if (m.text.isNotBlank()) {
                         onSetCopyTarget(CopyTarget(i, m.text, at, r, user = m.role == Role.USER))
                     }
@@ -371,28 +370,6 @@ internal fun MessageList(
             item { ContinueRow(onContinue = { state.continueWriting() }) }
         }
     }
-    // 顶部渐隐：消息滚到标题栏下沿时是「一条横线硬切」，断口很突兀。
-    // 用 14dp 的 Bg→透明渐变把切口软化。实测 22dp 时连首行文字都被压得发灰，
-    // 收到 14dp 刚好只盖住切口本身。
-    //
-    // Brush 必须 remember：原来这一行直接写在 Modifier 里，每次重组都要新建一个
-    // Brush 对象和那个 listOf 的临时 List。它挂在消息列表顶部，列表一有动静就重组，
-    // 是空闲 GC churn 的来源之一。
-    //
-    // 注意 Bg 是 @get:Composable 的属性，读取本身就是一次 Composable 调用，
-    // 不能写在 remember 的 calculation lambda（非 Composable 上下文）里，
-    // 所以先取到局部变量再进 lambda。
-    val bgColor = Bg
-    val fadeBrush = remember(bgColor) {
-        Brush.verticalGradient(listOf(bgColor, bgColor.copy(alpha = 0f)))
-    }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(14.dp)
-            .align(Alignment.TopCenter)
-            .background(fadeBrush)
-    )
     }
 }
 
@@ -538,14 +515,17 @@ internal fun MessageRow(
                 ) {
                     m.images.take(3).forEachIndexed { idx, path ->
                         val bmp = remember(path) { Images.thumbnail(path, 320) }
-                        val shape = RoundedCornerShape(14.dp)
+                        // 附图小卡缩小一档（104→84dp）、圆角跟着气泡走（14→12dp）：
+                        // 104dp 的方块压在气泡上方太抢眼，一条图能占掉半屏宽度；
+                        // 圆角与气泡 20dp/用户气泡视觉量级接近，看起来更协调。
+                        val shape = RoundedCornerShape(12.dp)
                         if (bmp != null) {
                             Image(
                                 bmp.asImageBitmap(),
                                 contentDescription = "附图",
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(104.dp)
+                                    .size(84.dp)
                                     .clip(shape)
                                     .clickable { onPreviewImages?.invoke(m.images, idx) },
                             )
@@ -554,7 +534,7 @@ internal fun MessageRow(
                             // 给个占位(图标+扩展名)，点了照样进查看器看失败原因
                             Box(
                                 Modifier
-                                    .size(104.dp)
+                                    .size(84.dp)
                                     .clip(shape)
                                     .background(CardAlt)
                                     .clickable { onPreviewImages?.invoke(m.images, idx) },
@@ -570,7 +550,7 @@ internal fun MessageRow(
                                     Text(
                                         "加载失败",
                                         color = TextDim,
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         modifier = Modifier.padding(top = 3.dp),
                                     )
                                 }
@@ -579,7 +559,7 @@ internal fun MessageRow(
                     }
                     if (m.images.size > 3) {
                         Box(
-                            Modifier.size(104.dp).clip(RoundedCornerShape(14.dp)).background(CardAlt),
+                            Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(CardAlt),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text("+${m.images.size - 3}", color = TextSub, fontSize = 14.sp)
@@ -598,6 +578,8 @@ internal fun MessageRow(
                             Modifier
                                 .widthIn(max = 290.dp)
                                 .background(CardAlt, RoundedCornerShape(12.dp))
+                                // clip 在 clickable 之前：background 只裁背景，涟漪仍按矩形画
+                                .clip(RoundedCornerShape(12.dp))
                                 // 点了能打开：APK 调起安装、文本应用内预览、其余交系统应用
                                 .clickable { onOpenFile?.invoke(f) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -609,13 +591,13 @@ internal fun MessageRow(
                                 Text(
                                     f.name,
                                     color = TextMain,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val sz = f.sizeText()
                                 if (sz.isNotEmpty()) {
-                                    Text(sz, color = TextDim, fontSize = 10.sp)
+                                    Text(sz, color = TextDim, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -631,18 +613,37 @@ internal fun MessageRow(
                     shape = BubbleShape,
                     onLongPress = { at, r -> onLongPress?.invoke(at, r) },
                     onBounds = { r -> onSelBounds?.invoke(r) },
+                    // 绿底气泡：选区高亮用半透明白，默认蓝在绿底上看不清
+                    onLight = true,
                 ) {
-                    Text(
-                        m.text,
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        lineHeight = (23 * cfg.lineHeightScale).sp,
-                        letterSpacing = 0.2.sp,
-                        modifier = Modifier
+                    var userExpanded by remember(m.text) { mutableStateOf(false) }
+                    val userLong = m.text.length > 600
+                    Column(
+                        Modifier
                             .widthIn(max = 290.dp)
                             .background(Accent, BubbleShape)
                             .padding(horizontal = 15.dp, vertical = 11.dp),
-                    )
+                    ) {
+                        Text(
+                            m.text,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            lineHeight = (23 * cfg.lineHeightScale).sp,
+                            letterSpacing = 0.2.sp,
+                            maxLines = if (userLong && !userExpanded) 12 else Int.MAX_VALUE,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (userLong) {
+                            Text(
+                                if (userExpanded) "收起" else "展开全文（${m.text.length} 字）",
+                                color = Color.White.copy(alpha = 0.82f),
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .padding(top = 6.dp)
+                                    .clickable { userExpanded = !userExpanded },
+                            )
+                        }
+                    }
                 }
                 MsgIcons(
                     onCopy = onCopy?.let { c -> { c(m.text) } },
@@ -677,13 +678,16 @@ internal fun MessageRow(
                     .fillMaxWidth()
                     .padding(top = if (m.reasoning.isNotBlank()) 8.dp else 0.dp),
             ) {
-                Surface(color = Card, shape = BubbleShape, modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
-                    ) {
-                        MdText(m.text, cursor = streaming)
-                    }
-                }
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    radius = LocalJiShuColors.current.bubbleRadius,
+                    tint = Card,
+                    content = {
+                        Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
+                            MdText(m.text, cursor = streaming)
+                        }
+                    },
+                )
             }
             }
             // 产物卡片只在流式结束后画，不能在 streaming 时画。
@@ -733,11 +737,12 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
             .clickable { open = !open },
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("📦", fontSize = 14.sp)
+                Text("📦", fontSize = 15.sp)
                 Spacer(Modifier.width(7.dp))
                 Text(
                     if (archivedCount > 0) "前 $archivedCount 条已归档为摘要（原文仍在下方）"
@@ -750,7 +755,7 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
                 Text(
                     if (open) "收起" else "展开",
                     color = Accent,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -761,7 +766,7 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
                 Text(
                     text.take(4000),
                     color = TextSub,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     lineHeight = 18.sp,
                 )
             }
@@ -914,9 +919,16 @@ internal fun ReasoningBlock(
     Surface(
         color = CardAlt,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+        // 思考块可点整块展开：涟漪要裁进圆角，否则四角露出灰色方角
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { expanded = !expanded },
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(
+            Modifier
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .animateContentSize(
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                ),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (streaming) "思考中…" else buildString {
@@ -1048,7 +1060,7 @@ internal fun RunningToolCard(
                 Text(
                     name,
                     color = TextMain,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1060,7 +1072,7 @@ internal fun RunningToolCard(
                     Text(
                         "等 $parallel 个",
                         color = Accent.copy(alpha = 0.8f),
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         modifier = Modifier.padding(start = 6.dp),
                     )
@@ -1068,7 +1080,7 @@ internal fun RunningToolCard(
                 Text(
                     if (elapsedMs > 0) "执行中 · ${formatElapsed(elapsedMs)}" else "执行中…",
                     color = Accent,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     modifier = Modifier.padding(start = 7.dp),
                 )
@@ -1128,7 +1140,11 @@ internal fun ToolBlock(
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column {
+        Column(
+            Modifier.animateContentSize(
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            ),
+        ) {
             Row(
                 Modifier.fillMaxWidth().clickable { expanded = !expanded }
                     .padding(horizontal = 12.dp, vertical = 9.dp),
@@ -1151,7 +1167,7 @@ internal fun ToolBlock(
                 Text(
                     name,
                     color = TextMain,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -1161,7 +1177,7 @@ internal fun ToolBlock(
                 Text(
                     if (ok) "成功" else "失败",
                     color = tone,
-                    fontSize = 10.sp,
+                    fontSize = 11.sp,
                     maxLines = 1,
                     softWrap = false,
                     modifier = Modifier.padding(start = 7.dp),
@@ -1170,7 +1186,7 @@ internal fun ToolBlock(
                     Text(
                         "· ${formatToolMs(m.ms)}",
                         color = TextDim,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(start = 6.dp),
@@ -1180,7 +1196,7 @@ internal fun ToolBlock(
                     Text(
                         "· ${formatCharCount(m.text.length)}",
                         color = TextDim,
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier.padding(start = 6.dp),
@@ -1294,6 +1310,9 @@ internal fun MediaArtifact(text: String, onClick: ((List<String>, Int) -> Unit)?
                 Modifier
                     .fillMaxWidth()
                     .background(Card, RoundedCornerShape(10.dp))
+                    // clip 在 clickable 之前：background 只裁背景不裁涟漪，
+                    // 不补这条，点击时四角会露出方角（和上面图片分支同样的写法）
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { open() }
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1473,11 +1492,15 @@ internal fun ToolRunBlock(
 
     Surface(
         color = CardAlt,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(14.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column {
+        Column(
+            Modifier.animateContentSize(
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+            ),
+        ) {
             Row(
                 Modifier.fillMaxWidth().clickable { open = !open }
                     .padding(horizontal = 13.dp, vertical = 11.dp),
@@ -1490,7 +1513,7 @@ internal fun ToolRunBlock(
                 Text(
                     "执行了 ${items.size} 步",
                     color = TextMain,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 8.dp),
                 )
@@ -1638,7 +1661,6 @@ internal fun TurnBlock(
                 index = g.userIndex,
                 cfg = state.themeConfig,
                 onLongPress = { at, r ->
-                    focusMgr.clearFocus()
                     if (u.text.isNotBlank()) {
                         onSetCopyTarget(CopyTarget(g.userIndex, u.text, at, r, user = true))
                     }
@@ -1681,7 +1703,6 @@ internal fun TurnBlock(
                             // 中间进展也要能长按复制：内容同样是模型说的话。
                             // index 传 -1（这类消息不在可编辑列表里），复制本身不需要下标。
                             onLongPress = { at, r ->
-                                focusMgr.clearFocus()
                                 if (item.text.isNotBlank()) {
                                     onSetCopyTarget(CopyTarget(-1, item.text, at, r, user = false))
                                 }
@@ -1715,7 +1736,6 @@ internal fun TurnBlock(
                 streaming = false,
                 cfg = state.themeConfig,
                 onLongPress = { at, r ->
-                    focusMgr.clearFocus()
                     if (a.text.isNotBlank()) {
                         onSetCopyTarget(CopyTarget(g.answerIndex, a.text, at, r, user = false))
                     }
@@ -1829,7 +1849,7 @@ internal fun TurnReportCard(
                         if (failCount > 0) append(" · $failCount 个失败")
                     },
                     color = TextMain,
-                    fontSize = 12.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1863,7 +1883,7 @@ internal fun TurnReportCard(
                                     Text(
                                         item.text,
                                         color = TextSub,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         lineHeight = 18.sp,
                                     )
                                 }

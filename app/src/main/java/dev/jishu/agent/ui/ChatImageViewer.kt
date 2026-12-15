@@ -5,20 +5,11 @@ import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -217,7 +208,7 @@ internal fun ImageViewerDialog(
                                 Text(
                                     "图片无法解码",
                                     color = Color.White.copy(alpha = 0.6f),
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     modifier = Modifier.padding(top = 10.dp),
                                 )
                                 Text(
@@ -247,7 +238,7 @@ internal fun ImageViewerDialog(
                     Text(
                         "${pager.currentPage + 1} / ${images.size}",
                         color = Color.White,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(

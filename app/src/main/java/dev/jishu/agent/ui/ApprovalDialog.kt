@@ -78,7 +78,7 @@ fun ApprovalDialog(state: AppState) {
                         if (isSupervise) "检测到跑偏，建议暂停" else req.toolName,
                         color = TextSub,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         modifier = Modifier.padding(start = 8.dp),
                     )
                     if (remainSec > 0) {
@@ -154,10 +154,10 @@ fun ApprovalDialog(state: AppState) {
                 // 监督暂停只给「停止」，不给「总是允许/本会话」——那不是工具白名单语义，避免误导
                 if (!isSupervise) {
                     TextButton(onClick = { state.answerApproval(ApprovalDecision.ALLOW_ALWAYS) }) {
-                        Text("总是允许", color = AccentDeep, fontSize = 12.sp)
+                        Text("总是允许", color = AccentDeep, fontSize = 13.sp)
                     }
                     TextButton(onClick = { state.answerApproval(ApprovalDecision.ALLOW_SESSION) }) {
-                        Text("本会话", color = TextSub, fontSize = 12.sp)
+                        Text("本会话", color = TextSub, fontSize = 13.sp)
                     }
                 }
                 TextButton(onClick = { state.answerApproval(ApprovalDecision.DENY) }) {

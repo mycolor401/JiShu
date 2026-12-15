@@ -113,6 +113,54 @@ if (ksFile.exists()) {
     ksFile.withInputStream { ksProps.load(it) }
 }
 
+// ---------------------------------------------------------------------------
+// 自动更新公告：每次出包把「这一版改了什么」编进 assets/changelog.txt。
+//
+// 为什么按 versionCode 判定：versionName 长期固定 1.2.8，用户看过一次之后
+// lastSeenVersion 就永远是 1.2.8，再出新包也不弹（公告机制实际已经失效）。
+// versionCode 每次出包单调自增，「当前 code > 上次看过的 code」就是「这是新包」。
+//
+// 条目来源（按优先级）：
+//   1. docs/changelog-draft.md —— 本次改动清单（"- " 开头的行即条目），出包后自动删；
+//   2. git log --since=<上次出包时间> 的提交标题；
+//   3. 都没有 → 不写条目，App 端解析为 null → 不弹空框。
+// ---------------------------------------------------------------------------
+def changelogItems = []
+def clDraft = rootProject.file('docs/changelog-draft.md')
+if (clDraft.exists()) {
+    clDraft.readLines('UTF-8').each { ln ->
+        def t = ln.trim()
+        if (t.startsWith('- ')) {
+            def s = t.substring(2).trim()
+            if (s) changelogItems << s
+        }
+    }
+}
+if (changelogItems.isEmpty()) {
+    try {
+        def out = new ByteArrayOutputStream()
+        exec {
+            commandLine 'git', 'log', '--pretty=%s',
+                '--since=' + (vprops.getProperty('appliedAt') ?: '1970-01-01')
+            standardOutput = out
+            ignoreExitValue = true
+        }
+        out.toString('UTF-8').readLines().each { ln ->
+            def s = ln.trim()
+            if (s) changelogItems << s
+        }
+    } catch (Throwable ignored) { }
+}
+def clAssets = new File(project.buildDir, 'generated/changelog/assets')
+clAssets.mkdirs()
+def clFile = new File(clAssets, 'changelog.txt')
+def clText = new StringBuilder()
+clText << "code=${buildCode}\n"
+clText << "date=${new Date().format('yyyy-MM-dd')}\n"
+changelogItems.each { clText << "- ${it}\n" }
+clFile.setText(clText.toString(), 'UTF-8')
+println "[JiShu] changelog: ${changelogItems.size()} 条"
+
 // rootfs.bin（736M 构建环境）默认不进 APK。
 // 它只需首次部署一次，之后每次迭代都重打进去会让 APK 卡在 747M：
 // 安装要几分钟、更新痛苦，还容易装到一半失败（pm install 对超大包不稳）。
@@ -125,7 +173,7 @@ def externalEnvDir = project.findProperty('envDir') ?: rootProject.file('env').a
 
 android {
     namespace 'dev.jishu.agent'
-    compileSdk 34
+    compileSdk 35
     defaultConfig {
         applicationId 'dev.jishu.agent'
         minSdk 26
@@ -138,6 +186,11 @@ android {
     buildFeatures { compose true }
 
     sourceSets {
+        main {
+            // 构建期生成的更新公告（见文件下方「自动更新公告」段）。
+            // 产物落在 build/ 下，已被 .gitignore 排除，不会进版本库。
+            assets.srcDirs += "$buildDir/generated/changelog/assets"
+        }
         release {
             // 完整包（-PwithRootfs）才把外部环境目录并入 assets。
             // 日常构建不带这个参数，APK 只有十几 MB。
@@ -208,7 +261,7 @@ android {
 }
 
 dependencies {
-    implementation platform('androidx.compose:compose-bom:2023.10.01')
+    implementation platform('androidx.compose:compose-bom:2025.06.01')
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.ui:ui-graphics'
     implementation 'androidx.compose.foundation:foundation'
@@ -269,6 +322,13 @@ afterEvaluate {
                     apks.sort { -it.lastModified() }
                     target.bytes = apks[0].bytes
                     println "[JiShu] APK 已拷贝: ${target.absolutePath} (${target.length()} bytes)"
+                    // 出包成功才清空草稿：这份条目已经编进本包的 changelog.txt，
+                    // 留着会让下一个包把同一条公告再带上一次（旧闻重复弹）。
+                    def draft = rootProject.file('docs/changelog-draft.md')
+                    if (draft.exists()) {
+                        draft.delete()
+                        println "[JiShu] 已清空 docs/changelog-draft.md（本版公告已收入）"
+                    }
                 }
             } catch (Throwable e) {
                 logger.warn("[JiShu] APK 拷贝失败(不影响构建): ${e.message}")

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -69,7 +70,7 @@ fun AskDialog(state: AppState) {
                 Text(
                     q.prompt,
                     color = TextMain,
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     lineHeight = 20.sp,
                 )
 
@@ -84,12 +85,15 @@ fun AskDialog(state: AppState) {
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    // clip 必须在 clickable 之前：涟漪画在矩形 bounds 上，
+                                    // 不裁会在 12dp 圆角外露出四个方角
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable { state.answerAsk(opt) },
                             ) {
                                 Text(
                                     opt,
                                     color = AccentDeep,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                                 )
                             }
@@ -113,7 +117,7 @@ fun AskDialog(state: AppState) {
                         },
                         textStyle = androidx.compose.ui.text.TextStyle(
                             color = TextMain,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                         ),
                         singleLine = false,
                         maxLines = 4,

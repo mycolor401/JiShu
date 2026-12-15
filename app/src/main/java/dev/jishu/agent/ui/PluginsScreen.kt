@@ -28,7 +28,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
+            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
             Text("插件套件", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
         }
         if (app.plugin.pluginMsg.isNotBlank()) {
@@ -44,7 +44,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                 val busy = app.plugin.pluginBusy == b.id
                 JCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(b.icon, fontSize = 26.sp)
+                        Text(b.icon, fontSize = 24.sp)
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(b.name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                             JHint(b.desc)
@@ -61,7 +61,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         Text(
                             (if (has) "✓ " else "○ ") + sk.name,
                             color = if (has) TextMain else TextDim,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                         )
                     }
                     // 环境真装清单（区别于纯文档技能：这些会真装工具/环境）

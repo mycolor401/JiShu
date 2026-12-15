@@ -8,7 +8,7 @@
 读屏幕、点控件、跑 shell、装 Linux 容器、编 APK、跨应用发消息。
 
 - 语言：Kotlin / Jetpack Compose
-- 平台：Android 8.0+（minSdk 26），目标 API 34，仅 arm64-v8a
+- 平台：Android 8.0+（minSdk 26），compileSdk 35 / targetSdk 34，仅 arm64-v8a
 - 依赖：无后端。所有推理都走你自己配的模型端点（DeepSeek / OpenAI / Anthropic / 通义 / 智谱 / 火山 / 本地 Ollama……）
 - 网络：只在调用模型和下载环境包时联网，无遥测、无上报
 
@@ -25,8 +25,8 @@
 root 可选：只有 `sh` 工具在 `root=true` 时需要 su，其余功能不依赖。
 
 ```
-131 个 Kotlin 文件 / 38,352 行主代码 / 17 个单测 1,928 行
-25 个内置技能 · 23 个专家角色 · 44 个工具 · 10 层可编辑系统提示词
+185 个 Kotlin 文件（主代码 150 / 单测 35）· 47,338 行主代码 · 368 条单测
+25 个内置技能 · 23 个专家角色 · 40 个工具 · 10 层可编辑系统提示词
 ```
 
 ---
@@ -58,8 +58,8 @@ app/src/main/java/dev/jishu/agent/
 │   ├── AgentEngine.kt       #   一轮对话的完整生命周期
 │   └── TeamRunner.kt        #   多 Agent 并行
 ├── llm/                     # 三种 API 协议：OpenAI / Anthropic / Responses
-├── tools/                   # 44 个工具，各自实现 Tool 接口 + JSON Schema
-├── core/                    # 39 个纯逻辑模块：配置/存储/压缩/策略/环境安装
+├── tools/                   # 40 个工具，各自实现 Tool 接口 + JSON Schema
+├── core/                    # 52 个纯逻辑模块：配置/存储/压缩/策略/评测/环境安装
 ├── store/                   # SQLite：会话 / 团队 / 备份
 ├── gui/                     # 虚拟屏、悬浮窗、无障碍注入
 ├── runtime/                 # 前台服务、定时调度、崩溃兜底
@@ -100,7 +100,8 @@ SessionRepo 落库 → 上下文超限则触发压缩
 ### 环境要求
 
 - JDK 17
-- Android SDK，platforms;android-34 + build-tools;34.0.0
+- Android SDK，platforms;android-35 + build-tools;34.0.0 或更新
+  （AGP 8.2 对 `compileSdk 35` 会提示「未经官方测试」，实测可用，只是构建日志里多一行警告）
 - Gradle 8.5（或直接用仓库自带的 `./gradlew`）
 
 ### 出包
@@ -150,8 +151,9 @@ AGP 默认从 Maven 拉 x86_64 的 aapt2，在 arm64 上无法执行，必须覆
 ./gradlew testDebugUnitTest
 ```
 
-17 个测试文件只覆盖纯逻辑（审批策略、上下文窗口计算、压缩切点、脚本解释器、Markdown 分段等），
-不碰 Android 框架，跑得快。
+35 个测试文件、368 条用例，只覆盖纯逻辑（审批策略、上下文窗口计算、压缩切点、压缩保真、
+失败恢复策略、最小权限判定、记忆召回排序、屏幕控件树解析、Agent 评测、脚本解释器、
+Markdown 分段与增量解析等），不碰 Android 框架，跑得快。
 
 ---
 

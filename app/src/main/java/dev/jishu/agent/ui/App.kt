@@ -2,6 +2,9 @@ package dev.jishu.agent.ui
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.BorderStroke
@@ -178,15 +181,34 @@ fun JiShuApp(state: AppState) {
                 .padding(pad)
                 .background(Bg),
         ) {
-            when (tab) {
-                0 -> ChatScreen(state)
-                1 -> TerminalScreen(state)
-                2 -> ToolsScreen(state, onOpenTab = { navTo(it) })
-                4 -> ScriptsScreen(state, onBack = { navBack() })
-                5 -> CharactersScreen(state, onBack = { navBack() })
-                6 -> FilesScreen(state, onBack = { navBack() })
-                7 -> VirtualDisplayScreen(state, onBack = { navBack() })
-                else -> SettingsScreen(state)
+            /*
+             * tab 切换加淡入淡出。
+             *
+             * 之前是 when 直切，页面在下一帧就整个换掉——用户点底部图标时
+             * 画面是「跳」过去的，没有"我正在切到另一页"的过渡感。
+             *
+             * 用 Crossfade 而不是 AnimatedContent：这里只需要透明度过渡，
+             * AnimatedContent 会额外做 sizeTransform 和 contentTransform，
+             * 对 fillMaxSize 的整页来说那些计算都是白开销。
+             *
+             * 时长 180ms：再长（250ms+）连续点 tab 会觉得钝，
+             * 再短（120ms-）就看不出过渡了。曲线用标准减速，收尾稳。
+             */
+            Crossfade(
+                targetState = tab,
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                label = "tabSwitch",
+            ) { current ->
+                when (current) {
+                    0 -> ChatScreen(state)
+                    1 -> TerminalScreen(state)
+                    2 -> ToolsScreen(state, onOpenTab = { navTo(it) })
+                    4 -> ScriptsScreen(state, onBack = { navBack() })
+                    5 -> CharactersScreen(state, onBack = { navBack() })
+                    6 -> FilesScreen(state, onBack = { navBack() })
+                    7 -> VirtualDisplayScreen(state, onBack = { navBack() })
+                    else -> SettingsScreen(state)
+                }
             }
         }
     }
@@ -195,4 +217,8 @@ fun JiShuApp(state: AppState) {
     // 否则 Agent 会静默卡在 await() 上，看起来像「没反应」。
     ApprovalDialog(state)
     AskDialog(state)
+
+    // 更新公告：升级/首次安装后进 App 弹一次，看过即记版本号，同版本不再弹。
+    // 同样挂根级——挂在对话页会随切页丢掉，挂设置页则用户根本发现不了。
+    UpdateAnnounceDialog(state)
 }

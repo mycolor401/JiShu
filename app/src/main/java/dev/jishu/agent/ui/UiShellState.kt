@@ -112,6 +112,16 @@ class UiShellState {
      */
     var keyboardOpen by mutableStateOf(false)
 
+    /**
+     * 软键盘当前占用的高度（px，0 = 未弹出）。
+     *
+     * 为什么要单独记高度而不是读 WindowInsets.ime：本 App 用 adjustResize，
+     * 窗口本身已经被压矮，WindowInsets.ime 恒为 0。选择面板是独立 Dialog 窗口
+     * （还设了 ADJUST_NOTHING），更拿不到 IME inset——只能用 ChatScreen 里
+     * 「根视图高度 - 可见区域底部」实测出来的这个数，自己把面板抬上去。
+     */
+    var keyboardHeightPx by mutableStateOf(0)
+
     /** 配置变更信号：模型切换 / 思考等级变化时递增，让 Compose 重组 */
     var configVersion by mutableStateOf(0)
         private set

@@ -24,11 +24,12 @@ import java.io.File
 class UiDumpTool : Tool {
     override val spec = ToolSpec(
         "ui_dump",
-        """读取屏幕控件树（文本/id/类型/可点击/中心坐标）。看屏幕的主要手段，操作前先 dump。""",
+        """读取屏幕控件树，结构化输出：先列「能点什么」（带中心坐标），再列「屏上有哪些文字」。看屏幕的主要手段，操作前先 dump。""",
         objectSchema(
             mapOf(
                 "max_nodes" to prop("integer", "最多节点数，默认 150"),
                 "display_id" to prop("integer", "目标屏幕 id，默认主屏(0)。虚拟屏的 id 用 dumpsys display 查"),
+                "raw" to prop("boolean", "返回未结构化的原始控件树（缩进层级完整）。默认 false 走结构化摘要"),
             ),
             emptyList(),
         ),
@@ -38,10 +39,21 @@ class UiDumpTool : Tool {
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val svc = A11yService.instance
             ?: throw ToolError("无障碍服务未开启。请让用户在系统设置 → 无障碍 中开启「机枢」，或点 App 内的「开启无障碍」按钮。")
-        return svc.dumpTreeOnDisplay(
+        val maxNodes = args.optInt("max_nodes", 150).coerceIn(20, 800)
+        val dump = svc.dumpTreeOnDisplay(
             args.optInt("display_id", android.view.Display.DEFAULT_DISPLAY),
-            args.optInt("max_nodes", 150).coerceIn(20, 800),
+            maxNodes,
         )
+        // raw=true 原样返回：排查「为什么没读到我以为在的控件」时，缩进层级本身是证据。
+        if (args.optBoolean("raw", false)) return dump
+
+        // 结构化：dumpTree 是「一行一节点 + 缩进」的线性文本，直接喂模型有两个问题——
+        // 噪声大（几十行里真正要操作的目标只有几个），且分不清哪是操作目标哪是纯展示文字。
+        // 注意这是纯文本重组，不额外读一次屏幕：parse 的是同一份 dump。
+        val screen = dev.jishu.agent.core.parseUiTree(dump)
+        // 解析不出节点（无障碍未连通 / 空屏 / 提示语）时原文更有诊断价值，别把提示语吞掉
+        if (screen.nodes.isEmpty()) return dump
+        return screen.digest(maxItems = 40) + "\n（要完整缩进层级的原始树，可传 raw=true）"
     }
 }
 

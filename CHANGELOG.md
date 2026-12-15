@@ -5,6 +5,149 @@
 
 ## 1.2.8
 
+### Agent 评测：把「跑得怎么样」变成能算的数字（code 1398）
+
+机枢有 27 个单测覆盖纯逻辑，但「这一版 Agent 到底跑得怎么样」一直没有量化口径——
+工具成功率、任务完成率、平均轮次、token 效率、压缩率，全靠翻 `engine.log` 肉眼数。
+
+新增 `core/AgentMetrics.kt`（274 行）把这些做成可重复计算的指标，两条数据来源：
+
+1. 从 `engine.log` 解析（事后复盘，不侵入运行主流程）
+2. 从会话数据直接算（单测里构造 `ChatMessage` / `TaskItem` 验证口径）
+
+三条设计约束，都是踩过坑才写死的：
+
+- **不碰 Android、不碰 org.json**——JVM 单测里 `org.json` 是桩，一调用就崩
+- **解析失败一律返回 null，绝不抛异常**——`engine.log` 是给人看的文件，可能被人手工编辑、
+  被截断、混入别的行，评测器不能因此崩掉
+- **所有比率 0..1，分母为 0 返回 0**，不做 NaN/Infinity
+
+设置 → 运行与诊断新增两个导出入口：评测报告（Markdown，含全局指标 + 当前会话 +
+最近关键事件）和原始 `engine.log`。遇到问题直接把文件发出来，不用口述「刚才断了」。
+
+### 五个能力落成纯逻辑模块（code 1398）
+
+每个都是纯 JVM、无 Android 依赖、配单测：
+
+**`ContextFidelity.kt`（123 行）— 压缩保真检查**
+`CompactPolicy` 决定「切在哪」，但压缩后模型会不会丢关键约束一直没量化口径。实测最常见的
+失忆三类：用户最初的目标被归档进摘要再不见、已确认的路径/模型名/决定被切掉导致模型反复重做、
+摘要头没续写导致新旧摘要断成两截。本模块不改压缩行为，只提供事后检查：给定压缩前历史、
+切点、压缩后可见历史 + 摘要，判断关键信息是否还在。`CriticalFact` 支持 `exact` 标记——
+默认同义改述也算保留，逐字要求才走精确匹配。
+
+**`RecoveryPolicy.kt`（129 行）— 失败分类与恢复策略**
+`AgentEngine` 里散着多处重试/降级判断（400 降级剥工具、思考档位降档、streamBroken→continueWriting、
+构建连败暂停），规则写在注释里靠模型自觉遵守，没有一张「什么失败该用什么策略、最多试几次」的表。
+现在落成 `classify(错误文本) → FailureKind → decide(类别, 已试次数, 能否换模型) → 恢复动作`。
+与 `Supervisor` 分工明确：Supervisor 管「模型跑偏」（死磕、没落进度），本模块管「外部失败」
+（网络、限流、上下文超限、内容过滤），两者不重叠。硬约束：同一策略超过上限就转
+ASK_USER / STOP——呼应「同一失败原因最多换 3 种策略」的纪律，防止无限重试烧光轮次。
+
+**`LeastPrivilege.kt`（97 行）— 最小权限判定**
+机枢在端侧有 root、能点屏幕、能装 APK、能读写任意文件。`ApprovalPolicy` 管「要不要问用户」，
+本模块管「默认能碰什么」——两条正交的线：默认最小权限，高风险动作才升级到人工审批。
+判定分 `ALLOW` / `NEED_APPROVAL` / `DENY`。原则：**宁可误报（多问一次），不可漏报
+（静默放行危险路径/命令）**。
+
+**`MemoryRecall.kt`（111 行）— 记忆召回排序**
+`MemoryStore.query` 原先只是「子串包含」过滤，命中一堆就按文件顺序返回，没有相关性排序。
+结果是「存了但关键时刻召不回」——最相关那条可能排在末尾被 `maxItems` 截断。现在做相关性打分
+（key 命中权重 2 倍于 value + 覆盖率）、时间衰减（半衰期默认 30 天）、同 key 冲突消解（只留最新）、
+稳定输出（分数相同按 key 字典序，保证可复现）。不改存储格式，只做排序与消解。
+
+**`DecisionTrace.kt`（114 行）— 决策依据留痕**
+机枢每天做三类自动决策：这次工具调用要不要弹审批、这一轮要不要压上下文、这条命令要不要拦。
+判定本身都已有纯逻辑实现，但**为什么得出这个结论**只活在代码注释里，日志里最多一句
+`decision=DENY`，事后看到「高危工具被自动放行」根本分不清是白名单命中还是判定写错。
+统一成一行式：`decision kind=APPROVAL subject=sh verdict=ask reason=HIGH_NOT_WHITELISTED`。
+刻意全用 `k=v` 且值不含空格——这样 `AgentMetrics` 能直接读回，报表里就能统计「审批弹了多少次、
+其中多少次是白名单豁免」。硬约束：`reason` 用稳定的大写下划线 token，不写中文句子——
+这是给机器分组统计的字段，中文会让人想改字眼，一改就断掉历史对比。
+
+### ui_dump 默认输出结构化摘要（code 1398）
+
+`A11yService.dumpTree` 输出的是「一行一节点 + 缩进」的线性文本，直接喂模型有两个问题：
+噪声大（几十上百行里真正要操作的目标只有几个），且模型分不清哪是可操作目标、哪是纯展示文字，
+只能逐行猜。
+
+新增 `core/ScreenDigest.kt`（208 行）把它解析成结构化节点，再按用途重组：
+
+- `UiScreen.actionable` — 可点击/可编辑元素（模型操作的真实目标）
+- `UiScreen.digest` — 紧凑摘要，先列「有什么能点」（带中心坐标），再列「屏上有哪些文字」
+- `UiScreen.find` — 按标签定位，一次可拿多个候选
+
+这是**纯文本重组，不额外读一次屏幕**，parse 的就是同一份 dump。传 `raw=true` 仍可取回
+未结构化的原始树——排查「为什么没读到我以为在的控件」时，缩进层级本身是证据。
+解析不出节点（无障碍未连通 / 空屏 / 提示语）时原样返回 dump，不把诊断提示语吞掉。
+
+### 更新公告机制：从 versionName 改成 versionCode 判定（code 1398）
+
+**原来的公告实际是失效的**：判定挂在 `versionName` 上，而它长期固定 1.2.8，用户看过一次之后
+`lastSeenVersion` 就永远是 1.2.8，再出新包也不会弹。版本号自增到 1361 次，没有任何面向用户的
+更新说明，装完新版根本不知道变了什么。
+
+- 新增 `core/Changelog.kt`（161 行）+ `ui/ChangelogDialog.kt`（208 行）
+- 判定改成按 `versionCode`：它每次出包单调自增，「当前 code > 上次看过的 code」天然就是
+  「这是新包」的判据
+- 内容构建期生成：`app/build.gradle` 每次出包把改动清单写进 `assets/changelog.txt`，
+  条目来源按优先级 `docs/changelog-draft.md` → `git log --since=<上次出包时间>` → 都没有则
+  不写条目，App 端解析为 null 就不弹空框
+- 出包成功才清空草稿：那份条目已编进本包，留着会让下一个包把同一条公告再带上一次（旧闻重复弹）
+- 解析格式刻意做成纯文本逐行（`code=` / `date=` / `- 条目`）而不用 JSON——
+  `org.json` 在 JVM 单测里是桩，一调用就崩，而这段要能单测
+- 新增 `AppMeta`：作者与仓库入口以前根本不在 App 里出现过
+
+### 长按选区读取与 R8 陷阱（code 1398）
+
+新增 `ui/SelectionBridge.kt`（202 行）：从 `SelectionContainer` 手里读出用户实际选中的那段文字。
+
+Compose 1.8.3 的选区状态在 `SelectionRegistrar` 的 `subselections` 里且与焦点无关；机枢为了
+保住键盘是禁焦点的，所以不能靠 `SelectionManager.onCopyRequested`（它要 `hasFocus`），
+只能直接读这份状态。反射全部 `runCatching`，失败退回整条复制，绝不崩。
+
+**关键教训**：`subselections` 是 `androidx.collection.LongObjectMap`——开放寻址表，
+`keys` 数组里的元素**不**紧凑排在 `[0, _size)`，按 `keys[i]` 遍历会读错或读空。
+正确做法是遍历 registrar 的 `selectables` 列表拿 id，再用公开的 `get(id)` 精确取值。
+
+配套在 `proguard-rules.pro` 里显式 keep 了 `SelectionRegistrar*` / `Selection` /
+`LongObjectMap` 等 9 个类。**这是 release 独有的坑**：R8 会把只被反射引用的成员裁掉或改名，
+androidx 官方 keep 规则不覆盖这些 internal 成员，漏掉的话 release 包静默退回「整条复制」，
+而 debug 一切正常——最难查的那类 bug。
+
+### 视觉：Material 3 Expressive 手感 + 伪玻璃（code 1398）
+
+`ui/Theme.kt` +483 行，新增 `ui/Glass.kt`（68 行）。
+
+- 按钮按压弹性回弹、折叠块展开收起弹性过渡（`spring` + `animateContentSize`）
+- 主题页一体式分段控件
+- 修复 11 处圆角涟漪外露：思考块、工具块等可点区域的灰方角收进圆角内
+  （`clip` 必须在 `clickable` 之前——`background` 只裁背景，涟漪仍按矩形画）
+- 玻璃效果用「半透明填充 + 顶部高光 + 提亮描边」，**不做真 blur**：minSdk 26 没有
+  `RenderEffect`（API 31+），而 `ChatMessageList` 流式期间每 40ms 重组一次，
+  逐帧重采样背景在中端机上直接吃滚动。同理**不加投影**：暗色下 8dp 黑阴影等于没有，
+  浅色下反而把卡片糊成一圈脏边，层次靠明度差 + 描边 + 高光建立
+- 主题色按分区给 tint（模型/提示词、Shell/Linux、快捷指令、备份/权限、外观各自一色）
+- 支持保存自定义主题预设（`Prefs.themeCustomPreset`）
+
+### 依赖与 SDK 升级（code 1398）
+
+- Compose BOM `2023.10.01` → `2025.06.01`：弹性动画、`BringIntoViewResponder`、
+  选区 API 都依赖这个版本
+- `compileSdk` `34` → `35`（`targetSdk` 仍 34）。此前发布包的 badging 一直显示
+  `compileSdkVersion='35'` 而仓库写的是 34，这次把配置对齐了
+- 设置页版本号显示成 `v1.2.8(1398)`：API 28+ 用 `longVersionCode`，26~27 回落旧字段，
+  用户一眼能确认装的是不是新包
+
+### UI 细节（code 1398）
+
+- 附图小卡 104dp → 84dp、圆角 14 → 12dp：104dp 的方块压在气泡上方太抢眼，
+  一条图能占掉半屏宽度
+- 长按直接进入选择文字，**刻意不收键盘**——打字时想复制一段，键盘一收整屏重排，
+  用户还得等键盘缩回去再选
+- 文件页搜索框与排序按钮收进顶栏：点一下才展开 / 在名称·时间·大小间循环，
+  省掉内容区两行常驻空间
+
 ### 思考档位扩到六档，按端点裁值域（code 1326）
 
 MiniMax 的 M4 / M3.1-Flash 原生支持五档：`low < medium < high < xhigh < max`，省略时默认

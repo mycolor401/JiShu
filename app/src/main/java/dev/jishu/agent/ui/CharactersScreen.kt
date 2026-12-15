@@ -169,7 +169,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
+            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
             Text("角色", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
             Text("专家库", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { expertPicked = setOf(); expertPicker = true }.padding(6.dp))
             Text("导入", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable {
@@ -203,34 +203,48 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             )
         }
         Spacer(Modifier.height(8.dp))
-        LazyColumn(state = app.charsList, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(list, key = { it.id }) { c ->
-                JCard(onClick = { detail = c }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(c.avatar, fontSize = 30.sp)
-                        Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                            Text(c.name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                            val sub = buildString {
-                                if (c.creator.isNotBlank()) append(c.creator)
-                                if (c.characterVersion.isNotBlank()) { if (isNotEmpty()) append(" · "); append("v${c.characterVersion}") }
-                            }
-                            if (sub.isNotBlank()) JHint(sub)
-                            if (c.description.isNotBlank()) JHint(c.description.take(60))
+        // 角色是同构集合（头像+名字+一句简介+是否专家），两列方格：
+        // 单列大卡时一屏只看得到两张半，二十个角色要翻七八屏。
+        LazyColumn(state = app.charsList, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(list.chunked(2)) { pair ->
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    pair.forEach { c ->
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            JTile(
+                                title = c.avatar + " " + c.name,
+                                // 简介压到一行首句；作者/版本收进详情页，格子里放不下三层字
+                                meta = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
+                                value = if (c.delegatable) "专家" else null,
+                                valueColor = AccentDeep,
+                                onClick = { detail = c },
+                            )
                         }
                     }
-                    if (c.tags.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        c.tags.take(4).forEach { JChip(it, AccentDeep, AccentSoft) }
-                    }
-                    if (c.delegatable) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        JChip("专家", AccentDeep, AccentSoft)
-                    }
+                    if (pair.size == 1) Box(Modifier.weight(1f))
                 }
             }
-            item { JCard(onClick = { creating = true }) { Text("+ 新建角色", color = Accent, fontSize = 14.sp, fontWeight = FontWeight.Medium) } }
             item {
-                JCard(onClick = { persona = true }) {
-                    Text("👤 我的人设", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    JHint(if (app.chars.persona.isBlank()) "未设置 · 角色对话时用作你的称呼与身份" else app.chars.persona.take(50))
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        JTile(
+                            title = "+ 新建角色",
+                            titleColor = AccentDeep,
+                            onClick = { creating = true },
+                        )
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        JTile(
+                            title = "👤 我的人设",
+                            meta = if (app.chars.persona.isBlank()) "未设置" else app.chars.persona.replace("\n", " ").take(24),
+                            onClick = { persona = true },
+                        )
+                    }
                 }
             }
         }
@@ -257,8 +271,8 @@ fun CharacterDetailScreen(
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
-            Text("角色详情", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
+            Text("角色详情", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
             Text("编辑", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { onEdit() }.padding(6.dp))
             Text("删除", color = Danger, fontSize = 13.sp, modifier = Modifier.clickable { confirmDel = true }.padding(6.dp))
         }
@@ -319,7 +333,7 @@ fun CharacterDetailScreen(
             }
         }
         Spacer(Modifier.height(6.dp))
-        Text("导出 PNG 角色卡", color = Accent, fontSize = 12.sp, modifier = Modifier.clickable {
+        Text("导出 PNG 角色卡", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable {
             val png = app.exportCardPng(c)
             if (png == null) msg = "导出失败" else {
                 val dir = File("/sdcard/JiShu-cards"); dir.mkdirs()
@@ -381,8 +395,8 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 取消", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onClose() }.padding(6.dp))
-            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            Text("‹ 取消", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onClose() }.padding(6.dp))
+            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
         }
         JField("名称", name, { name = it }, placeholder = "必填")
         // 近似重复提示：只警示不阻断，避免同名角色/同一专家重复入库
@@ -398,9 +412,9 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
         alts.forEachIndexed { i, g ->
             JField("备用开场白 ${i + 1}", g, { alts = alts.toMutableList().also { l -> l[i] = it } }, singleLine = false, maxLines = 3)
         }
-        Text("+ 添加备用开场白", color = Accent, fontSize = 12.sp, modifier = Modifier.clickable { alts = alts + "" }.padding(vertical = 4.dp))
+        Text("+ 添加备用开场白", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { alts = alts + "" }.padding(vertical = 4.dp))
         JCard(onClick = { adv = !adv }) {
-            JCardTitle("高级设置", trailing = { Text(if (adv) "收起" else "展开", color = Accent, fontSize = 12.sp) })
+            JCardTitle("高级设置", trailing = { Text(if (adv) "收起" else "展开", color = Accent, fontSize = 13.sp) })
             JHint("性格、背景、示例对话、提示词、作者信息、标签与世界书")
         }
         if (adv) {
@@ -471,8 +485,8 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
     var text by remember { mutableStateOf(app.chars.persona) }
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 返回", color = TextMain, fontSize = 14.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
-            Text("我的人设", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
+            Text("我的人设", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
         }
         Spacer(Modifier.height(10.dp))
         JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")

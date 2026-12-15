@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -60,7 +59,7 @@ import kotlinx.coroutines.withContext
  * 如实说明：这不是 PTY。Android 本机 toybox 没有 script(1)，本 App 也没有内置 JNI PTY，
  * 所以 vim/top 这类全屏交互程序跑不了。日常的 ls/cat/grep/pm/am/脚本完全可用。
  */
-private class TerminalState(
+class TerminalState(
     private val runtimeFactory: () -> ToolRuntime,
     initialRoot: Boolean = false,
 ) {
@@ -68,6 +67,11 @@ private class TerminalState(
     var cwd by mutableStateOf("~")
     var running by mutableStateOf(false)
     var useRoot by mutableStateOf(initialRoot)
+    /**
+     * 已经自动跟随滚动到的行数。提升进 TerminalState 后随 AppState 存活，
+     * 用来区分"命令真的产生了新行"（要滚到底）和"切 tab 回来 effect 重跑"（不要滚）。
+     */
+    var lastScrolledSize = 0
     private val history = mutableListOf<String>()
 
     init {
@@ -80,7 +84,9 @@ private class TerminalState(
         if (cmd.isEmpty() || running) return
         lines.add("❯ $cmd")
         when {
-            cmd == "clear" -> { lines.clear(); return }
+            // clear 把行清空后必须把跟随水位一并归零，否则新命令的行数从 0 重新涨，
+            // 永远追不上旧水位，就再也不会自动滚到底了。
+            cmd == "clear" -> { lines.clear(); lastScrolledSize = 0; return }
             cmd == "help" -> {
                 lines.add("内置命令：clear 清屏 / help 帮助 / pwd 显示路径 / root 切换 root")
                 lines.add("其它命令走系统 sh，支持管道：ls -la | grep txt")
@@ -125,16 +131,32 @@ private class TerminalState(
 @Composable
 fun TerminalScreen(app: AppState) {
     val scope = rememberCoroutineScope()
-    val term = remember { TerminalState({ app.runtime() }, app.prefs.useRootByDefault) }
+    // TerminalState 与列表 state 都提升到 AppState：切 tab 组合销毁后不再重建，
+    // 历史与滚动位置都随 AppState 存活（原来用 remember，切回来历史清空、位置回顶）。
+    val term = app.terminal
     var rootOk by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(Unit) {
         rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRoot() }
     }
     var input by remember { mutableStateOf("") }
-    val listState = rememberLazyListState()
+    val listState = app.terminalList
 
     LaunchedEffect(term.lines.size) {
-        if (term.lines.isNotEmpty()) listState.animateScrollToItem(term.lines.size - 1)
+        // 只在行数真的"增长"时跟随到底。切 tab 回来 LaunchedEffect 会随组合重建再跑一次，
+        // 但此时 size == lastScrolledSize（都提升了、值保留）→ 不滚，位置原样停住。
+        // 这正是"终端页切来切去自己会动"的根因：旧代码无条件 animateScrollToItem。
+        if (term.lines.size > term.lastScrolledSize) {
+            term.lastScrolledSize = term.lines.size
+            // 空态（只有开头两行提示）时列表里还排着「常用/应用/进程」那些示例命令，
+            // 滚到 last 会把视口停在中间（用户反馈「首次打开滚动默认在中间」）。
+            // 空态就该停在顶部看提示；同时 item 下标要算上开头的状态条（index 0），
+            // 最后一行 = lines.size（旧代码 lines.size-1 少算一格，也会偏）。
+            if (term.lines.size > 2) {
+                listState.animateScrollToItem(term.lines.size)
+            } else {
+                listState.scrollToItem(0)
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -314,7 +336,7 @@ fun TerminalScreen(app: AppState) {
                 Surface(
                     shape = CircleShape,
                     color = if (enabled) Accent else Color.Transparent,
-                    modifier = Modifier.size(40.dp).clickable(enabled = enabled) {
+                    modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled) {
                         term.run(scope, input); input = ""
                     },
                 ) {
@@ -358,11 +380,11 @@ private fun RootCard(
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("以 root 身份执行", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("以 root 身份执行", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         when (rootOk) {
                             null -> JChip("检测中…", TextDim, CardAlt)
-                            true -> JChip("su 可用", AccentDeep, Color(0xFFE3F4EC))
+                            true -> JChip("su 可用", AccentDeep, AccentLine)
                             false -> JChip("未检测到 su", Danger, DangerSoft)
                         }
                         Spacer8()
@@ -381,7 +403,7 @@ private fun RootCard(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Danger,
                         uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = Color(0xFFD6DAE0),
+                        uncheckedTrackColor = Track,
                     ),
                 )
             }

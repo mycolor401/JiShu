@@ -22,6 +22,15 @@ class ComposerState {
     /** 对话页输入框文字 */
     var chatInput by mutableStateOf("")
 
+    /**
+     * 待引用的摘录（长按浮条点「引用」填入）。
+     *
+     * 放在这里而不是页面本地 remember：切 tab、被 ROM 回收后重进都不该丢——
+     * 用户引用一段长文本再打几个字，中间切走了还要重新选一遍，很烦。
+     * 发送时由 ChatScreen 拼到消息正文前面并清空。
+     */
+    var quote by mutableStateOf<Quote?>(null)
+
     /** 待发附件（图片/文件） */
     var pendingAtts by mutableStateOf<List<Attachment>>(emptyList())
 

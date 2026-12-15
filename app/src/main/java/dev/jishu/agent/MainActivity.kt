@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val cfg = state.themeConfig
             JiShuTheme(
-                colors = jiShuColors(cfg.dark, Color(cfg.accentArgb), cfg.radiusScale),
+                colors = jiShuColors(cfg.dark, Color(cfg.accentArgb), cfg.radiusScale, cfg.glassAlpha),
                 fontScale = cfg.fontScale,
             ) {
                 JiShuApp(state)

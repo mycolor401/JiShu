@@ -19,6 +19,7 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -96,6 +97,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
 
     var cur by remember { mutableStateOf(root) }
     var filter by remember { mutableStateOf("") }
+    // 搜索框默认收起：顶栏刷新旁边的搜索小图标点一下才展开，省掉常驻的一整行
+    var searchOpen by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) } // 增删改后 +1 强制重读目录
 
     // 实时性：文件可能在页面外变化——对话页发附件、终端/Agent 建文件、别的 App 写入。
@@ -144,6 +147,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             else -> appFilesRoot
         }
         filter = ""
+        searchOpen = false
         selecting = false
         selected = emptySet()
     }
@@ -231,6 +235,17 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     JButton("取消", small = true, kind = JBtn.Ghost) { selecting = false; selected = emptySet() }
                 } else {
+                    JIconButton(Icons.Outlined.Search, "搜索",
+                        tint = if (searchOpen || filter.isNotEmpty()) AccentDeep else TextSub) {
+                        searchOpen = !searchOpen
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    // 排序也收进顶栏：点一下在 名称/时间/大小 间循环，省掉内容区一整行
+                    JIconButton(Icons.Outlined.SwapVert, "排序：${when (sortMode) { 1 -> "时间"; 2 -> "大小"; else -> "名称" }}",
+                        tint = if (sortMode == 0) TextSub else AccentDeep) {
+                        sortMode = (sortMode + 1) % 3
+                    }
+                    Spacer(Modifier.width(8.dp))
                     JIconButton(Icons.Outlined.Refresh, "刷新") { tick++ }
                     Spacer(Modifier.width(8.dp))
                     JIconButton(Icons.Outlined.CreateNewFolder, "新建文件夹", tint = AccentDeep) {
@@ -258,30 +273,26 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 }
             }
 
-            // 面包屑：从属关系用「›」而不是「/」，和路径的斜杠区分开
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(top = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    when (rootIdx) {
-                        0 -> "工作区"
-                        1 -> "/"
-                        else -> "App"
-                    },
-                    color = AccentDeep,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { cur = root }
-                        .padding(horizontal = 4.dp, vertical = 3.dp),
-                )
-                val rel = cur.path.removePrefix(root.path).trim('/')
-                if (rel.isNotEmpty()) {
+            // 面包屑：根名（工作区 / / / App）已由上方胶囊表达，不再重复一行三个字。
+            // 只在进入子目录时才显示相对路径，开头放一个可点的小文件夹图标回根。
+            val rel = cur.path.removePrefix(root.path).trim('/')
+            if (rel.isNotEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = 8.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Outlined.Folder,
+                        contentDescription = "回到根目录",
+                        tint = AccentDeep,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .clickable { cur = root },
+                    )
                     var acc = root.path
                     rel.split('/').forEach { seg ->
                         acc += "/$seg"
@@ -301,12 +312,12 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 }
             }
 
-            // 搜索 + 排序并排：搜索框做成紧凑胶囊（没有 label 行、没有 OutlinedTextField 的外框留白）
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 搜索框：默认收起，顶栏搜索图标点一下才展开；排序已移到顶栏图标，这里不再占一整行。
+            if (searchOpen) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = CardAlt,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
@@ -335,7 +346,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                             Text(
                                 "✕",
                                 color = TextDim,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
                                     .clickable { filter = "" }
@@ -344,40 +355,16 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         }
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                // 排序做成一个循环切换的小按钮，不再占一整行三个 chip：
-                // 点一次换一种排法，图标+当前排法一目了然，省下的高度全给列表。
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (sortMode == 0) CardAlt else AccentSoft,
-                ) {
-                    Row(
-                        Modifier
-                            .clickable { sortMode = (sortMode + 1) % 3 }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            when (sortMode) {
-                                1 -> "时间"
-                                2 -> "大小"
-                                else -> "名称"
-                            },
-                            color = if (sortMode == 0) TextSub else AccentDeep,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                        Text(" ↓", color = if (sortMode == 0) TextSub else AccentDeep, fontSize = 12.sp)
-                    }
-                }
             }
         }
 
         /* ---------- 列表 ---------- */
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            // top = 6dp：根切换胶囊行紧贴第一条卡片，给一条缝把「筛选区」和「列表」分开。
+            // 原来 top 是 0，胶囊圆角和卡片圆角几乎贴在一起，看着像糊成一块。
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // 上级目录：做成一行轻量条目，和普通文件行同构（不再是一张独立卡片，
             // 那张卡片和文件条目看起来完全一样，用户分不清哪个是真目录）。
@@ -451,7 +438,9 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                                 selected = if (picked) selected - f.path else selected + f.path
                             },
                         )
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                        // 条目卡片再压一档：垂直 8→6、图标 30→26、行间距 7→6。
+                        // 一屏能多看到两三条，翻目录少滑几次。
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 勾选框：用图标而不是 ☑/☐ 文字，和系统多选一致，也不受字体影响对齐
@@ -469,8 +458,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     // 换成同族线性图标，颜色按类型区分，文件夹统一用主色实心。
                     Box(
                         Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .size(26.dp)
+                            .clip(RoundedCornerShape(7.dp))
                             .background(if (isDir) AccentSoft else CardAlt),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -478,7 +467,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                             if (isDir) Icons.Outlined.Folder else fileIcon(f),
                             contentDescription = null,
                             tint = if (isDir) AccentDeep else TextSub,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                     Column(Modifier.weight(1f).padding(start = 11.dp)) {
@@ -538,7 +527,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             onDismissRequest = { preview = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
-            title = { Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Box(Modifier.heightIn(max = 420.dp)) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -556,7 +545,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             onDismissRequest = { menuFor = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
-            title = { Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column {
                     Text("重命名", color = AccentDeep, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clickable {

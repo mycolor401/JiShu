@@ -299,7 +299,7 @@ class AppState(val ctx: Context) {
     var themeConfig by mutableStateOf(
         ThemeConfig(
             prefs.themeDark, prefs.themeAccentArgb, prefs.themeRadiusScale, prefs.themeFontScale,
-            prefs.themeLineHeightScale, prefs.themeCodeFontScale,
+            prefs.themeLineHeightScale, prefs.themeCodeFontScale, prefs.themeGlassAlpha,
         )
     )
         private set
@@ -312,6 +312,17 @@ class AppState(val ctx: Context) {
         prefs.themeFontScale = cfg.fontScale
         prefs.themeLineHeightScale = cfg.lineHeightScale
         prefs.themeCodeFontScale = cfg.codeFontScale
+        prefs.themeGlassAlpha = cfg.glassAlpha
+    }
+
+    /** 用户保存的自定义主题（序列化字符串，空串=未保存） */
+    var customThemePreset by mutableStateOf(prefs.themeCustomPreset)
+        private set
+
+    fun saveCustomThemePreset() {
+        val encoded = encodeThemeConfig(themeConfig)
+        customThemePreset = encoded
+        prefs.themeCustomPreset = encoded
     }
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
@@ -1405,6 +1416,12 @@ class AppState(val ctx: Context) {
      */
     /** 输入区领域（重构第 5 块，见 ComposerState.kt）：草稿、附件、分享。 */
     val composer = ComposerState()
+    // 终端：TerminalState 与列表滚动 state 都提升到 AppState。
+    // 之前在 TerminalScreen 里用 remember，切 tab 组合销毁就重建：历史清空、位置回顶；
+    // 而 LaunchedEffect(lines.size) 在重新进入组合时必跑一次，把列表 animate 到底部 ——
+    // 表现就是「终端页切来切去自己会动」。提升后历史与位置都随 AppState 存活。
+    val terminal = TerminalState({ runtime() }, prefs.useRootByDefault)
+    val terminalList = LazyListState()
     // 各页主滚动 state：提升到 AppState，切 tab / 页内返回(如角色详情返回列表)时
     // 页 Composable 销毁重建，用同一个 state 实例就能恢复滚动位置，不再回顶/跳一下
     // (原来 remember 在页内，销毁即丢)。只放"页面主滚动"；对话框/思考块/限高块内的
@@ -1756,13 +1773,22 @@ class AppState(val ctx: Context) {
     private fun syncClearPending() {
         _pendingUi.clear()
         rebuildPendingFromUi()
+        // 双轨同步：入队时往 PendingInjectBus 也推了一份，清空必须一起清。
+        // 否则引擎下一轮边界还会 poll 到已清空的话，当成正式用户消息注入，
+        // 表现就是「界面上清空了，模型却还能看见」。
+        dev.jishu.agent.core.PendingInjectBus.clear()
     }
 
-    /** 删除队列里第 [index] 条待发消息。 */
+    /** 删除队列里第 [index] 条待发消息（撤回 / 取回 / 立即发送都走这里）。 */
     fun removePending(index: Int) {
         if (index !in _pendingUi.indices) return
-        _pendingUi.removeAt(index)
+        val removed = _pendingUi.removeAt(index)
         rebuildPendingFromUi()
+        // 双轨同步：必须把它从引擎插话总线里一起摘掉。
+        // 漏了这步时，用户撤回/取回后引擎下一轮仍会 poll 到这条并注入历史，
+        // 模型就还能"看见"用户已经撤回了的话（用户实测的 bug）。
+        // drainPending 里已有同样的 removeFirst，这里补上撤回/取回/立即发送三条路径。
+        dev.jishu.agent.core.PendingInjectBus.removeFirst(removed.text)
     }
 
     /** 把第 [index] 条待发消息取回输入框继续编辑（从队列移除）。 */
@@ -2509,6 +2535,135 @@ class AppState(val ctx: Context) {
             }
             // 1312 起 shell.notice 全项目无人渲染，导出结果改 Toast 让用户看得见。
             toast("已导出：$path")
+        }
+    }
+
+    /**
+     * 导出评测报告：读 engine.log 算全局指标，再叠加当前会话的数据，产出 Markdown
+     * 落私有目录并尽量复制到 /sdcard/Download/JiShu 方便取走。
+     *
+     * 为什么放在设置页：这是「机枢跑得怎么样」唯一的量化出口。以前要回答
+     * 「工具成功率多少、平均几轮、缓存命中多少」只能翻 engine.log 肉眼数，
+     * 或者靠截图对比——没有可比数字，改动好坏全凭感觉。
+     *
+     * 两个数据源刻意分开列：日志是**跨会话的历史**（跑过的每一轮都在里面），
+     * 会话数据是**当前这轮的现场**（含任务步骤，日志里没有）。混在一起会让人
+     * 误以为「报表里的工具调用数 = 这个会话的调用数」。
+     */
+    fun exportEvalReport() {
+        scope.launch {
+            val path = runCatching {
+                withContext(Dispatchers.IO) {
+                    val logPath = dev.jishu.agent.core.EngineLog.path()
+                    val logText = if (logPath.isNotBlank())
+                        runCatching { File(logPath).readText() }.getOrDefault("") else ""
+                    val events = dev.jishu.agent.core.parseEngineLog(logText)
+                    val fromLog = dev.jishu.agent.core.evaluateLogEvents(events)
+
+                    // 界面消息 → 领域消息，只为评测口径服务（图片/文件不参与指标，不复制）
+                    val msgs = session.messages.map { m ->
+                        dev.jishu.agent.core.ChatMessage(
+                            role = m.role,
+                            content = m.text,
+                            reasoning = m.reasoning,
+                            toolName = m.toolName,
+                            toolOk = m.toolOk,
+                            ms = m.ms,
+                        )
+                    }
+                    val usage = dev.jishu.agent.core.Usage.snapshot(prefs)
+                    val fromSession = dev.jishu.agent.core.evaluateSession(
+                        msgs, session.tasks.toList(), usage,
+                    )
+
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+                    val ver = runCatching {
+                        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                    }.getOrNull().orEmpty()
+
+                    val md = buildString {
+                        appendLine("# 机枢运行评测报告")
+                        appendLine()
+                        appendLine("- 生成时间：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}")
+                        appendLine("- 版本：v$ver")
+                        appendLine("- 日志：${if (logPath.isBlank()) "未初始化" else logPath}")
+                        appendLine("- 日志行数：${logText.lineSequence().count()}，识别事件 ${events.size} 条")
+                        appendLine()
+                        appendLine("## 一、全局（来自 engine.log，跨会话累计）")
+                        appendLine()
+                        appendLine("```")
+                        append(fromLog.format())
+                        appendLine("```")
+                        appendLine()
+                        appendLine("## 二、当前会话（来自界面数据）")
+                        appendLine()
+                        appendLine("- 轮次（发起了工具调用的助手消息）：${fromSession.iterations}")
+                        appendLine("- 工具调用：${fromSession.toolCalls} 次，成功 ${fromSession.toolSuccess} 次")
+                        appendLine("- 缓存命中：${usage.cacheHitRate}%（-1 表示暂无输入 token）")
+                        appendLine("- 任务：${fromSession.taskTotal} 个，完成 ${fromSession.taskFinished}，含失败 ${fromSession.taskFailed}")
+                        appendLine()
+                        // 最近的关键事件：报表里只给结论时看不出「哪一步断的」，
+                        // 附上最后几条失败/退出/压缩，排查时不用再翻原始日志。
+                        val tail = events.filter {
+                            it.kind == dev.jishu.agent.core.EvalEvent.Kind.RUN_END ||
+                                it.kind == dev.jishu.agent.core.EvalEvent.Kind.BREAK ||
+                                it.kind == dev.jishu.agent.core.EvalEvent.Kind.STREAM_FAILURE ||
+                                it.kind == dev.jishu.agent.core.EvalEvent.Kind.COMPACT ||
+                                (it.kind == dev.jishu.agent.core.EvalEvent.Kind.TOOL_END && !it.ok)
+                        }.takeLast(30)
+                        if (tail.isNotEmpty()) {
+                            appendLine("## 三、最近的关键事件（最后 ${tail.size} 条）")
+                            appendLine()
+                            appendLine("```")
+                            tail.forEach { appendLine(it.raw) }
+                            appendLine("```")
+                        }
+                    }
+
+                    val name = "JiShu-eval-$stamp.md"
+                    val priv = File(ctx.filesDir, "exports").apply { mkdirs() }
+                    val f = File(priv, name)
+                    f.writeText(md)
+                    val pubDir = File("/sdcard/Download/JiShu")
+                    runCatching {
+                        pubDir.mkdirs()
+                        f.copyTo(File(pubDir, name), overwrite = true)
+                    }.getOrNull()?.absolutePath ?: f.absolutePath
+                }
+            }.getOrElse {
+                toast("导出失败：${it.message}")
+                return@launch
+            }
+            toast("评测报告已导出：$path")
+        }
+    }
+
+    /**
+     * 导出原始 engine.log：出问题让用户直接把文件发过来，比口述「刚才断了」准得多。
+     * 与评测报告分开：报告是结论，原始日志是证据，排查时两样都要。
+     */
+    fun exportEngineLog() {
+        scope.launch {
+            val path = runCatching {
+                withContext(Dispatchers.IO) {
+                    val src = dev.jishu.agent.core.EngineLog.path()
+                    if (src.isBlank() || !File(src).exists()) error("日志文件不存在（可能还没产生过运行记录）")
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+                    val name = "JiShu-engine-$stamp.log"
+                    val priv = File(ctx.filesDir, "exports").apply { mkdirs() }
+                    val f = File(priv, name)
+                    File(src).copyTo(f, overwrite = true)
+                    val pubDir = File("/sdcard/Download/JiShu")
+                    runCatching {
+                        pubDir.mkdirs()
+                        f.copyTo(File(pubDir, name), overwrite = true)
+                    }.getOrNull()?.absolutePath ?: f.absolutePath
+                }
+            }.getOrElse {
+                toast("导出失败：${it.message}")
+                return@launch
+            }
+            toast("原始日志已导出：$path")
         }
     }
 

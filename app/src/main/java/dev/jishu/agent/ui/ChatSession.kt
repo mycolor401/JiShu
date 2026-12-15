@@ -5,20 +5,11 @@ import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -210,9 +201,9 @@ internal fun SessionDialog(
         shape = CardShape,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("会话", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("会话", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
-                Text("${list.size} 个", color = TextDim, fontSize = 12.sp)
+                Text("${list.size} 个", color = TextDim, fontSize = 13.sp)
             }
         },
         text = {
@@ -244,7 +235,7 @@ internal fun SessionDialog(
                             Surface(
                                 color = if (active) AccentSoft else CardAlt,
                                 shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().clickable { onPick(s.id) },
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onPick(s.id) },
                             ) {
                                 Row(
                                     Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
@@ -305,6 +296,9 @@ internal fun SessionDialog(
                                         DropdownMenu(
                                             expanded = menuOpen,
                                             onDismissRequest = { menuOpen = false },
+                                            // 与全 App 卡片同一套底色/圆角：不指定会走 M3 默认紫灰
+                                            containerColor = Card,
+                                            shape = CardShape,
                                         ) {
                                             DropdownMenuItem(
                                                 text = { Text("重命名", fontSize = 13.sp) },
@@ -381,7 +375,7 @@ internal fun SessionDialog(
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text(
                             "绑定后本会话按该角色的人设/世界书/剧情记忆对话。选「默认人格」解绑。",
-                            color = TextDim, fontSize = 12.sp,
+                            color = TextDim, fontSize = 13.sp,
                         )
                         Spacer(Modifier.height(8.dp))
                         // 默认人格（解绑）
@@ -515,18 +509,18 @@ internal fun TaskPanel(
                         Text("＋", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(3.dp))
                         Text(
-                            "添加任务", color = AccentDeep, fontSize = 12.sp,
+                            "添加任务", color = AccentDeep, fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                 } else {
-                    Text("${tasks.size}", fontSize = 12.sp, color = AccentDeep, fontWeight = FontWeight.Medium)
+                    Text("${tasks.size}", fontSize = 13.sp, color = AccentDeep, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.width(5.dp))
                     Text("✓${history.size}", fontSize = 11.sp, color = TextDim)
                     Spacer(Modifier.width(6.dp))
                 }
-                Text(if (open) "▲" else "▼", fontSize = 9.sp, color = TextDim)
+                Text(if (open) "▲" else "▼", fontSize = 11.sp, color = TextDim)
             }
 
             if (!open) {
@@ -600,7 +594,7 @@ internal fun TaskPanel(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("＋", color = AccentDeep, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("＋", color = AccentDeep, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     "添加未来任务", color = AccentDeep, fontSize = 12.5.sp,
@@ -661,7 +655,7 @@ internal fun TaskTab(
         Text(
             "$label ($count)",
             color = if (selected) AccentDeep else TextDim,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
         Spacer(Modifier.height(4.dp))
@@ -736,7 +730,7 @@ internal fun TaskCard(
                         append(if (task.finished) task.statusText else "${task.statusText} · ${task.progressText}")
                         task.durationText?.let { append(" · ").append(it) }
                     },
-                    fontSize = 12.sp, color = if (bad) Danger else TextSub,
+                    fontSize = 13.sp, color = if (bad) Danger else TextSub,
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -781,11 +775,11 @@ internal fun TaskCard(
                             .padding(vertical = 3.dp),
                     ) {
                         Row(verticalAlignment = Alignment.Top) {
-                            Text(mark, fontSize = 12.sp, color = markColor,
+                            Text(mark, fontSize = 13.sp, color = markColor,
                                 modifier = Modifier.width(16.dp))
                             Text(
                                 "${i + 1}. ${stp.title}",
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 color = when {
                                     failed -> Danger
                                     stp.state == StepState.DONE -> TextDim
@@ -798,7 +792,7 @@ internal fun TaskCard(
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     TaskLogic.formatDuration(d),
-                                    fontSize = 10.sp, color = TextDim,
+                                    fontSize = 11.sp, color = TextDim,
                                 )
                             }
                         }
@@ -812,7 +806,7 @@ internal fun TaskCard(
                                 if (failed) {
                                     Text(
                                         "失败原因",
-                                        fontSize = 10.sp, color = Danger,
+                                        fontSize = 11.sp, color = Danger,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Spacer(Modifier.height(2.dp))
@@ -877,7 +871,7 @@ internal fun TaskAction(label: String, color: Color, onClick: () -> Unit) {
 internal fun StepBtn(label: String, color: Color, onClick: () -> Unit) {
     Text(
         label,
-        fontSize = 10.sp, color = color, fontWeight = FontWeight.Medium,
+        fontSize = 11.sp, color = color, fontWeight = FontWeight.Medium,
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
             .background(color.copy(alpha = 0.10f))

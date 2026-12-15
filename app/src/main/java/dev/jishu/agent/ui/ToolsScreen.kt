@@ -57,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -116,6 +117,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
     var viewSkillName by remember { mutableStateOf("") }
     var viewSkillOpen by remember { mutableStateOf(false) }
     var newSkillOpen by remember { mutableStateOf(false) }
+    // 技能超过 6 个时默认只铺前 6 格，其余折成一行「另有 N 个」
+    var showAllSkills by remember { mutableStateOf(false) }
     var usageTick by remember { mutableStateOf(0) }
     var skills by remember { mutableStateOf(Skills.list(app.runtime()).map { it.first to it.second }) }
     // 有 root 才把「一键开启」摆出来，没 root 就老老实实引导去系统设置页
@@ -367,7 +370,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 icon = Icons.Outlined.PlayCircle,
                 title = "脚本库",
                 tint = CapTint.Action,
-                desc = "把常用的一套点击流程存成脚本，下次点一下就重放；模型也能用 script_run 直接跑。",
+                desc = "把点击流程存成脚本，点一下就重放",
                 badge = { JChip(if (list.isEmpty()) "暂无脚本" else "${list.size} 个脚本", TextSub, CardAlt) },
                 expanded = app.shell.toolsExpanded == "script",
                 onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "script") null else "script" },
@@ -375,18 +378,32 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 if (list.isEmpty()) {
                     MenuRow("还没有脚本", "进脚本库手写一套，或让模型用 script_save 存下来") { onOpenTab(4) }
                 } else {
-                    list.sortedByDescending { it.lastRunAt }.take(4).forEach { sc ->
+                    val idle = app.script.runningScript == null
+                    JTwoCol(list.sortedByDescending { it.lastRunAt }.take(6)) { sc ->
                         val running = app.script.runningScript == sc.name
-                        MenuRow(
-                            (if (running) "▶ 运行中 · " else "") + sc.name,
-                            if (sc.runCount <= 0) "还没跑过"
-                            else "跑了 ${sc.runCount} 次 · 上次" +
-                                (if (sc.lastStatus.startsWith("ok")) "成功" else "失败：" +
-                                    sc.lastStatus.removePrefix("fail:").trim().take(40)),
-                            enabled = app.script.runningScript == null,
-                        ) { app.runScript(sc) }
+                        val ok = sc.lastStatus.startsWith("ok")
+                        JTile(
+                            title = sc.name,
+                            onCard = true,   // 在 CapabilityCard 的白卡内部，用 CardAlt 浅灰底
+                            // 元信息只留一个数字，失败原因太长会顶掉整格的标题行
+                            meta = when {
+                                running -> "运行中…"
+                                sc.runCount <= 0 -> "还没跑过"
+                                else -> "跑 ${sc.runCount} 次"
+                            },
+                            value = when {
+                                running -> "▶"
+                                sc.runCount <= 0 -> null
+                                ok -> "成功"
+                                else -> "失败"
+                            },
+                            valueColor = if (ok || running) AccentDeep else Danger,
+                            selected = running,
+                            // 有脚本在跑时不给点：并发跑两套点击流程会互相抢屏幕
+                            onClick = if (idle) ({ app.runScript(sc) }) else null,
+                        )
                     }
-                    MenuRow("打开脚本库", "管理 / 编辑 / 查看每次运行的完整日志") { onOpenTab(4) }
+                    MenuRow("打开脚本库", "管理 / 编辑 / 查看运行日志") { onOpenTab(4) }
                 }
             }
         }
@@ -397,7 +414,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 icon = Icons.Outlined.Face,
                 title = "角色",
                 tint = CapTint.Persona,
-                desc = "管理角色卡：独立人设 / 世界书 / 剧情记忆，会话可绑定角色，支持 JSON 导入导出。",
+                desc = "角色卡：人设 / 世界书 / 剧情记忆，会话可绑定",
                 badge = { JChip(if (app.chars.characters.isEmpty()) "暂无角色" else "${app.chars.characters.size} 个角色", TextSub, CardAlt) },
                 expanded = app.shell.toolsExpanded == "character",
                 onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "character") null else "character" },
@@ -405,14 +422,26 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 if (app.chars.characters.isEmpty()) {
                     MenuRow("还没有角色", "新建一张角色卡，或从剪贴板导入 JSON") { onOpenTab(5) }
                 } else {
-                    app.chars.characters.take(4).forEach { c ->
+                    JTwoCol(app.chars.characters.take(6)) { c ->
                         val active = app.chars.activeCharacterId == c.id
-                        MenuRow(
-                            (if (active) "★ " else "") + c.avatar + " " + c.name,
-                            if (active) "当前会话绑定中" else c.description.ifBlank { "点此选用" },
-                        ) { app.chars.setActiveCharacter(if (active) "" else c.id) }
+                        JTile(
+                            title = c.avatar + " " + c.name,
+                            onCard = true,   // 在 CapabilityCard 的白卡内部
+                            meta = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
+                            value = if (active) "✓ 已绑定" else null,
+                            valueColor = AccentDeep,
+                            selected = active,
+                            onClick = { app.chars.setActiveCharacter(if (active) "" else c.id) },
+                        )
                     }
-                    MenuRow("打开角色管理", "新建 / 编辑 / 选用 / 导入导出") { onOpenTab(5) }
+                    // 这里原来有两条都跳角色页（「另有 N 个角色」和「打开角色管理」），
+                    // 点了结果一样，纯重复。合并成一条，多的数量并进副标题。
+                    MenuRow(
+                        "打开角色管理",
+                        if (app.chars.characters.size > 6)
+                            "另有 ${app.chars.characters.size - 6} 个 · 新建 / 编辑 / 导入导出"
+                        else "新建 / 编辑 / 导入导出",
+                    ) { onOpenTab(5) }
                 }
             }
         }
@@ -524,27 +553,27 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-                JHint("支持 .md 单文件，或内含 SKILL.md 的 .zip 技能包。导入后立刻生效，不用重启。")
-                MenuRow(
-                    "渐进式加载",
-                    "技能不会一次全塞进上下文：先只给名字和描述，需要时我才读全文，省 token",
-                )
+                JHint("支持 .md 单文件或含 SKILL.md 的 .zip，导入即生效。")
                 if (skills.isEmpty()) {
                     MenuRow("暂无技能", "点上面的「导入技能」，或自己写一个")
                 } else {
-                    skills.forEach { (name, desc) ->
-                        MenuRow(
-                            name,
-                            desc.take(80),
-                            trailing = { JChip("查看", TextSub, Card) },
+                    // 技能是同构集合（名字 + 一句说明，点了看全文）：两列方格，
+                    // 一行放两个。原来每个技能占一整行且没有数量上限，技能一多
+                    // 这张卡展开后能顶掉两屏。
+                    JTwoCol(if (showAllSkills) skills else skills.take(6)) { (name, desc) ->
+                        JTile(
+                            title = name,
+                            onCard = true,   // 在 CapabilityCard 的白卡内部
+                            meta = desc.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
                             onClick = { viewSkillName = name; viewSkillOpen = true },
                         )
                     }
+                    if (!showAllSkills && skills.size > 6) {
+                        MenuRow("另有 ${skills.size - 6} 个技能", "展开查看全部") { showAllSkills = true }
+                    }
                 }
-                MenuRow(
-                    "note 工具",
-                    "跨会话记东西：偏好、常用路径、踩过的坑。会话压缩后这些也还在",
-                )
+                // 不可点、无状态的一句话，压成单行说明；原来带一整句原理说明占两行
+                JInfoRow("note 跨会话记事")
             }
         }
 
@@ -578,7 +607,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                         modifier = Modifier.weight(1f),
                     )
                     TextButton(onClick = { editMcp = McpServerConfig() }) {
-                        Text("+ 添加", color = AccentDeep, fontSize = 12.sp)
+                        Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
                     }
                 }
                 app.prefs.mcpServers.forEach { cfg ->
@@ -682,7 +711,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                     onClick = { Usage.reset(app.prefs); usageTick++ },
                     trailing = { JChip("重置", Danger, DangerSoft) },
                 )
-                JHint("token 来自厂商返回的 usage 字段；没有 usage 的接口（部分中转站）不计入 token，但请求数照样记。")
+                JHint("token 取厂商返回的 usage；没 usage 的接口只记请求数。")
             }
         }
 
@@ -698,7 +727,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 color = Card,
                 shape = CardShape,
                 border = BorderStroke(1.dp, Line),
-                modifier = Modifier.fillMaxWidth().clickable {
+                // clip 在 clickable 之前：Surface 自己的 clip 在 modifier 之后才生效，
+                // 不补这条，点这张卡时涟漪会在 CardShape 圆角外露出四个方角（用户反馈）
+                modifier = Modifier.fillMaxWidth().clip(CardShape).clickable {
                     app.shell.toolsExpanded = if (open) null else "all"
                 },
             ) {
@@ -734,16 +765,25 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
                 item {
                     JGroupLabel(group)
                     Box(Modifier.size(2.dp))
-                    JCard(pad = 14.dp, gap = 0.dp) {
-                        specs.forEachIndexed { i, spec ->
-                            if (i > 0) JDivider()
-                            JListRow(
-                                title = spec.name,
-                                subtitle = spec.description.lineSequence().first().take(90),
-                                titleMono = true,
-                                trailing = { RiskBadge(spec.risk) },
-                            )
-                        }
+                    // 工具清单是同构集合（名字 + 风险级 + 一句说明），最长的组有 20 多个工具：
+                    // 单列时每个工具两行、整页要翻好几屏。两列后高度减半，
+                    // 说明压到一行（格子里 160dp 也只放得下一行）。
+                    JTwoCol(specs, gap = 6.dp) { spec ->
+                        JTile(
+                            title = spec.name,
+                            titleMono = true,
+                            meta = spec.description.lineSequence().first().trim(),
+                            value = when (spec.risk) {
+                                Risk.LOW -> "只读"
+                                Risk.MEDIUM -> "需确认"
+                                Risk.HIGH -> "高危"
+                            },
+                            valueColor = when (spec.risk) {
+                                Risk.LOW -> TextDim
+                                Risk.MEDIUM -> Warn
+                                Risk.HIGH -> Danger
+                            },
+                        )
                     }
                 }
             }
@@ -779,12 +819,12 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
 
 /** 能力卡片的分组色调：和设置页同一套语义，靠颜色先分出「这是哪一类能力」。 */
 private object CapTint {
-    val Action = Color(0xFF00A870)    // 界面操作、脚本：直接操作屏幕
-    val Persona = Color(0xFF8B5CF6)   // 角色、人格：人格相关
-    val Dev = Color(0xFF3A7BD5)       // 团队、文件：工程向
-    val Sys = Color(0xFF6B7280)       // 系统命令、文件检查点：系统向
-    val Skill = Color(0xFFE07C00)     // 技能与记忆
-    val Stat = Color(0xFF00A870)      // 用量统计
+    @get:Composable val Action: Color get() = tintFor(0)    // 界面操作、脚本
+    @get:Composable val Persona: Color get() = tintFor(1)   // 角色、人格
+    @get:Composable val Dev: Color get() = tintFor(2)       // 团队、文件
+    @get:Composable val Sys: Color get() = tintFor(3)       // 系统命令
+    @get:Composable val Skill: Color get() = tintFor(4)     // 技能与记忆
+    @get:Composable val Stat: Color get() = tintFor(0)      // 用量统计
 }
 
 @Composable
@@ -802,12 +842,14 @@ private fun CapabilityCard(
     Surface(
         color = Card,
         shape = CardShape,
-        border = BorderStroke(1.dp, if (expanded) Color(0xFFCFEDE1) else Line),
+        border = BorderStroke(1.dp, if (expanded) AccentLine else Line),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().clickable { onToggle() }.padding(14.dp),
+                // 与设置页 SettingSection 的 pad=10dp 对齐：两页分区卡内边距差 4dp，
+                // 标题/图表位置一眼就能看出高低不齐（用户反馈「能力页卡大小和设置页有点不同」）。
+                Modifier.fillMaxWidth().clickable { onToggle() }.padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
@@ -824,7 +866,7 @@ private fun CapabilityCard(
                     }
                 }
                 Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                    Text(title, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     // 描述限一行：原来 2-4 行灰字占了卡片六成高度，
                     // 六张卡就是二十来行，扫读时反而看不出这页有哪些功能。
                     // 完整说明移到展开区顶部（见下方 expanded 分支）。
@@ -848,10 +890,10 @@ private fun CapabilityCard(
             if (expanded) {
                 Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
                 Column(
-                    // spacedBy 0 → 10：展开后每行标题+说明连成一片，实测截图里
-                    // 「打开终端 / 执行策略 / sh 工具说明」三块糊在一起分不清边界
-                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    // 与设置页 SettingSection 展开区同值（10/8）：两页分区卡除了内边距，
+                    // 展开后的横向缩进与行间距也要一致，否则并排看还是「不一样大」。
+                    Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     content = content,
                 )
             }
@@ -956,7 +998,7 @@ private fun SkillViewDialog(name: String, onClose: () -> Unit, onDelete: () -> U
                         Text(
                             body,
                             color = TextMain,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             lineHeight = 18.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier
@@ -1179,7 +1221,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (sel) Accent else CardAlt,
-                            modifier = Modifier.clickable { type = t },
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { type = t },
                         ) {
                             Text(
                                 t, color = if (sel) Color.White else TextSub, fontSize = 11.sp,
@@ -1202,7 +1244,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = if (sel) Accent else CardAlt,
-                                modifier = Modifier.clickable { characterId = cid },
+                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { characterId = cid },
                             ) {
                                 Text(
                                     label, color = if (sel) Color.White else TextSub, fontSize = 11.sp,
@@ -1213,7 +1255,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                     }
                 }
                 TextButton(onClick = { rows.add("") }) {
-                    Text("+ 再加一个子任务", color = AccentDeep, fontSize = 12.sp)
+                    Text("+ 再加一个子任务", color = AccentDeep, fontSize = 13.sp)
                 }
             }
         },
@@ -1267,7 +1309,7 @@ private fun TeamSection(
             onChange = { app.applyGitEnabled(it) },
             accent = Accent,
         )
-        JHint("关闭时不初始化仓库、不切分支、不建工作副本，界面也不显示分支/合并/回退，仅改变新建对话的行为、不影响已有对话。")
+        JHint("关掉后不建仓库/分支/工作副本，界面隐藏分支合并回退，只影响新建对话。")
     }
     if (!app.gitEnabled) {
         JCard {
@@ -1294,13 +1336,13 @@ private fun TeamSection(
                 placeholder = if (prefs.githubStore.hasToken()) "已配置，输入新令牌可替换" else "ghp_... 或 github_pat_...",
                 password = true,
             )
-            JHint("令牌写到 App 私有目录的独立文件并设 600 权限，不进会话历史、不进日志、不出现在任何导出里。推送与开 PR 属高危操作，每次都会问你。")
+            JHint("令牌存在私有目录（600 权限），不进会话/日志/导出。推送与开 PR 每次都问你。")
         }
     }
 
     JCard {
         JCardTitle("团队总览") {
-            TextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 12.sp) }
+            TextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 13.sp) }
         }
         val project = File(prefs.projectDir).name.ifBlank { "未设置" }
         val active = app.teamTasks.count { it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED) }
@@ -1312,7 +1354,7 @@ private fun TeamSection(
 
     JCard {
         JCardTitle("模型分档映射")
-        JHint("按任务类型自动分配：CODE→强模型，TEST→中档，DOCS/RESEARCH→轻量。留空回退主对话当前模型；派遣确认时可对单个任务手动指定模型（仅本次生效）。")
+        JHint("CODE→强模型，TEST→中档，DOCS/RESEARCH→轻量；留空回退当前模型。")
         TeamModelRow("强模型 · 写代码/重构", prefs.teamModelStrong, profiles) { onMapPicker("strong") }
         TeamModelRow("中档模型 · 测试/调研", prefs.teamModelMedium, profiles) { onMapPicker("medium") }
         TeamModelRow("轻量模型 · 文档/翻译", prefs.teamModelLight, profiles) { onMapPicker("light") }
@@ -1353,9 +1395,9 @@ private fun TeamSection(
                     Modifier.fillMaxWidth().clickable { teamConflictFile = f }.padding(vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("📄", fontSize = 14.sp)
+                    Text("📄", fontSize = 15.sp)
                     Spacer(Modifier.width(8.dp))
-                    Text(f, color = TextMain, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    Text(f, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
                 }
             }
@@ -1425,7 +1467,7 @@ private fun TeamSection(
                                             Spacer(Modifier.width(5.dp))
                                             Text(
                                                 "${choices.size} 个模型 " + (if (expanded) "▲" else "▼"),
-                                                color = TextDim, fontSize = 10.sp,
+                                                color = TextDim, fontSize = 11.sp,
                                             )
                                         }
                                     }
@@ -1460,13 +1502,13 @@ private fun TeamSection(
                                         Text(
                                             dev.jishu.agent.core.ModelName.short(m, 30),
                                             color = if (subOn) AccentDeep else TextSub,
-                                            fontSize = 12.sp,
+                                            fontSize = 13.sp,
                                             fontFamily = FontFamily.Monospace,
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (m == prof.model) {
                                             Text(
-                                                "默认", color = TextDim, fontSize = 10.sp,
+                                                "默认", color = TextDim, fontSize = 11.sp,
                                                 modifier = Modifier.padding(end = 6.dp),
                                             )
                                         }
@@ -1531,7 +1573,7 @@ private fun TeamConflictFileDialog(app: AppState, projectDir: String, file: Stri
     val bodies = listOf(base, ours, theirs)
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("冲突：$file", fontSize = 14.sp) },
+        title = { Text("冲突：$file", fontSize = 15.sp) },
         text = {
             Column {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

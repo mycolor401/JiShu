@@ -207,7 +207,7 @@ private fun CodeBox(lang: String, code: String) {
             Text(
                 code,
                 color = TextMain,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 lineHeight = 18.sp,
                 fontFamily = FontFamily.Monospace,
                 softWrap = true,
@@ -302,6 +302,9 @@ private fun spans(
 ): AnnotatedString {
     // buildAnnotatedString 的 lambda 不是 @Composable 上下文，先把当前主题色取到局部再进 lambda
     val dim = TextDim
+    // 行内代码**不能**设 SpanStyle.background：Compose 把 span 背景画在选中高亮之上，
+    // 于是被选中的行内代码段会被自己的底色盖掉高亮，看着像「没选中、不显示亮条」
+    // （用户实测的 bug）。改用等宽 + 深绿 + 稍粗字重来区分，选中高亮就能正常盖上。
     val deep = AccentDeep
     // 主题色也在键里：换主题/换角色配色时 dim、deep 会变，不带上就会沿用旧 SpanStyle
     return remember(text, list, color, fontSize, boldWeight, tail, dim, deep) {
@@ -321,7 +324,7 @@ private fun spans(
                     Markdown.Inline.Code -> SpanStyle(
                         fontFamily = FontFamily.Monospace,
                         fontSize = fontSize * 0.92f,
-                        background = Color(0xFFF0F2F5),
+                        fontWeight = FontWeight.Medium,
                         color = deep,
                     )
                 }

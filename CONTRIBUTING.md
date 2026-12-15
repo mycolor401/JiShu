@@ -17,7 +17,7 @@ f.isFile() && f.name ==~ /JiShu-v.+\(\d+\)\.apk/
 ## 提交前
 
 ```sh
-./gradlew testDebugUnitTest    # 17 个单测，只跑纯逻辑，几秒钟
+./gradlew testDebugUnitTest    # 35 个测试文件 / 368 条用例，只跑纯逻辑，几十秒
 ./gradlew assembleDebug        # 确认能出包
 ```
 

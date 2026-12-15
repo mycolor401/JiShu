@@ -111,6 +111,8 @@ import dev.jishu.agent.core.Schedule
 import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.Endpoints
 import dev.jishu.agent.core.ModelName
+import dev.jishu.agent.core.AppMeta
+import dev.jishu.agent.core.Changelog
 import dev.jishu.agent.gui.A11yBootstrap
 import dev.jishu.agent.runtime.RunnerService
 import dev.jishu.agent.runtime.ScheduleRunner
@@ -126,11 +128,11 @@ private const val EMPTY_ID = ""
 
 /** 分区图标的分组色调：8 张卡全绿时扫读只能靠读字，按用途分组后先看颜色再读字。 */
 private object SectionTint {
-    val Core = Color(0xFF00A870)      // 模型、提示词：决定「它怎么思考」
-    val Runtime = Color(0xFF3A7BD5)   // Shell、Linux 环境：决定「它能干什么」
-    val Auto = Color(0xFFE07C00)      // 快捷指令、自动化：会自己跑的东西
-    val Data = Color(0xFF6B7280)      // 备份、权限：数据与安全
-    val Look = Color(0xFF8B5CF6)      // 主题外观：外观类
+    @get:Composable val Core: Color get() = tintFor(0)      // 模型、提示词
+    @get:Composable val Runtime: Color get() = tintFor(2)   // Shell、Linux 环境
+    @get:Composable val Auto: Color get() = tintFor(4)      // 快捷指令、自动化
+    @get:Composable val Data: Color get() = tintFor(3)      // 备份、权限
+    @get:Composable val Look: Color get() = tintFor(1)      // 主题外观
 }
 
 @Composable
@@ -140,6 +142,21 @@ fun SettingsScreen(app: AppState) {
     val verName = remember {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
     }
+    // versionCode（构建号）：和 versionName 一起显示成「v1.2.8(1395)」。
+    // 每次出包 code 自增（gradle 里 version.properties 单调自增），用户一眼就能确认装的是不是新包。
+    // API 28+ 用 longVersionCode（versionCode 已废弃），26~27 回落旧字段。
+    val verCode = remember {
+        runCatching {
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) pi.longVersionCode
+            else @Suppress("DEPRECATION") pi.versionCode.toLong()
+        }.getOrDefault(0L)
+    }
+    // 手动查看更新公告的开关（自动弹窗在 App 根级，这里是用户主动点开的重看入口）
+    var showChangelog by remember { mutableStateOf(false) }
+    // 本次构建的自动公告（构建期生成 assets/changelog.txt）。和根级自动弹窗读同一份，
+    // 免得「自动弹的是这版，手动点开却是上一版」。
+    val autoNote = rememberAutoNote()
 
     // 分区折叠状态：空串表示全部收起。点卡片原地展开，不再整页跳转
 
@@ -328,10 +345,10 @@ fun SettingsScreen(app: AppState) {
                     TextButton(onClick = {
                         editModel = ModelProfile()
                     }) {
-                        Text("+ 添加", color = AccentDeep, fontSize = 12.sp)
+                        Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
                     }
                 }
-                JHint("点卡片切换当前使用的模型；点「编辑」改参数。可存多套：日常用便宜的，看图时切视觉模型。")
+                JHint("点卡片切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
 
                 Spacer(Modifier.height(2.dp))
                 profiles.forEach { prof ->
@@ -339,21 +356,21 @@ fun SettingsScreen(app: AppState) {
                     Surface(
                         color = if (selected) AccentSoft else CardAlt,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, if (selected) Color(0xFFBFE8D8) else Color.Transparent),
-                        modifier = Modifier.fillMaxWidth().clickable {
+                        border = BorderStroke(1.dp, if (selected) AccentLine else Color.Transparent),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
                             p.selectProfile(prof.id)
                             activeId = prof.id
                             testResult = ""
                         },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
                                 shape = CircleShape,
                                 color = if (selected) Accent else Color.White,
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(26.dp),
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
@@ -378,7 +395,7 @@ fun SettingsScreen(app: AppState) {
                                     }
                                     if (prof.vision) {
                                         Spacer(Modifier.width(4.dp))
-                                        JChip("图片", AccentDeep, Color(0xFFE3F4EC))
+                                        JChip("图片", AccentDeep, AccentLine)
                                     }
                                     if (prof.apiKey.isBlank()) {
                                         Spacer(Modifier.width(4.dp))
@@ -388,9 +405,9 @@ fun SettingsScreen(app: AppState) {
                                 Text(
                                     "${prof.model.ifBlank { "未填模型" }} · ${hostOf(prof.baseUrl)}",
                                     color = TextDim,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(top = 2.dp),
+                                    modifier = Modifier.padding(top = 1.dp),
                                 )
                                 // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
                                 val extra = prof.models.count { it.isNotBlank() && it != prof.model }
@@ -398,7 +415,7 @@ fun SettingsScreen(app: AppState) {
                                     Text(
                                         "另有 $extra 个模型可在对话页切换",
                                         color = TextDim,
-                                        fontSize = 10.sp,
+                                        fontSize = 11.sp,
                                         modifier = Modifier.padding(top = 1.dp),
                                     )
                                 }
@@ -437,11 +454,7 @@ fun SettingsScreen(app: AppState) {
             JGroupLabel("思考等级")
             JCard {
                 JCardTitle("模型的思考强度")
-                JHint(
-                    "「关」= 尽力让模型不思考：能显式禁用的端点（智谱、通义、多数 OpenAI 兼容）" +
-                        "会真的关掉；端点不认这个参数时会自动摘掉，且以后不再发。" +
-                        "说明：思考是模型级属性，reasoner 类模型靠参数关不彻底，要彻底不思考请换不带思考的模型。"
-                )
+                JHint("能禁用的端点会真的关掉；reasoner 类模型关不彻底，要彻底不思考请换模型。")
                 // 六档横排放不下，改成两行三列：关/低/中 一行，高/超高/最高 一行。
                 // 档位顺序与 Thinking.LEVELS 一致，label 也由 Thinking 统一提供，
                 // 避免两处 UI 各写一份字符串、改档位时漏改一处。
@@ -463,9 +476,9 @@ fun SettingsScreen(app: AppState) {
                                 color = if (on) AccentSoft else CardAlt,
                                 border = BorderStroke(
                                     1.dp,
-                                    if (on) Color(0xFFBFE8D8) else Color.Transparent,
+                                    if (on) AccentLine else Color.Transparent,
                                 ),
-                                modifier = Modifier.weight(1f).clickable {
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable {
                                     thinkLvl = v
                                     p.thinkingLevel = v
                                 },
@@ -481,7 +494,7 @@ fun SettingsScreen(app: AppState) {
                                             beyond -> TextSub.copy(alpha = 0.45f)
                                             else -> TextSub
                                         },
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                                     )
                                 }
@@ -494,9 +507,9 @@ fun SettingsScreen(app: AppState) {
                 val capLvl = Thinking.maxNativeLevel(p.baseUrl, p.model)
                 when {
                     capLvl == null && Thinking.switchOnly(p.baseUrl, p.model) ->
-                        JHint("当前模型只支持思考开关，没有档位区分——「低」到「最高」效果相同。")
+                        JHint("当前模型只有思考开关，没有档位。")
                     capLvl == null ->
-                        JHint("当前模型没有思考档位概念（干脆没有思考参数），高档位不生效。")
+                        JHint("当前模型没有思考参数，档位不生效。")
                     Thinking.LEVELS.indexOf(capLvl) < Thinking.LEVELS.indexOf(Thinking.MAX) ->
                         JHint("当前模型原生最高只到「${Thinking.label(capLvl)}」，选更高的会被自动夹到这一档。")
                     else -> Unit
@@ -575,10 +588,9 @@ fun SettingsScreen(app: AppState) {
                         "所以即使阈值填大了也不会把请求顶爆。填 0 或清空都等于自动。"
                 )
                 JHint(
-                    "上下文窗口跟着当前模型走：${fmtWindow(p.contextLimit)} 个 token" +
-                        if (p.activeProfile.contextWindow > 0) "（在模型档案里手填的）"
-                        else "（按模型名自动推断，认不出的模型按 32k）" +
-                            "。需要覆盖就去「模型」里编辑该档案。"
+                    "当前 ${fmtWindow(p.contextLimit)} token" +
+                        if (p.activeProfile.contextWindow > 0) "（档案里手填的）"
+                        else "（按模型名推断，认不出按 32k；要改去「模型」里编辑）"
                 )
             }
             JGroupLabel("运行模式")
@@ -597,10 +609,7 @@ fun SettingsScreen(app: AppState) {
                     },
                     accent = Danger,
                 )
-                JHint(
-                    "管的是「怎么说话、遇阻怎么办」，不改动审批、root、沙箱这些真正的执行闸门——" +
-                        "高危操作该问的还是会问。"
-                )
+                JHint("只管说话方式与遇阻策略，不改审批/root/沙箱这些执行闸门。")
             }
             JGroupLabel("Shell")
             JCard {
@@ -639,10 +648,7 @@ fun SettingsScreen(app: AppState) {
                         JField("构建连败上限", buildFailLimit, { buildFailLimit = it; persist() }, "2", number = true, modifier = Modifier.weight(1f))
                         JField("上下文预警%", ctxWarnPct, { ctxWarnPct = it; persist() }, "85", number = true, modifier = Modifier.weight(1f))
                     }
-                    JHint(
-                        "死磕：同一工具+同一参数反复失败达上限即暂停；无进展：连续多轮无成功工具就提醒；" +
-                            "构建连败：build_apk 连续失败达上限即暂停；上下文预警：用量超上限该比例就提醒先收尾。"
-                    )
+                    JHint("同工具同参数连败→暂停；连续多轮无成功→提醒；build_apk 连败→暂停；用量超比例→提醒收尾。")
                     JDivider()
                     JSwitchRow(
                         title = "启用专家精判",
@@ -680,21 +686,21 @@ fun SettingsScreen(app: AppState) {
                 icon = Icons.Outlined.Article,
                 title = "提示词",
                 tint = SectionTint.Core,
-                summary = "十层内置规则 + 我的追加提示词，新会话生效",
+                summary = "内置规则十层 + 我的追加 · 新会话生效",
                 expanded = app.shell.settingsOpen == "prompts",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "prompts") "" else "prompts" },
             ) {
                 PromptLayersSection(app)
             JCard {
                 JCardTitle("长期生效的额外要求")
-                JHint("可建多条，全部启用的会在内置系统提示后拼接生效，每轮对话都带上。内置部分（工具协议、运行环境）固定不动，避免把工具调用改坏。")
+                JHint("启用的条目拼在系统提示后面，每轮都带上。")
                 // 保存并同步到 Prefs；PromptItem.copy 生成新对象触发重组
                 val savePrompts: (List<PromptItem>) -> Unit = { list ->
                     promptList = list
                     p.setPromptItems(list)
                 }
                 if (promptList.isEmpty()) {
-                    Text("还没有提示词。点右下角「添加提示词」新建一条。", color = TextSub, fontSize = 12.sp)
+                    Text("还没有提示词。点右下角「添加提示词」新建一条。", color = TextSub, fontSize = 13.sp)
                 }
                 promptList.forEach { item ->
                     Row(
@@ -719,10 +725,10 @@ fun SettingsScreen(app: AppState) {
                             },
                         )
                         TextButton(onClick = { editPrompt = item }) {
-                            Text("编辑", color = AccentDeep, fontSize = 12.sp)
+                            Text("编辑", color = AccentDeep, fontSize = 13.sp)
                         }
                         TextButton(onClick = { savePrompts(promptList.filter { it.id != item.id }) }) {
-                            Text("删除", color = Danger, fontSize = 12.sp)
+                            Text("删除", color = Danger, fontSize = 13.sp)
                         }
                     }
                 }
@@ -743,7 +749,7 @@ fun SettingsScreen(app: AppState) {
                     title = {
                         Text(
                             if (editing.name.isBlank() && editing.content.isBlank()) "新增提示词" else "编辑提示词",
-                            color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                         )
                     },
                     text = {
@@ -829,7 +835,7 @@ fun SettingsScreen(app: AppState) {
                         )
                     }
                 }
-                JHint("右边的开关控制这条指令是否出现在对话页输入框上方；关掉后指令还在这里，随时可以再打开。点某一条可以修改内容。")
+                JHint("开关只控制是否出现在对话页输入框上方，关掉不删。点条目可改内容。")
             }
             }
 
@@ -849,7 +855,7 @@ fun SettingsScreen(app: AppState) {
                     }
                 }
                 if (schedList.isEmpty()) {
-                    JHint("还没有定时任务。可以让机枢每天定时备份相册、清理缓存、抓一份数据 —— 不用人守着。")
+                    JHint("还没有定时任务。可让机枢每天备份相册、清缓存、抓数据。")
                 } else {
                     schedList.forEach { s ->
                         ScheduleRow(
@@ -881,7 +887,7 @@ fun SettingsScreen(app: AppState) {
                         JDivider()
                     }
                 }
-                JHint("到点自动跑 shell 命令，输出写进日志并发通知；开机后自动恢复。命令默认在应用私有目录执行，写 /sdcard 需要打开「用 root 执行」。")
+                JHint("定时跑 shell 命令，输出进日志并发通知。写 /sdcard 需开「用 root 执行」。")
             }
             JCard {
                 JCardTitle("已授权")
@@ -892,7 +898,7 @@ fun SettingsScreen(app: AppState) {
                         Text(
                             k,
                             color = TextSub,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(vertical = 2.dp),
                         )
@@ -916,7 +922,7 @@ fun SettingsScreen(app: AppState) {
             ) {
                 JCard {
                     JCardTitle("会话备份") {}
-                    JHint("导出会把全部会话、消息和模型配置打成一个 JSON 文件，可跨设备恢复。导入时已存在的会话会跳过，不会覆盖本地数据。注意这是整机数据搬家；代码改错了要退回去用能力页「多 Agent 团队与 Git」里的分支回退，两回事。")
+                    JHint("导出全部会话与模型配置，可跨设备恢复；同名会话跳过不覆盖。")
                     // 备份里的 apiKey 是明文（BackupManager 导出时 sealKey=false）：
                     // 换来换机能直接恢复，代价是文件泄露即等于密钥公开，必须在按钮上方说清。
                     Spacer(Modifier.height(6.dp))
@@ -936,7 +942,7 @@ fun SettingsScreen(app: AppState) {
                     }
                     if (backupMsg.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
-                        Text(backupMsg, fontSize = 12.sp, color = TextSub)
+                        Text(backupMsg, fontSize = 13.sp, color = TextSub)
                     }
                 }
             }
@@ -980,7 +986,7 @@ fun SettingsScreen(app: AppState) {
                                 Text(
                                     if (busyKey == "all") "开启中…" else "一键全开",
                                     color = AccentDeep,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                 )
                             }
                         }
@@ -991,12 +997,12 @@ fun SettingsScreen(app: AppState) {
                                 rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
                             }
                         }) {
-                            Text("刷新", color = AccentDeep, fontSize = 12.sp)
+                            Text("刷新", color = AccentDeep, fontSize = 13.sp)
                         }
                     }
                     JHint(
-                        if (rootOk) "机枢要在手机上真干活，就得有这些系统授权。无障碍有 root 就能一键开，其余项点「去开启」跳到系统页面，开完回来状态会自动刷新。"
-                        else "机枢要在手机上真干活，就得有这些系统授权。点「去开启」跳到系统页面，开完按返回键回来，状态会自动刷新。"
+                        if (rootOk) "无障碍有 root 可一键开；其余点「去开启」，回来自动刷新。"
+                        else "点「去开启」跳系统页，开完返回自动刷新。"
                     )
                     Spacer(Modifier.height(2.dp))
                     perms.forEach { ps ->
@@ -1093,6 +1099,34 @@ fun SettingsScreen(app: AppState) {
                 MediaSection(app)
             }
 
+                /* 运行与诊断：评测报告 + 原始日志两个出口。
+                   以前要回答「机枢跑得好不好」只能翻 engine.log 肉眼数，或靠截图对比；
+                   出问题也只能口述「刚才断了」。这里把「结论」和「证据」分开导出。 */
+                SettingSection(
+                    icon = Icons.Outlined.Description,
+                    title = "运行与诊断",
+                    tint = SectionTint.Core,
+                    summary = "导出评测报告与原始日志，用于复盘和排查",
+                    expanded = app.shell.settingsOpen == "diag",
+                    onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "diag") "" else "diag" },
+                ) {
+                    JCard {
+                        JCardTitle("评测报告")
+                        JHint("统计工具成功率、平均轮次、缓存命中率、上下文压缩率，并附当前会话的任务完成情况。")
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            JButton("导出评测报告", small = true, kind = JBtn.Secondary, onClick = {
+                                app.exportEvalReport()
+                            })
+                            Spacer(Modifier.width(10.dp))
+                            JButton("导出原始日志", small = true, kind = JBtn.Ghost, onClick = {
+                                app.exportEngineLog()
+                            })
+                        }
+                        JHint("文件落在 /sdcard/Download/JiShu/，可用文件管理器直接取走。")
+                    }
+                }
+
                 /* 关于置底：版本/隐私信息放在所有设置项之后，符合用户预期 */
                 JGroupLabel("关于")
                 JCard {
@@ -1103,20 +1137,45 @@ fun SettingsScreen(app: AppState) {
                             }
                         }
                         Column(Modifier.padding(start = 11.dp)) {
-                            Text("机枢 JiShu", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                            Text("端侧智能体 · v$verName", color = TextDim, fontSize = 11.sp)
+                            Text("机枢 JiShu", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "端侧智能体 · v$verName" + if (verCode > 0) "($verCode)" else "",
+                                color = TextDim, fontSize = 11.sp,
+                            )
                         }
                     }
                     JHint(
                         "一个跑在手机本地的智能体：能真的执行 shell（含 root）、读写文件、点屏幕、输入文字，" +
                             "也能在机内直接编译 APK。会话、密钥、文件都在本机，除了你自己配的模型 API 和 MCP 服务器，不经过任何第三方。"
                     )
+
+                    // 作者与仓库：点了直接跳浏览器。以前这两项 App 里根本没有，
+                    // 用户想反馈/看更新只能自己找地址。
+                    Spacer(Modifier.height(2.dp))
+                    AboutLinkRow("作者", AppMeta.AUTHOR, AppMeta.AUTHOR_URL)
+                    AboutLinkRow("发布页", "最新版本与更新记录", AppMeta.RELEASES_URL)
+
+                    Spacer(Modifier.height(4.dp))
+                    JButton("查看更新公告", small = true, kind = JBtn.Secondary, onClick = {
+                        showChangelog = true
+                    })
                 }
                 JHint("以上设置改完立即生效并自动保存，无需点保存。")
 
 
 
         }
+    }
+
+    /* ---------------- 更新公告（手动查看） ---------------- */
+    if (showChangelog) {
+        // 和根级自动弹窗读同一份：优先构建期生成的本次公告，其次手写 releases
+        val note = autoNote ?: Changelog.forVersion(verName) ?: Changelog.latest()
+        ChangelogDialog(
+            note = note,
+            onDismiss = { showChangelog = false },
+            onOpenRepo = { openUrl(ctx, AppMeta.RELEASES_URL) },
+        )
     }
 
     /* ---------------- 模型编辑弹窗 ---------------- */
@@ -1221,7 +1280,7 @@ private fun ScheduleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(s.name, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(s.name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             Text(
                 "${s.human()}${if (s.root) " · root" else ""} · " +
                         s.command.take(40).ifBlank { "（未填命令）" },
@@ -1282,7 +1341,7 @@ private fun ScheduleLogDialog(
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text("日志 · ${s.name}", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("日志 · ${s.name}", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         },
         text = {
             if (text.isBlank()) {
@@ -1317,7 +1376,7 @@ private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
         color = if (selected) AccentSoft else CardAlt,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, if (selected) Accent else Color.Transparent),
-        modifier = Modifier.clickable { onClick() },
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() },
     ) {
         Text(
             text,
@@ -1352,7 +1411,7 @@ private fun ScheduleEditorDialog(
         title = {
             Text(
                 if (isNew) "新建定时任务" else "编辑定时任务",
-                color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
             )
         },
         text = {
@@ -1499,7 +1558,7 @@ private fun ModelEditorDialog(
                 ) {
                     Text(
                         "厂商预设",
-                        color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
@@ -1524,7 +1583,7 @@ private fun ModelEditorDialog(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (picked) AccentSoft else CardAlt,
-                                modifier = Modifier.clickable {
+                                modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
                                     baseUrl = v.baseUrl
                                     apiType = v.apiType
                                     // 只在用户还没填模型名时补推荐值：
@@ -1554,7 +1613,7 @@ private fun ModelEditorDialog(
                 Spacer(Modifier.height(10.dp))
 
                 // —— 协议：选错会 404/400，所以给出实际请求地址预览 ——
-                Text("协议", color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("协议", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(5.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Endpoints.TYPES.forEach { t ->
@@ -1562,14 +1621,14 @@ private fun ModelEditorDialog(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (on) AccentSoft else CardAlt,
-                            border = BorderStroke(1.dp, if (on) Color(0xFFBFE8D8) else Color.Transparent),
-                            modifier = Modifier.fillMaxWidth().clickable { apiType = t },
+                            border = BorderStroke(1.dp, if (on) AccentLine else Color.Transparent),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { apiType = t },
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(
                                     Endpoints.typeLabel(t),
                                     color = if (on) AccentDeep else TextMain,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
                                 )
                                 Text(
@@ -1652,10 +1711,10 @@ private fun ModelEditorDialog(
                                 Text(
                                     id,
                                     color = if (id == model) AccentDeep else TextMain,
-                                    fontSize = 12.sp,
+                                    fontSize = 13.sp,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (id == model) Text("当前", color = AccentDeep, fontSize = 10.sp)
+                                if (id == model) Text("当前", color = AccentDeep, fontSize = 11.sp)
                             }
                         }
                     }
@@ -1711,7 +1770,7 @@ private fun ModelEditorDialog(
                     }
                 )
                 Spacer(Modifier.height(6.dp))
-                JHint("任意 OpenAI 兼容端点都行（DeepSeek、通义、Kimi、GLM、vLLM、Ollama）。需要支持 function calling。")
+                JHint("任意 OpenAI 兼容端点（DeepSeek / 通义 / Kimi / GLM / Ollama），需支持 function calling。")
             }
         },
         confirmButton = {
@@ -1744,9 +1803,9 @@ private fun ModelEditorDialog(
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 12.sp) }
+                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 12.sp) }
+                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
@@ -1817,9 +1876,9 @@ internal fun McpEditorDialog(
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 12.sp) }
+                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 12.sp) }
+                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
@@ -1830,14 +1889,14 @@ private fun LevelRow(selected: Boolean, title: String, desc: String, onClick: ()
     Surface(
         color = if (selected) AccentSoft else CardAlt,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (selected) Color(0xFFBFE8D8) else Color.Transparent),
-        modifier = Modifier.fillMaxWidth().clickable { onClick() },
+        border = BorderStroke(1.dp, if (selected) AccentLine else Color.Transparent),
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() },
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
                 shape = CircleShape,
                 color = if (selected) Accent else Color.White,
-                border = BorderStroke(1.dp, if (selected) Accent else Color(0xFFDCE0E5)),
+                border = BorderStroke(1.dp, if (selected) Accent else Track),
                 modifier = Modifier.size(18.dp),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1902,7 +1961,7 @@ private fun QuickEditorDialog(
                     checked = enabled,
                     onChange = { enabled = it },
                 )
-                JHint("点一下按钮会把这段文字填进输入框，你可以改完再发送。名称留空会显示为「未命名」。")
+                JHint("点一下填入输入框，可改完再发。名称留空显示为「未命名」。")
             }
         },
         confirmButton = {
@@ -1919,9 +1978,9 @@ private fun QuickEditorDialog(
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 12.sp) }
+                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 12.sp) }
+                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
@@ -1941,7 +2000,7 @@ private fun LevelChip(
         shape = RoundedCornerShape(12.dp),
         color = if (selected) AccentSoft else CardAlt,
         border = BorderStroke(1.dp, if (selected) Accent else Line),
-        modifier = modifier.clickable { onClick() },
+        modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() },
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
@@ -2028,9 +2087,9 @@ private fun SettingSection(
 ) {
     Column(Modifier.fillMaxWidth()) {
         JCard(
-            pad = 14.dp,
+            pad = 10.dp,
             gap = 0.dp,
-            border = if (expanded) Color(0xFFCFEDE1) else Line,
+            border = if (expanded) AccentLine else Line,
             onClick = onToggle,
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2053,7 +2112,7 @@ private fun SettingSection(
                     Text(
                         title,
                         color = if (warn) Warn else TextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
@@ -2074,10 +2133,10 @@ private fun SettingSection(
         }
 
         if (expanded) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(6.dp))
             Column(
                 Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content,
             )
         }
@@ -2137,7 +2196,7 @@ private fun PermRow(
             onRootEnable != null -> Surface(
                 color = AccentSoft,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.clickable(enabled = !busy, onClick = onRootEnable),
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = !busy, onClick = onRootEnable),
             ) {
                 Text(
                     if (busy) "开启中…" else "一键开启",
@@ -2150,7 +2209,7 @@ private fun PermRow(
             else -> Surface(
                 color = AccentSoft,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.clickable(onClick = onOpen),
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpen),
             ) {
                 Text(
                     "去开启",
@@ -2290,7 +2349,7 @@ private fun BuildEnvSection(app: AppState) {
                             ready == false -> "未安装，先下载 Linux 基础环境"
                             else -> "检测中…"
                         },
-                        color = if (ready == true) AccentDeep else TextSub, fontSize = 12.sp,
+                        color = if (ready == true) AccentDeep else TextSub, fontSize = 13.sp,
                     )
                 }
                 JButton(
@@ -2357,10 +2416,15 @@ private fun BuildEnvSection(app: AppState) {
                     }
                     Box {
                         TextButton(onClick = { envMenuOpen = true }) {
-                            Text(curEnv.name, color = AccentDeep, fontSize = 12.sp)
+                            Text(curEnv.name, color = AccentDeep, fontSize = 13.sp)
                             Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, tint = AccentDeep, modifier = Modifier.size(16.dp))
                         }
-                        DropdownMenu(expanded = envMenuOpen, onDismissRequest = { envMenuOpen = false }) {
+                        DropdownMenu(
+                            expanded = envMenuOpen,
+                            onDismissRequest = { envMenuOpen = false },
+                            containerColor = Card,
+                            shape = CardShape,
+                        ) {
                             LINUX_ENVS.forEach { env ->
                                 DropdownMenuItem(
                                     text = { Text(env.name) },
@@ -2376,7 +2440,7 @@ private fun BuildEnvSection(app: AppState) {
                         JRawLabel("运行方式")
                         JHint("真 chroot，失败自动回退 proot")
                     }
-                    Text("普通模式 · PRoot", color = TextSub, fontSize = 12.sp)
+                    Text("普通模式 · PRoot", color = TextSub, fontSize = 13.sp)
                 }
                 JDivider()
                 JField(
@@ -2398,44 +2462,31 @@ private fun PromptLayersSection(app: AppState) {
     var editing by remember { mutableStateOf<String?>(null) }
     var editText by remember { mutableStateOf("") }
 
-    Column(Modifier.fillMaxWidth()) {
-        Text(
-            "内置规则分十层管理：关闭某层即不注入系统提示；编辑后新会话生效。",
-            fontSize = 11.sp, color = TextSub, lineHeight = 15.sp,
+    // 十层规则是同构集合（标题 + 开关 + 一个改动标记），排两列：
+    // 原来每层占一整行、每行还带一行「01_system.md」文件名，十层 = 二十行文字，
+    // 是整个设置页最长的一段。文件名对用户没用（他在意的是「身份 / 纪律」这些标题），删掉。
+    JTwoCol(layers) { li ->
+        JTile(
+            title = li.title,
+            meta = if (li.enabled) "已启用" else "已关闭",
+            value = if (li.modified) "已改" else null,
+            valueColor = AccentDeep,
+            selected = li.modified,
+            trailing = {
+                JSwitchMini(
+                    checked = li.enabled,
+                    onChange = { on ->
+                        PromptAssets.setEnabled(ctx, li.name, on)
+                        layers = PromptAssets.list(ctx)
+                    },
+                )
+            },
+            onClick = {
+                editing = li.name
+                editText = PromptAssets.read(ctx, li.name) ?: ""
+            },
+            compact = true,
         )
-        Spacer(Modifier.height(8.dp))
-        JCard {
-            layers.forEachIndexed { i, li ->
-                if (i > 0) JDivider()
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .clickable {
-                                editing = li.name
-                                editText = PromptAssets.read(ctx, li.name) ?: ""
-                            }
-                            .padding(vertical = 2.dp),
-                    ) {
-                        Text(
-                            li.title + if (li.modified) " · 已修改" else "",
-                            fontSize = 13.sp, color = TextMain,
-                        )
-                        Text(li.name + ".md", fontSize = 10.sp, color = TextDim)
-                    }
-                    Switch(
-                        checked = li.enabled,
-                        onCheckedChange = { on ->
-                            PromptAssets.setEnabled(ctx, li.name, on)
-                            layers = PromptAssets.list(ctx)
-                        },
-                    )
-                }
-            }
-        }
     }
 
     val name = editing
@@ -2487,6 +2538,10 @@ private fun MediaSection(app: AppState) {
     var testMsg by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // 生图与生视频是两块结构完全相同的表单（provider + 模型名 + 地址 + key）。
+    // 同时铺开时一屏四个输入框两排 provider 四段灰字，全是字没有主次；
+    // 改成胶囊互斥切换，一次只出一块，高度直接砍一半。
+    var which by remember { mutableStateOf(0) }   // 0=生图 1=生视频
 
     val providers = listOf(
         "zhipu" to "智谱",
@@ -2513,8 +2568,8 @@ private fun MediaSection(app: AppState) {
                     Surface(
                         shape = RoundedCornerShape(9.dp),
                         color = if (on) AccentSoft else CardAlt,
-                        border = BorderStroke(1.dp, if (on) Color(0xFFBFE8D8) else Color.Transparent),
-                        modifier = Modifier.weight(1f).clickable {
+                        border = BorderStroke(1.dp, if (on) AccentLine else Color.Transparent),
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).clickable {
                             onCfg(cfg.copy(provider = id, model = defaults[id] ?: cfg.model))
                         },
                     ) {
@@ -2583,40 +2638,54 @@ private fun MediaSection(app: AppState) {
         }
     }
 
-    Block(
-        title = "生图",
-        cfg = img,
-        onCfg = { img = it; p.imageCfg = it },
-        defaults = mapOf(
-            "zhipu" to "cogview-3-flash",
-            // 千问图像新一代模型已成为主流，走新的多模态端点（见 MediaGen.image 的 dashscope 分支）
-            "dashscope" to "qwen-image-3.0-pro",
-            "ark" to "doubao-seedream-3-0-t2i-250415",
-            "openai" to "gpt-image-1",
-        ),
-        video = false,
-    )
+    // 胶囊切换：一次只铺一块表单。右侧 chip 直接报另一块的配置状态，
+    // 不切换也能看出「视频还没配」。
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        JPill("生图", which == 0, { which = 0 }, Modifier.weight(1f))
+        JPill(
+            if (vid.ready) "生视频" else "生视频 · 未配置",
+            which == 1,
+            { which = 1 },
+            Modifier.weight(1f),
+        )
+    }
 
     Spacer(Modifier.height(10.dp))
 
-    Block(
-        title = "生视频",
-        cfg = vid,
-        onCfg = { vid = it; p.videoCfg = it },
-        defaults = mapOf(
-            "zhipu" to "cogvideox-flash",
-            // wan3.0-video 是百炼当前主推的全能视频模型（文生/首帧/参考生一体）
-            "dashscope" to "wan3.0-video",
-            "ark" to "doubao-seedance-1-0-lite-t2v-250428",
-        ),
-        video = true,
-    )
+    if (which == 0) {
+        Block(
+            title = "生图",
+            cfg = img,
+            onCfg = { img = it; p.imageCfg = it },
+            defaults = mapOf(
+                "zhipu" to "cogview-3-flash",
+                // 千问图像新一代模型已成为主流，走新的多模态端点（见 MediaGen.image 的 dashscope 分支）
+                "dashscope" to "qwen-image-3.0-pro",
+                "ark" to "doubao-seedream-3-0-t2i-250415",
+                "openai" to "gpt-image-1",
+            ),
+            video = false,
+        )
+    } else {
+        Block(
+            title = "生视频",
+            cfg = vid,
+            onCfg = { vid = it; p.videoCfg = it },
+            defaults = mapOf(
+                "zhipu" to "cogvideox-flash",
+                // wan3.0-video 是百炼当前主推的全能视频模型（文生/首帧/参考生一体）
+                "dashscope" to "wan3.0-video",
+                "ark" to "doubao-seedance-1-0-lite-t2v-250428",
+            ),
+            video = true,
+        )
+    }
 
     Spacer(Modifier.height(10.dp))
 
     JCard {
         JCardTitle("连通性自测")
-        JHint("真发一次最小请求，验证 key 与模型名对不对。生视频会真的建一个任务（几毛钱），测完不下载。")
+        JHint("真发一次请求验证 key 与模型名。生视频会真建任务（几毛钱），测完不下载。")
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             JButton(
@@ -2684,54 +2753,124 @@ private fun ThemeSection(app: AppState) {
     val cfg = app.themeConfig
     JCard {
         JCardTitle("主题与样式")
-        JHint("主色、圆角、字号、明暗随便调，全 App 实时生效，重启也不丢。也可一键套用预设主题，之后还能再微调。")
-        // 预设主题：一键切换整套（暗色+主色+圆角+字号）
-        JRawLabel("预设主题")
-        val themePresets = listOf(
-            "暗夜" to ThemeConfig(dark = true, accentArgb = 0xFF00A870.toInt(), radiusScale = 1f, fontScale = 1f),
-            "纸白" to ThemeConfig(dark = false, accentArgb = 0xFF3B82F6.toInt(), radiusScale = 1f, fontScale = 1f),
-            "海洋" to ThemeConfig(dark = true, accentArgb = 0xFF06B6D4.toInt(), radiusScale = 1.15f, fontScale = 1f),
-            "森林" to ThemeConfig(dark = false, accentArgb = 0xFF10B981.toInt(), radiusScale = 0.85f, fontScale = 1f),
-        )
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            themePresets.forEach { (name, pc) ->
-                val on = pc.dark == cfg.dark && pc.accentArgb == cfg.accentArgb &&
-                    pc.radiusScale == cfg.radiusScale && pc.fontScale == cfg.fontScale
-                JPill(name, on, { app.applyThemeConfig(pc) }, Modifier.weight(1f))
+        JHint("主色、圆角、字号、明暗随便调，全 App 实时生效，重启也不丢。")
+
+        // 实时预览：改任何一项都在这里立刻看到，不用退到聊天页猜效果
+        JDivider()
+        JRawLabel("实时预览")
+        Surface(color = CardAlt, shape = BubbleShape, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Text("这是一条助手消息预览，标题、正文与强调色的效果。", color = TextMain, fontSize = 13.sp)
+                Text("次级说明文字 · 11sp", color = TextSub, fontSize = 11.sp)
             }
         }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Box(Modifier.background(Accent, BubbleShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text("用户气泡", color = Color.White, fontSize = 13.sp)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            JButton("主要按钮", small = true, onClick = {})
+            JChip("标签", AccentDeep, AccentSoft)
+            Text("Aa 字号预览", color = TextMain, fontSize = 15.sp)
+        }
+
+        // 预设主题：一键套用整套
         JDivider()
-        // 暗色模式
+        JRawLabel("预设主题")
+        val themePresets = listOf(
+            "暗夜" to ThemeConfig(dark = true, accentArgb = 0xFF00A870.toInt()),
+            "纸白" to ThemeConfig(dark = false, accentArgb = 0xFF3B82F6.toInt()),
+            "海洋" to ThemeConfig(dark = true, accentArgb = 0xFF06B6D4.toInt(), radiusScale = 1.15f),
+            "森林" to ThemeConfig(dark = false, accentArgb = 0xFF10B981.toInt(), radiusScale = 0.85f),
+            "曜石" to ThemeConfig(dark = true, accentArgb = 0xFF9B9AFB.toInt(), glassAlpha = 0.24f),
+            "晨雾" to ThemeConfig(dark = false, accentArgb = 0xFFF59E0B.toInt()),
+        )
+        val selectedPreset = themePresets.indexOfFirst { (_, pc) ->
+            pc.dark == cfg.dark && pc.accentArgb == cfg.accentArgb &&
+                pc.radiusScale == cfg.radiusScale && pc.glassAlpha == cfg.glassAlpha
+        }
+        JSegmented(
+            items = themePresets.map { it.first },
+            selectedIndex = selectedPreset,
+            onSelect = { app.applyThemeConfig(themePresets[it].second) },
+            modifier = Modifier.padding(top = 8.dp),
+        )
+
+        // 我的主题：存当前配置 / 一键套用
+        val saved = decodeThemeConfig(app.customThemePreset)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            JButton("存为我的主题", small = true, onClick = { app.saveCustomThemePreset() })
+            if (saved != null) {
+                JButton("我的主题", small = true, onClick = { app.applyThemeConfig(saved) })
+            }
+        }
+
+        JDivider()
         JSwitchRow(
             title = "暗色模式",
             subtitle = "底色/文字/描边整套切换",
             checked = cfg.dark,
             onChange = { app.applyThemeConfig(cfg.copy(dark = it)) },
         )
+
+        // 主色：常用 6 色 + 扩展 6 色 + 自定义 hex
         JDivider()
-        // 主色
         JRawLabel("主色")
         val presets = listOf(
             0xFF00A870.toInt(), 0xFF3B82F6.toInt(), 0xFF8B5CF6.toInt(),
             0xFFF59E0B.toInt(), 0xFFEF4444.toInt(), 0xFF06B6D4.toInt(),
+            0xFFEC4899.toInt(), 0xFF14B8A6.toInt(), 0xFF6366F1.toInt(),
+            0xFF84CC16.toInt(), 0xFFF97316.toInt(), 0xFF94A3B8.toInt(),
         )
-        Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            presets.forEach { argb ->
-                val selected = argb == cfg.accentArgb
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color(argb))
-                        .border(if (selected) 2.5.dp else 1.dp, if (selected) TextMain else Line, CircleShape)
-                        .clickable { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
-                )
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            presets.chunked(6).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { argb ->
+                        val selected = argb == cfg.accentArgb
+                        Box(
+                            Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(if (selected) 2.5.dp else 1.dp, if (selected) TextMain else Line, CircleShape)
+                                .clickable { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
+                        )
+                    }
+                }
             }
         }
-        // 四个滑块：改完立刻生效，本身就是预览，不再单设预览区
+        var hexInput by remember { mutableStateOf("") }
+        JField(
+            label = "自定义主色（#RRGGBB）",
+            value = hexInput,
+            onChange = { hexInput = it },
+            placeholder = "#7C4DFF",
+        )
+        JButton("应用自定义色", small = true, onClick = {
+            val c = parseHexColor(hexInput)
+            if (c != null) app.applyThemeConfig(cfg.copy(accentArgb = c))
+        })
+
+        // 五个滑块：改完立刻生效，上面的预览卡就是实时反馈
+        JDivider()
+        JRangeRow(
+            title = "玻璃高光",
+            value = cfg.glassAlpha,
+            valueRange = 0f..0.4f,
+            onChange = { app.applyThemeConfig(cfg.copy(glassAlpha = it)) },
+            valueText = "${(cfg.glassAlpha * 100).toInt()}%",
+        )
         JRangeRow(
             title = "圆角",
             value = cfg.radiusScale,
@@ -2759,3 +2898,34 @@ private fun ThemeSection(app: AppState) {
     }
 }
 
+/**
+ * 「关于」卡片里的可点链接行：左标签 + 右地址摘要 + 箭头，点了跳浏览器。
+ * 单独抽出来是因为作者/仓库/发布页三行样式完全一致，内联三遍会重复。
+ */
+@Composable
+private fun AboutLinkRow(label: String, value: String, url: String) {
+    val ctx = LocalContext.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { openUrl(ctx, url) }
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = TextSub, fontSize = 12.sp, modifier = Modifier.width(52.dp))
+        Text(
+            value,
+            color = AccentDeep,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+        )
+        Icon(
+            Icons.Outlined.ChevronRight,
+            null,
+            tint = TextDim,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}

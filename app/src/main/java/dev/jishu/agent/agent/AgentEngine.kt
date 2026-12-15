@@ -9,6 +9,7 @@ import dev.jishu.agent.core.ApprovalRequest
 import dev.jishu.agent.core.Supervisor
 import dev.jishu.agent.core.ExpertJudge
 import dev.jishu.agent.core.ChatMessage
+import dev.jishu.agent.core.DecisionTrace
 import dev.jishu.agent.core.DiffUtil
 import dev.jishu.agent.core.EngineLog
 import dev.jishu.agent.core.MemoryStore
@@ -569,6 +570,18 @@ class AgentEngine(
                 "skip chars=${historyChars(history)} thr=${effectiveCompactThreshold(prefs.compactThreshold, MIN_COMPACT_TARGET_CHARS)}" +
                     "(set=${prefs.compactThreshold}) budget=$tokenBudget real=$realPromptTokens force=$forceTargetTokens",
             )
+            EngineLog.log(
+                "decision",
+                DecisionTrace.compact(
+                    fire = false,
+                    // historyChars 返回 Int，DecisionTrace 统一收 Long（与 CompactPlan.chars 同口径）
+                    chars = historyChars(history).toLong(),
+                    threshold = effectiveCompactThreshold(prefs.compactThreshold, MIN_COMPACT_TARGET_CHARS),
+                    tokenBudget = tokenBudget,
+                    realPromptTokens = realPromptTokens,
+                    forceTarget = forceTargetTokens,
+                ).format(),
+            )
             return history
         }
         if (plan.cut <= 0 || plan.cut >= history.size) return history
@@ -576,6 +589,19 @@ class AgentEngine(
             "compact",
             "FIRE chars=${plan.chars} tooManyChars=${plan.tooManyChars} overBudget=${plan.overBudget} " +
                 "est=${plan.estTokens} real=$realPromptTokens cut=${plan.cut} before=${history.size} target=${plan.targetChars}",
+        )
+        EngineLog.log(
+            "decision",
+            DecisionTrace.compact(
+                fire = true,
+                chars = plan.chars,
+                threshold = plan.charThreshold,
+                tokenBudget = tokenBudget,
+                realPromptTokens = realPromptTokens,
+                forceTarget = forceTargetTokens,
+                cut = plan.cut,
+                targetChars = plan.targetChars,
+            ).format(),
         )
         return compressAt(sessionId, history, plan.cut)
     }
@@ -1126,6 +1152,18 @@ class AgentEngine(
                     autoApproveLevel = prefs.autoApproveLevel,
                     alwaysAllow = prefs.alwaysAllow,
                     sessionAllowed = sessionAllowed,
+                )
+                // 决策依据落一条：只有结论（弹了/没弹）无法复盘「为什么这个高危工具被静默放行」，
+                // 必须带上 reason token（白名单命中 / 档位放行 / 本身只读）。
+                EngineLog.log(
+                    "decision",
+                    "iter=$iterations " + DecisionTrace.approval(
+                        toolName = call.name,
+                        risk = risk,
+                        autoApproveLevel = prefs.autoApproveLevel,
+                        alwaysAllowed = prefs.alwaysAllow.contains(key),
+                        sessionAllowed = sessionAllowed[key] == true,
+                    ).format(),
                 )
 
                 if (needApproval) {

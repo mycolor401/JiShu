@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,10 +29,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -80,6 +81,8 @@ import androidx.compose.ui.zIndex
 @Composable
 fun TextSelectSheet(
     text: String,
+    /** 键盘当前高度（px）。>0 时面板整体抬到键盘上方，避免被挡住 */
+    keyboardHeightPx: Int = 0,
     onDismiss: () -> Unit,
     onCopy: (String) -> Unit,
     onShare: (String) -> Unit,
@@ -91,8 +94,11 @@ fun TextSelectSheet(
             .replace("~~", "")
     }
     // TextFieldValue 同时持有正文和选区；readOnly 下用户只能改选区、改不了文字
-    var field by remember(text) { mutableStateOf(TextFieldValue(body)) }
-    val keyboard = LocalSoftwareKeyboardController.current
+    // 初始就整段全选：长按的原始意图是「选这段」，先给全选再让他拖手柄缩范围，
+    // 比打开后还得再点一次「全选」少一步。
+    var field by remember(text) {
+        mutableStateOf(TextFieldValue(body, selection = TextRange(0, body.length)))
+    }
 
     /*
      * 把弹窗窗口的输入模式钉死成 ADJUST_NOTHING。
@@ -101,10 +107,8 @@ fun TextSelectSheet(
      * 点击 → readOnly 的 BasicTextField 取焦点 → 请求键盘 → 弹窗窗口被键盘顶起/压矮
      * → Dialog 重新测量布局 → 视觉上跳一下。
      *
-     * onFocusChanged 里收键盘是"事后补救"，键盘仍可能闪一下；而这条是在窗口层面
-     * 声明「键盘弹出时不要调整我的尺寸」，从源头断掉重排。两条一起才彻底：
-     *   - ADJUST_NOTHING：杜绝窗口尺寸变化（主因）
-     *   - keyboard.hide()：键盘根本不弹出来（观感）
+     * ADJUST_NOTHING 之后，面板的位置改由调用方传入的 keyboardHeightPx 自己让位：
+     * 不再收键盘（长按选字时键盘必须留着），但要保证面板不被键盘压住。
      *
      * 拿窗口要走 DialogWindowProvider：Dialog 的内容视图挂在 Compose 的 DialogWrapper
      * （一个 ComposeView）下面，那个 Wrapper 才是窗口的真正持有者。直接 LocalView.current
@@ -133,6 +137,14 @@ fun TextSelectSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        // 键盘开着时把面板抬到键盘上方：以前靠「拿到焦点就收键盘」绕开这件事，
+        // 现在不许收（用户要求打字时长按选字，键盘不能被收走），就得自己让位。
+        // 高度用调用方实测值——本窗口设了 ADJUST_NOTHING，WindowInsets.ime 是 0。
+        val lift = with(LocalDensity.current) { keyboardHeightPx.toDp() }
+        Box(
+            Modifier.fillMaxSize().padding(bottom = lift),
+            contentAlignment = Alignment.Center,
+        ) {
         Surface(
             modifier = Modifier
                 .padding(horizontal = 16.dp)
@@ -193,19 +205,13 @@ fun TextSelectSheet(
                     readOnly = true,
                     textStyle = TextStyle(
                         color = TextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         lineHeight = 20.sp,
                     ),
                     cursorBrush = SolidColor(Color.Transparent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
-                        .onFocusChanged { st ->
-                            // 拿到焦点就收：readOnly 只用于选区，不需要键盘。
-                            // 放在 onFocusChanged 而不是 LaunchedEffect 里，
-                            // 是因为「每次」重新获得焦点都要收一次（点标题行会让它失焦）。
-                            if (st.isFocused) keyboard?.hide()
-                        },
+                        .heightIn(max = 420.dp),
                 )
 
                 Spacer(Modifier.height(12.dp))
@@ -233,6 +239,7 @@ fun TextSelectSheet(
                 }
             }
         }
+        }
     }
 }
 
@@ -250,6 +257,7 @@ private fun SheetBtn(
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .height(34.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onClick() },
     ) {
         Box(
@@ -259,7 +267,7 @@ private fun SheetBtn(
             Text(
                 text,
                 color = if (primary) Color.White else TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
             )
         }

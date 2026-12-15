@@ -1,5 +1,16 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.ui.draw.scale
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -16,6 +27,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,12 +47,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +90,9 @@ import androidx.compose.ui.unit.sp
 @get:Composable val CardAlt: Color get() = LocalJiShuColors.current.cardAlt
 @get:Composable val Accent: Color get() = LocalJiShuColors.current.accent
 @get:Composable val AccentSoft: Color get() = LocalJiShuColors.current.accentSoft
+@get:Composable val AccentLine: Color get() = LocalJiShuColors.current.accentLine
+@get:Composable val Track: Color get() = LocalJiShuColors.current.track
+@get:Composable val GlassAlpha: Float get() = LocalJiShuColors.current.glassAlpha
 @get:Composable val AccentDeep: Color get() = LocalJiShuColors.current.accentDeep
 @get:Composable val TextMain: Color get() = LocalJiShuColors.current.textMain
 @get:Composable val TextSub: Color get() = LocalJiShuColors.current.textSub
@@ -99,8 +117,10 @@ fun JiShuTheme(
     fontScale: Float = 1f,
     content: @Composable () -> Unit,
 ) {
-    // scheme 现取当前色板：Material3 组件（Button/Switch 默认色）也跟着主题走
-    val scheme = lightColorScheme(
+    // scheme 按明暗分支：dark=true 时用官方暗色基准兜住 AlertDialog / Dropdown / 文本手柄，
+    // 否则这些 M3 组件仍按浅色语义渲染（原实现无条件 lightColorScheme）。
+    val scheme = (if (colors.dark) androidx.compose.material3.darkColorScheme() else lightColorScheme())
+        .copy(
         primary = colors.accent,
         onPrimary = Color.White,
         primaryContainer = colors.accentSoft,
@@ -115,6 +135,10 @@ fun JiShuTheme(
         outline = colors.line,
         error = colors.danger,
         onError = Color.White,
+        // M3 默认 surfaceTint=Purple40，AlertDialog 的 tonalElevation 会把容器色
+        // 往紫色混——这就是弹窗背景发紫的根因。设透明后容器色就是显式传入的
+        // containerColor（Card），明暗主题都不串色。
+        surfaceTint = Color.Transparent,
     )
     // fontScale 只缩放 sp 文字、不动 dp：改 LocalDensity 的 fontScale，
     // 几百处字号无需逐个乘系数，滑块一拖全局生效。
@@ -141,6 +165,12 @@ fun JHeader(
     leading: @Composable (() -> Unit)? = null,
     titleTrailing: @Composable RowScope.() -> Unit = {},
     subtitleTrailing: @Composable RowScope.() -> Unit = {},
+    // 默认值即对话页那套（10/5）：用户要求「其它页顶栏大文字向对话页对齐，以对话页为主」。
+    // 之前默认还是 12/10，只有对话页自己传 10/5，结果四页标题比对话页低 2dp。
+    padTop: Dp = 10.dp,
+    padBottom: Dp = 5.dp,
+    // actions 必须留在最后一个参数：调用方（ChatScreen）是用尾随 lambda 传它的，
+    // 尾随 lambda 只绑最后一个参数，把它挪到前面就会编译不过。
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -148,7 +178,7 @@ fun JHeader(
             .fillMaxWidth()
             // 不透明底色：LazyColumn 的卡片会滚到标题区下方，透明时两者文字直接叠在一起
             .background(Bg)
-            .padding(start = if (leading != null) 8.dp else 20.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
+            .padding(start = if (leading != null) 8.dp else 20.dp, end = 12.dp, top = padTop, bottom = padBottom),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
@@ -188,7 +218,7 @@ fun JHeader(
                         subtitle,
                         color = subtitleColor,
                         fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        lineHeight = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         // 副标题拿剩余空间并吸收收缩：Row 里非 weight 的元素先按自然宽测量，
@@ -213,26 +243,34 @@ fun JHeader(
 @Composable
 fun JCard(
     modifier: Modifier = Modifier,
-    pad: Dp = 16.dp,
+    // 全局收紧：基线是 pad16/gap10，二级分区卡叠起来后白卡内部空一大片
+    // （模型页圈出来的那块）。改 pad12/gap8 让所有卡都紧凑些，别的地方同样受益。
+    pad: Dp = 12.dp,
     bg: Color = Card,
     border: Color = Line,
-    gap: Dp = 10.dp,
+    gap: Dp = 8.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+            // clip 必须在 clickable 之前：Material 涟漪画在矩形 bounds 上，
+            // 不裁的话展开卡片四周会露出四个灰色方角（用户实测反馈）。
+            // clip 到 CardShape 后涟漪被收进圆角内，边框与内容观感不变。
+            .then(if (onClick != null) Modifier.clip(CardShape).clickable { onClick() } else Modifier),
         shape = CardShape,
         color = bg,
         border = BorderStroke(1.dp, border),
     ) {
-        Column(
-            Modifier.padding(pad),
-            verticalArrangement = Arrangement.spacedBy(gap),
-            content = content,
-        )
+        Box {
+            if (LocalJiShuColors.current.dark) GlassHighlight()
+            Column(
+                Modifier.padding(pad),
+                verticalArrangement = Arrangement.spacedBy(gap),
+                content = content,
+            )
+        }
     }
 }
 
@@ -250,9 +288,27 @@ fun JRawLabel(text: String) {
     Text(text, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
 }
 
+/**
+ * 一句灰色说明。
+ *
+ * 默认只给一行：全 App 五十多处 JHint，最长的一条一百多字、占四行灰字，
+ * 展开一个设置分区就是一整屏看不到控件。超长的折成一行，点一下展开全文——
+ * 信息不删，只是不默认铺开。
+ * 阈值 26 字：360dp 屏、11sp、减去卡片内边距后一行约 27 字。
+ */
 @Composable
-fun JHint(text: String) {
-    Text(text, color = TextDim, fontSize = 11.sp, lineHeight = 16.sp)
+fun JHint(text: String, maxLines: Int = 1) {
+    var open by remember(text) { mutableStateOf(false) }
+    val foldable = text.length > 26
+    Text(
+        text,
+        color = TextDim,
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        maxLines = if (open) Int.MAX_VALUE else maxLines,
+        overflow = TextOverflow.Ellipsis,
+        modifier = if (foldable) Modifier.clickable { open = !open } else Modifier,
+    )
 }
 
 @Composable
@@ -260,7 +316,7 @@ fun JMonoHint(text: String, color: Color = TextDim, modifier: Modifier = Modifie
     Text(
         text,
         color = color,
-        fontSize = 10.sp,
+        fontSize = 11.sp,
         lineHeight = 15.sp,
         fontFamily = FontFamily.Monospace,
         modifier = modifier,
@@ -294,10 +350,23 @@ fun JButton(
         JBtn.Ghost -> CardAlt to TextSub
         JBtn.Danger -> DangerSoft to Danger
     }
+    // 弹性按压：用 Button 自带的 interactionSource 收集按下态，spring 回弹。
+    // 不改点击回调、不改颜色语义，纯表现层。
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.96f else 1f,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMedium,
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+        ),
+        label = "jbutton_press",
+    )
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        interactionSource = interactionSource,
+        modifier = modifier.scale(pressScale),
         shape = ButtonShape,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             horizontal = if (small) 16.dp else 24.dp,
@@ -328,8 +397,23 @@ fun JIconButton(
     border: Color = Line,
     onClick: () -> Unit,
 ) {
-    Surface(shape = RoundedCornerShape(999.dp), color = bg, border = BorderStroke(1.dp, border), modifier = modifier) {
-        IconButton(onClick = onClick, modifier = Modifier.size(38.dp)) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(
+            stiffness = Spring.StiffnessMedium,
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+        ),
+        label = "jicon_press",
+    )
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        modifier = modifier.scale(pressScale),
+    ) {
+        IconButton(onClick = onClick, modifier = Modifier.size(38.dp), interactionSource = interactionSource) {
             Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(18.dp))
         }
     }
@@ -351,7 +435,7 @@ fun JField(
     fill: Color = CardAlt,
 ) {
     Column(modifier.fillMaxWidth()) {
-        Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         OutlinedTextField(
             value = value,
             // 数字框在入口就过滤：只留数字与 k/m/万 倍率。
@@ -364,7 +448,7 @@ fun JField(
             singleLine = singleLine,
             maxLines = maxLines,
             shape = FieldShape,
-            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = TextMain),
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = TextMain),
             visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(
                 keyboardType = if (number) KeyboardType.Number else KeyboardType.Text
@@ -387,12 +471,12 @@ fun JChip(text: String, fg: Color, bg: Color, onClick: (() -> Unit)? = null) {
     Surface(
         shape = ChipShape,
         color = bg,
-        modifier = if (onClick != null) Modifier.clickable { onClick() } else Modifier,
+        modifier = if (onClick != null) Modifier.clip(ChipShape).clickable { onClick() } else Modifier,
     ) {
         Text(
             text,
             color = fg,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
         )
@@ -411,13 +495,13 @@ fun JPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fg = if (selected) Color.White else TextSub
-    val bg = if (selected) Accent else CardAlt
+    val fg = if (selected) AccentDeep else TextSub
+    val bg = if (selected) AccentSoft else CardAlt
     Surface(
-        modifier = modifier.clickable { onClick() },
+        modifier = modifier.clip(RoundedCornerShape(999.dp)).clickable { onClick() },
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = if (selected) null else BorderStroke(1.dp, Line),
+        border = BorderStroke(1.dp, if (selected) Accent.copy(alpha = 0.45f) else Line),
     ) {
         Box(
             Modifier
@@ -428,7 +512,7 @@ fun JPill(
             Text(
                 text,
                 color = fg,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -465,7 +549,7 @@ fun JRangeRow(
             Text(
                 fmt,
                 color = accent,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
                     .background(AccentSoft, RoundedCornerShape(8.dp))
@@ -532,13 +616,23 @@ fun JSwitchRow(
     accent: Color = Accent,
 ) {
     // 垂直 9dp 与 JNavRow / JListRow 对齐：三种行混排时节奏才一致
+    // 副标题限 2 行：开关的解释写到五六行时，一行开关就占满一屏，
+    // 一屏放不下两个开关就失去扫读意义。超出的省略号，完整文案应当压到 2 行内。
     Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             if (title.isNotEmpty()) {
                 Text(title, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
             if (subtitle != null) {
-                Text(subtitle, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    subtitle,
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
         }
         Switch(
@@ -549,8 +643,8 @@ fun JSwitchRow(
                 checkedTrackColor = accent,
                 checkedBorderColor = accent,
                 uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Color(0xFFDCE0E5),
-                uncheckedBorderColor = Color(0xFFDCE0E5),
+                uncheckedTrackColor = Track,
+                uncheckedBorderColor = Track,
             ),
         )
     }
@@ -577,7 +671,7 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
             Text(
                 value,
                 color = TextMain,
-                fontSize = 21.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -631,6 +725,8 @@ fun JNavRow(
                     color = TextDim,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -660,6 +756,8 @@ fun JInfoRow(title: String, subtitle: String? = null) {
                     color = TextDim,
                     fontSize = 11.sp,
                     lineHeight = 15.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
@@ -707,13 +805,183 @@ fun JListRow(
     }
 }
 
+/* ============================================================
+ * 两列网格：同构集合数据（技能 / 内置规则层 / 角色 / 脚本）用方格排，
+ * 一行两格 ≈ 网格化后高度减半。
+ *
+ * 不用 LazyVerticalGrid：这些都嵌在 LazyColumn 的 item 里，
+ * 同方向嵌套滚动会直接崩（无限高度约束）。
+ * ============================================================ */
+
+/**
+ * 小号开关：塞进网格单元右上角用。
+ * 标准 M3 Switch 是 52×32dp，在 ~160dp 的格子里会把标题挤得只剩一两个字的宽度；
+ * 缩到 0.68 后约 35×22dp，指压区域仍够（Material 最小触达 48dp，这里放宽到整格高度）。
+ */
+@Composable
+fun JSwitchMini(
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    accent: Color = Accent,
+) {
+    // Switch 自带 minimumInteractiveComponentSize()：即使 scale(0.68f) 把画出来的
+    // 开关缩小了，**布局占位仍是 48dp 高**，于是每张小卡被硬撑掉一截高度
+    // （用户反馈「小卡再矮一点」）。把这个 local 压低到 36dp，占位跟着瘦下来。
+    // 只在 JSwitchMini 内部生效，不影响别的页面的标准 Switch。
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            modifier = Modifier.padding(start = 4.dp).scale(0.68f),
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = accent,
+                checkedBorderColor = accent,
+                uncheckedThumbColor = Color.White,
+                uncheckedTrackColor = Track,
+                uncheckedBorderColor = Track,
+            ),
+        )
+    }
+}
+
+/** 一行两格的网格。奇数个时补一个等宽空位，否则最后一张会被 weight 拉成全宽。 */
+@Composable
+fun <T> JTwoCol(
+    items: List<T>,
+    gap: Dp = 8.dp,
+    cell: @Composable (T) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+        items.chunked(2).forEach { pair ->
+            Row(
+                // 同排两格等高：不锁定高度时，标题 1 行和 2 行的两张底边不齐
+                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                pair.forEach { item ->
+                    Box(Modifier.weight(1f).fillMaxHeight()) { cell(item) }
+                }
+                if (pair.size == 1) Box(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/**
+ * 网格单元：标题 + 左下元信息 + 右下状态值，选中态描边。
+ *
+ * 标题限 2 行：一格只有 ~160dp 宽（360dp 屏减边距与列间距），
+ * 「多 Agent 团队与 Git」这种 11 字标题折两行，再多就把格子撑成方块之外的形状。
+ */
+@Composable
+fun JTile(
+    title: String,
+    /** 左下：次要信息（跑了 12 次 / 已启用） */
+    meta: String? = null,
+    /** 右下：一个状态值（已改 / 正常）。同排底边对齐靠它 */
+    value: String? = null,
+    valueColor: Color = TextDim,
+    selected: Boolean = false,
+    /** 标题颜色：默认为主文字色，写成主色可当「新建」这类动作格 */
+    titleColor: Color = TextMain,
+    /** 标题用等宽体：工具名（ui_dump / read_multiple_files）这种标识符 */
+    titleMono: Boolean = false,
+    /**
+     * 格子是否放在白卡内部。
+     * true  → 浅灰底（CardAlt），和白卡差一档，靠底色分出格子；
+     * false → 白底 + Line 描边，直接在页面灰底（Bg）时用它。
+     * 之前无条件用 CardAlt：灰底上的格子是 #F5F7F9 叠在 #EEF0F3 上，
+     * 明度几乎一样、还没描边，整块浮在页面上像没画出来的卡。
+     */
+    onCard: Boolean = false,
+    /** 右上角附加控件（如开关）。它会自己消费点击，不会连带触发整格 onClick */
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    /**
+     * 紧凑模式：提示词十层这类小格专用。正常模式 padding 11dp、圆角 14dp、
+     * 标题行高 17sp、底部间距 8dp，十层排下来占半屏多；紧凑后每格矮一截。
+     * 默认 false，其它页面（工具/角色）外观不变。
+     */
+    compact: Boolean = false,
+) {
+    // 圆角统一走 CardShape：原来 compact（提示词十层）单独用 10dp，和外面那层分区卡
+    // 的 18dp 圆角并排看明显不是一套，改成和外面一致。
+    val shape = CardShape
+    Surface(
+        shape = shape,
+        color = when {
+            selected -> AccentSoft
+            onCard -> CardAlt
+            else -> Card
+        },
+        border = BorderStroke(1.dp, when {
+            selected -> AccentLine
+            onCard -> Color.Transparent
+            else -> Line
+        }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight()
+            .then(if (onClick != null) Modifier.clip(shape).clickable { onClick() } else Modifier),
+    ) {
+        // compact 上下 5dp（更矮）、左右 10dp（文字往格里收一点，不再贴边）
+        Column(
+            if (compact) Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            else Modifier.padding(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    title,
+                    color = titleColor,
+                    fontSize = if (titleMono) 12.sp else 13.sp,
+                    fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.Medium,
+                    fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.Default,
+                    lineHeight = if (compact) 15.sp else 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                trailing?.invoke()
+            }
+            // 把元信息压到底部：同排两张标题行数不同时，底部那行仍对齐成一条线
+            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.height(if (compact) 3.dp else 8.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    meta.orEmpty(),
+                    color = TextDim,
+                    fontSize = 10.5.sp,
+                    // 双格宽度约 160dp，说明压成一行只剩「扫目录返回结构化索…」，
+                    // 等于没说明。放到 2 行：格子在双列结构里本来就有富余高度，
+                    // 同排两格靠 IntrinsicSize.Min 等高，不会破坏双列排版。
+                    maxLines = if (compact) 1 else 2,
+                    lineHeight = 14.sp,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (value != null) {
+                    Text(
+                        value,
+                        color = valueColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** 分组标题（间距留白 + 小号灰字，ColorOS 的 section label） */
 @Composable
 fun JGroupLabel(text: String) {
     Text(
         text,
         color = TextSub,
-        fontSize = 12.sp,
+        fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 0.dp),
     )
@@ -747,26 +1015,40 @@ data class JiShuColors(
     val fieldRadius: Dp = 14.dp,
     val chipRadius: Dp = 8.dp,
     val buttonRadius: Dp = 14.dp,
+    // 选中/展开态描边：原来各处硬编码 BFE8D8 / CFEDE1，暗色下是一圈发白绿边。
+    val accentLine: Color = accent,
+    // 开关/滑块未选中轨道：原来 Theme.kt 与 TerminalScreen.kt 各写了一份。
+    val track: Color = Color(0xFFAEB6C2),
+    // 玻璃上沿高光强度，由主题外观页滑块控制
+    val glassAlpha: Float = 0.14f,
 )
 
 /** 由「明暗 + 主色 + 圆角缩放」派生出一整套色板与圆角。 */
-fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float): JiShuColors {
-    // 底色从 F4F5F7 加深到 EEF0F3：原来白卡(F4F5F7 底上)对比差只有 5，
-    // 实测截图里助手气泡几乎看不出来，像是纯文本流。加深后白卡才有"卡片"感。
-    val bg = if (dark) Color(0xFF14161A) else Color(0xFFEEF0F3)
-    val card = if (dark) Color(0xFF1E2126) else Color(0xFFFFFFFF)
-    val cardAlt = if (dark) Color(0xFF262A31) else Color(0xFFF5F7F9)
-    val textMain = if (dark) Color(0xFFECEEF1) else Color(0xFF16181D)
-    val textSub = if (dark) Color(0xFF9AA1AA) else Color(0xFF6B7280)
-    val textDim = if (dark) Color(0xFF6B7280) else Color(0xFF9AA1AA)
-    val line = if (dark) Color(0xFF2E3238) else Color(0xFFEDEFF2)
-    // 主色派生：soft = 主色兑到底色（很浅的底），deep = 主色向黑/白收 22%
+fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Float = 0.14f): JiShuColors {
+    // 暗色分层策略：靠「明度差 + 提亮描边 + 顶部高光」建立层次，不靠阴影。
+    // 旧值 card/bg 仅 1.12:1、line/card 1.24:1，卡片和背景糊成一片——
+    // 这是暗色模式看不出卡片结构的根因，不是缺模糊效果。
+    val bg = if (dark) Color(0xFF0F1218) else Color(0xFFEEF0F3)
+    val card = if (dark) Color(0xFF1F2630) else Color(0xFFFFFFFF)
+    // cardAlt 保持比 card 更亮：工具卡/思考块是浮在内容前面的次级表面。
+    val cardAlt = if (dark) Color(0xFF2A323D) else Color(0xFFF5F7F9)
+    val textMain = if (dark) Color(0xFFF0F3F8) else Color(0xFF16181D)
+    val textSub = if (dark) Color(0xFFA8B2C1) else Color(0xFF6B7280)
+    // textDim 6B7280(3.28:1) → 8892A3(4.85:1)：11sp 副标题/耗时/模型名过 WCAG AA。
+    val textDim = if (dark) Color(0xFF8892A3) else Color(0xFF9AA1AA)
+    // line 2E3238(1.24:1) → 38414F(1.48:1)：玻璃感的边界靠这圈线立起来。
+    val line = if (dark) Color(0xFF38414F) else Color(0xFFEDEFF2)
     val accentSoft = androidx.compose.ui.graphics.lerp(accent, if (dark) card else Color.White, 0.88f)
     val accentDeep = androidx.compose.ui.graphics.lerp(accent, if (dark) Color.White else Color.Black, 0.22f)
-    val warn = if (dark) Color(0xFFE08A20) else Color(0xFFE07C00)
+    val warn = if (dark) Color(0xFFF2BD68) else Color(0xFFE07C00)
     val warnSoft = if (dark) Color(0xFF3A2E18) else Color(0xFFFFF3E3)
-    val danger = if (dark) Color(0xFFE85B55) else Color(0xFFDB4A44)
+    val danger = if (dark) Color(0xFFF07883) else Color(0xFFDB4A44)
     val dangerSoft = if (dark) Color(0xFF3A2220) else Color(0xFFFCECEB)
+    val accentLine = if (dark) androidx.compose.ui.graphics.lerp(accent, card, 0.55f)
+                     else androidx.compose.ui.graphics.lerp(accent, Color.White, 0.62f)
+    // 关闭态开关轨道：旧值 DCE0E5 配白色 thumb，在白色弹窗上对比仅约 1.3:1，
+    // 几乎看不出轮廓。改深后轨道对白底约 2:1，thumb 边界也清楚了。
+    val track = if (dark) Color(0xFF4A5462) else Color(0xFFAEB6C2)
     fun r(base: Float) = (base * radiusScale).coerceIn(4f, 40f).dp
     return JiShuColors(
         dark = dark, bg = bg, card = card, cardAlt = cardAlt,
@@ -775,10 +1057,27 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float): JiShuColors {
         warn = warn, warnSoft = warnSoft, danger = danger, dangerSoft = dangerSoft,
         cardRadius = r(18f), bubbleRadius = r(20f), fieldRadius = r(14f),
         chipRadius = r(8f), buttonRadius = r(14f),
+        accentLine = accentLine, track = track, glassAlpha = glassAlpha,
     )
 }
 
 val LocalJiShuColors = androidx.compose.runtime.staticCompositionLocalOf { jiShuColors(false, Color(0xFF00A870), 1f) }
+
+/** 分组语义色：从用户主色派生，换主色时分类色跟着走，暗色下不再出现扎眼纯绿块。 */
+@Composable
+fun tintFor(kind: Int): Color {
+    val c = LocalJiShuColors.current
+    val base = c.accent
+    val mix = if (c.dark) 0.45f else 0.55f
+    return when (kind) {
+        0 -> base                                                           // 动作 / 核心
+        1 -> androidx.compose.ui.graphics.lerp(base, Color(0xFF8B5CF6), mix) // 人格 / 外观
+        2 -> androidx.compose.ui.graphics.lerp(base, Color(0xFF3A7BD5), mix) // 工程 / 运行时
+        3 -> c.textSub                                                      // 系统 / 数据
+        4 -> c.warn                                                         // 技能 / 自动化
+        else -> c.accentDeep
+    }
+}
 
 /* 主题配置（模块六）：纯数据，AppState 持有并持久化到 Prefs */
 data class ThemeConfig(
@@ -788,4 +1087,96 @@ data class ThemeConfig(
     val fontScale: Float = 1f,
     val lineHeightScale: Float = 1f,
     val codeFontScale: Float = 1f,
+    // 玻璃高光强度（0~0.4）：0=纯色卡片，0.14=默认，越大上沿反射越亮
+    val glassAlpha: Float = 0.14f,
 )
+
+
+/* ---------------- 主题配置序列化（自定义主题存取） ---------------- */
+
+/** 把整套主题编成一行字符串，存 SharedPreferences。顺序固定，别随意插入字段。 */
+fun encodeThemeConfig(cfg: ThemeConfig): String = listOf(
+    cfg.dark, cfg.accentArgb, cfg.radiusScale, cfg.fontScale,
+    cfg.lineHeightScale, cfg.codeFontScale, cfg.glassAlpha,
+).joinToString(",")
+
+/** 解析主题字符串；任何字段不合法都返回 null，调用方据此隐藏「我的主题」按钮。 */
+fun decodeThemeConfig(s: String): ThemeConfig? = try {
+    val p = s.split(",")
+    if (p.size != 7) null else ThemeConfig(
+        dark = p[0].toBoolean(),
+        accentArgb = p[1].toInt(),
+        radiusScale = p[2].toFloat(),
+        fontScale = p[3].toFloat(),
+        lineHeightScale = p[4].toFloat(),
+        codeFontScale = p[5].toFloat(),
+        glassAlpha = p[6].toFloat(),
+    )
+} catch (e: Exception) { null }
+
+/** 解析 #RRGGBB / RRGGBB，失败返回 null。 */
+fun parseHexColor(input: String): Int? {
+    val t = input.trim().removePrefix("#")
+    if (t.length != 6) return null
+    return try { (0xFF000000L or java.lang.Long.parseLong(t, 16)).toInt() }
+    catch (e: Exception) { null }
+}
+
+
+/* ---------------- 分段控件（Expressive ButtonGroup 思路，手写，零新增依赖） ---------------- */
+
+/**
+ * 一体式分段选择：外框连成一体，选中项是一块高亮胶囊，表达「多选一」。
+ * 相比一排分散的 JPill，边界更清楚、选中态更聚焦。纯表现层，选中回调由调用方处理。
+ */
+@Composable
+fun JSegmented(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(999.dp)),
+        shape = RoundedCornerShape(999.dp),
+        color = CardAlt,
+        border = BorderStroke(1.dp, Line),
+    ) {
+        Row(Modifier.padding(3.dp)) {
+            items.forEachIndexed { i, label ->
+                val on = i == selectedIndex
+                // 颜色平滑过渡，点击仍有即时刻度感；不引入持续动画
+                val segBg by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (on) AccentSoft else Color.Transparent,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "seg_bg_$i",
+                )
+                val segFg by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (on) AccentDeep else TextSub,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "seg_fg_$i",
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(segBg)
+                        .clickable { onSelect(i) }
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        color = segFg,
+                        fontSize = 12.sp,
+                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}

@@ -586,14 +586,14 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                     Text(
                                         "虚拟屏已就绪",
                                         color = Color(0xFFECEEF1),
-                                        fontSize = 14.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         "往这块屏启动应用后，画面会显示在这里",
                                         color = Color(0xFF9AA1AA),
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                     )
                                     Spacer(Modifier.height(10.dp))
                                     JChip("点右上角刷新可重试", AccentDeep, AccentSoft)
@@ -639,8 +639,8 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                 value = isoPkg,
                                 onValueChange = { isoPkg = it.trim() },
                                 singleLine = true,
-                                placeholder = { Text("包名，如 com.tencent.mm", fontSize = 12.sp, color = TextDim) },
-                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                                placeholder = { Text("包名，如 com.tencent.mm", fontSize = 13.sp, color = TextDim) },
+                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = Accent,
                                     unfocusedBorderColor = Line,
@@ -739,7 +739,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
         var query by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { pickerOpen = false },
-            title = { Text("选一个应用丢进虚拟屏", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("选一个应用丢进虚拟屏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column {
                     OutlinedTextField(

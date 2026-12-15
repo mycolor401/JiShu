@@ -543,6 +543,16 @@ class Prefs(private val ctx: Context) {
         get() = sp.getFloat("theme_code_font_scale", 1f)
         set(v) = sp.edit().putFloat("theme_code_font_scale", v.coerceIn(0.8f, 1.5f)).apply()
 
+    /** 玻璃高光强度（0~0.4） */
+    var themeGlassAlpha: Float
+        get() = sp.getFloat("theme_glass_alpha", 0.14f)
+        set(v) = sp.edit().putFloat("theme_glass_alpha", v.coerceIn(0f, 0.4f)).apply()
+
+    /** 用户保存的自定义主题（序列化字符串，空串=未保存） */
+    var themeCustomPreset: String
+        get() = sp.getString("theme_custom_preset", "") ?: ""
+        set(v) = sp.edit().putString("theme_custom_preset", v).apply()
+
     /* ---------------- 角色卡（模块四） ---------------- */
 
     /**
@@ -784,6 +794,27 @@ class Prefs(private val ctx: Context) {
     var lastCrashSeen: String
         get() = sp.getString("last_crash_seen", "") ?: ""
         set(v) = sp.edit().putString("last_crash_seen", v).apply()
+
+    /**
+     * 已经看过更新公告的版本号（旧字段，保留仅为了兼容存量数据）。
+     *
+     * ⚠️ 不要再拿它做「该不该弹公告」的判定：versionName 长期停在 1.2.8，
+     * 看过一次之后这里就永远是 1.2.8，后面每个新包都不弹了。
+     * 判定改用 [lastSeenCode]（versionCode，每次出包自增）。
+     */
+    var lastSeenVersion: String
+        get() = sp.getString("last_seen_version", "") ?: ""
+        set(v) = sp.edit().putString("last_seen_version", v).apply()
+
+    /**
+     * 已经看过更新公告的构建号（versionCode）。
+     *
+     * 每次都自增，所以「当前 code > 上次看过的 code」天然等价于「这是个新包」。
+     * 0 表示从没看过（全新安装或升级自旧版），此时新包会弹一次公告。
+     */
+    var lastSeenCode: Int
+        get() = sp.getInt("last_seen_code", 0)
+        set(v) = sp.edit().putInt("last_seen_code", v).apply()
 
     /* ---------------- 项目绑定（git 分支隔离） ---------------- */
 

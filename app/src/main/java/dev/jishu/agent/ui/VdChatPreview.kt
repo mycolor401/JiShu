@@ -154,7 +154,7 @@ fun VdChatPreview(state: AppState, onOpenFull: () -> Unit) {
             Text(
                 if (info == null) "未开启" else "无画面",
                 color = Color(0xFF9AA1AA),
-                fontSize = 9.sp,
+                fontSize = 11.sp,
             )
         }
     }

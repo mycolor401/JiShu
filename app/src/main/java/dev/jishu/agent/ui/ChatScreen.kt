@@ -5,24 +5,21 @@ import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -189,7 +186,7 @@ internal fun ContinueRow(onContinue: () -> Unit) {
         Text(
             "继续 ›",
             color = Accent,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier
                 .clickable { onContinue() }
@@ -199,7 +196,7 @@ internal fun ContinueRow(onContinue: () -> Unit) {
 }
 
 @Composable
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 fun ChatScreen(state: AppState) {
     // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
     var attachMenu by remember { mutableStateOf(false) }
@@ -236,12 +233,12 @@ fun ChatScreen(state: AppState) {
         }
     }
     val clipboard = LocalClipboardManager.current
-    // 长按复制：自绘浮条（复制 / 选择文字 / 分享）。
-    // 不再用 SelectionContainer 包整行 —— 输入框持焦点时它的选区管理器会把长按事件吃掉，
-    // 表现为「有键盘就选不中」，这也是之前长按时好时坏的根因。
+    // 长按复制：选区由气泡里的 SelectionContainer 管（字符级 + 原生高亮），
+    // 浮条由页面层自绘 —— 不用系统的 ActionMode 工具条（会截边、会残留、会吃返回键）。
     var copyTarget by remember { mutableStateOf<CopyTarget?>(null) }
-    // 「选择文字」走原生 TextView 面板：只需要中间某一句时用它
-    var selectText by remember { mutableStateOf<String?>(null) }
+    // 待引用的摘录：点浮条「引用」时填，输入框上方显示成一张可取消的小卡。
+    // 放在 ComposerState 里（不是页面本地 remember）：切 tab、被 ROM 回收后重进不该丢。
+
     // 顶部「模型 / 思考等级」两个切换弹窗
     var showModelPick by remember { mutableStateOf(false) }
     var showThinkPick by remember { mutableStateOf(false) }
@@ -303,6 +300,9 @@ fun ChatScreen(state: AppState) {
             val hidden = rootH - r.bottom
             val open = hidden > rootH * 0.15f
             if (open != state.shell.keyboardOpen) state.shell.keyboardOpen = open
+            // 高度也记下来：选择面板是独立窗口，读不到 IME inset，只能用它自己让位
+            val kbh = if (open) hidden else 0
+            if (kbh != state.shell.keyboardHeightPx) state.shell.keyboardHeightPx = kbh
         }
         rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
         onDispose { rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
@@ -528,6 +528,15 @@ fun ChatScreen(state: AppState) {
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalReasoningTranslator provides translator,
+        // 浮条开着 = 有气泡处于选中态；浮条一关（返回键 / 点空白 / 复制完）
+        // 气泡里的 CopyLongPressBox 就靠这个信号清掉原生高亮
+        LocalCopySelectionActive provides (copyTarget != null),
+        // 键盘开着时选区容器不许抢焦点（保键盘）；键盘没开时让它拿焦点换回原生拖动手柄
+        LocalKeyboardOpen provides keyboardOpen,
+        // 浮条「复制」走这个 sink，复制的是真实选区
+
+        // 关掉「焦点把内容滚进视口」：没键盘时长按，列表会跳一下就是这个引起的
+        LocalBringIntoViewSpec provides NoScrollIntoSight,
     ) {
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
@@ -608,15 +617,26 @@ fun ChatScreen(state: AppState) {
             onAdd = { attachMenu = true },
             onSend = {
                 val t = state.composer.chatInput.trim()
-                if (t.isNotEmpty() || state.composer.pendingAtts.isNotEmpty()) {
+                val q = state.composer.quote
+                if (t.isNotEmpty() || state.composer.pendingAtts.isNotEmpty() || q != null) {
                     // 自己发消息一律回到底部，哪怕刚才在翻历史
                     state.shell.followBottom = true
+                    // 引用摘录拼在正文最前面（Markdown 引用块）：模型能明确区分
+                    // 「这段是引用、下面才是我的新问题」，不会把它当成新指令的一部分。
+                    val body = when {
+                        q == null -> t
+                        t.isEmpty() -> q.render()
+                        else -> q.render() + "\n\n" + t
+                    }
                     // 默认发送：忙碌时走「插话」入队，不打断当前回合（要中断请点上面的「立即发送」）
-                    state.send(t, state.composer.pendingAtts)
+                    state.send(body, state.composer.pendingAtts)
                     state.composer.chatInput = ""
                     state.composer.pendingAtts = emptyList()
+                    state.composer.quote = null
                 }
             },
+            stateQuote = state.composer.quote,
+            onRemoveQuote = { state.composer.quote = null },
             onPreviewImage = { path -> viewer = listOf(path) to 0 },
             // 输入框为空且机枢在跑时，右侧按钮变成「停止」。
             // 走同一个二次确认弹窗：停止不可撤销，这一轮跑过的步骤都会作废。
@@ -663,7 +683,7 @@ fun ChatScreen(state: AppState) {
                 // 圆形小钮上带 elevation 时，阴影是按 outline 近似画的，
                 // 实测会渲染成一圈歪多边形轮廓（用户反馈「那圈多边形太难看」）。
                 color = Card.copy(alpha = 0.78f),
-                modifier = Modifier.size(28.dp).clickable { navScope.launch { listState.animateScrollToItem(0) } },
+                modifier = Modifier.size(28.dp).clip(CircleShape).clickable { navScope.launch { listState.animateScrollToItem(0) } },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.ArrowUpward, "回到顶部", tint = TextSub, modifier = Modifier.size(15.dp))
@@ -674,7 +694,7 @@ fun ChatScreen(state: AppState) {
             Surface(
                 shape = CircleShape,
                 color = Card.copy(alpha = 0.78f),
-                modifier = Modifier.size(28.dp).clickable { navScope.launch { listState.scrollToBottom() } },
+                modifier = Modifier.size(28.dp).clip(CircleShape).clickable { navScope.launch { listState.scrollToBottom() } },
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Filled.ArrowDownward, "回到底部", tint = TextSub, modifier = Modifier.size(15.dp))
@@ -683,34 +703,40 @@ fun ChatScreen(state: AppState) {
         }
     }
 
-    // 长按浮条：叠在页面最上层，位置跟着触点走；点空白或点任一项都会收起
+    // 长按浮条：锚在气泡上沿中点，位置自算并做双侧钳制；
+    // 全屏遮罩点空白即收（无涟漪），点浮条里的按钮先被按钮消费。
+    // 只留「复制 / 全选」两项：选区本身已经能在气泡里拖柄调整，不需要再开面板；
+    // 分享要走系统分享面板、也只认整段，放在这里是误操作源，已去掉。
     copyTarget?.let { t ->
         CopyToolbar(
             anchorInRoot = Offset(t.anchor.x.toFloat(), t.anchor.y.toFloat()),
             onCopy = {
-                clipboard.setText(AnnotatedString(t.text))
-                state.shell.notice = "已复制 ${t.text.length} 字"
+                // 直接读 registrar 里的真实选区（与焦点无关，键盘开着的长按也能读到），
+                // 读不到（选区没建起来 / 反射失效）才退回整条消息。
+                val sel = SelectionBridge.selectedText()
+                if (sel != null) {
+                    clipboard.setText(AnnotatedString(sel))
+                    state.shell.notice = "已复制 ${sel.length} 字（选中部分）"
+                } else {
+                    clipboard.setText(AnnotatedString(t.text))
+                    state.shell.notice = "已复制 ${t.text.length} 字（整条）"
+                }
                 copyTarget = null
             },
-            onSelect = { selectText = t.text; copyTarget = null },
-            onShare = { shareOut(ctx, t.text); copyTarget = null },
+            onSelectAll = { SelectionBridge.selectAll() },
+            onQuote = { sel ->
+                state.composer.quote = Quote(sel.trim(), fromUser = t.user)
+                state.shell.notice = "已引用 ${sel.trim().length} 字"
+                copyTarget = null
+            },
             onDismiss = { copyTarget = null },
         )
     }
-    }
 
-    // 原生选择面板：选择手柄、系统文本操作条都由系统提供，可自由选任意范围
-    selectText?.let { txt ->
-        TextSelectSheet(
-            text = txt,
-            onDismiss = { selectText = null },
-            onCopy = { s ->
-                clipboard.setText(AnnotatedString(s))
-                state.shell.notice = "已复制 ${s.length} 字"
-                selectText = null
-            },
-            onShare = { s -> shareOut(ctx, s); selectText = null },
-        )
+    // 返回键：浮条开着就先收浮条（顺带清选区高亮），不再往下退页。
+    // 挂在 ChatScreen 而不是 App.kt 根级：根级那个只认系统 TextToolbar 状态，
+    // 对自绘浮条一无所知；BackHandler 后注册者优先，这里的注册晚于根级。
+    BackHandler(enabled = copyTarget != null) { copyTarget = null }
     }
 
     if (state.shell.showStopConfirm) {
@@ -851,7 +877,7 @@ fun ChatScreen(state: AppState) {
                                             Spacer(Modifier.width(5.dp))
                                             Text(
                                                 "${choices.size} 个模型 " + (if (expanded) "▲" else "▼"),
-                                                color = TextDim, fontSize = 10.sp,
+                                                color = TextDim, fontSize = 11.sp,
                                             )
                                         }
                                     }
@@ -903,12 +929,12 @@ fun ChatScreen(state: AppState) {
                                             // 列表里空间宽裕，给 30 字上限
                                             dev.jishu.agent.core.ModelName.short(m, 30),
                                             color = if (subOn) AccentDeep else TextSub,
-                                            fontSize = 12.sp,
+                                            fontSize = 13.sp,
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (m == p.model) {
-                                            Text("默认", color = TextDim, fontSize = 10.sp, modifier = Modifier.padding(end = 6.dp))
+                                            Text("默认", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
                                         }
                                         if (subOn) JChip("当前", Color.White, AccentDeep)
                                     }
@@ -920,7 +946,7 @@ fun ChatScreen(state: AppState) {
             },
             confirmButton = {
                 TextButton(onClick = { showModelPick = false }) {
-                    Text("关闭", color = TextSub, fontSize = 12.sp)
+                    Text("关闭", color = TextSub, fontSize = 13.sp)
                 }
             },
         )
@@ -994,7 +1020,7 @@ fun ChatScreen(state: AppState) {
             },
             confirmButton = {
                 TextButton(onClick = { showThinkPick = false }) {
-                    Text("关闭", color = TextSub, fontSize = 12.sp)
+                    Text("关闭", color = TextSub, fontSize = 13.sp)
                 }
             },
         )
@@ -1035,7 +1061,7 @@ fun ChatScreen(state: AppState) {
             containerColor = Card,
             shape = CardShape,
             title = {
-                Text(f.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             text = {
                 Box(Modifier.heightIn(max = 420.dp)) {
@@ -1098,7 +1124,7 @@ fun ChatScreen(state: AppState) {
             containerColor = Card,
             shape = CardShape,
             title = {
-                Text("添加未来任务", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("添加未来任务", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             },
             text = {
                 JField(
@@ -1149,6 +1175,11 @@ internal fun ChatHeader(
     JHeader(
         title = "对话",
         // 副标题只写「现在需要用户知道的那一件事」。
+        // 顶栏上下留白收紧：对话页是全 App 信息密度最高的一页，16dp 上沿空白把消息区往下压
+        // 底边 10→5dp：划线下面那段空白就是它（副标题行到消息列表之间）。
+        // 对话页首屏最贵，这段纯空白能省一行的三分之一。
+        padTop = 10.dp,
+        padBottom = 5.dp,
         // 原来平时也写「会话 #3 · 就绪」——「就绪」是个零信息的词，
         // 正常状态占着一行只是噪音；异常（未配置/运行中/暂停）才展开说明。
         subtitle = when {
@@ -1263,7 +1294,14 @@ internal fun ChatHeader(
                 "更多",
                 modifier = Modifier.padding(start = 8.dp),
             ) { menuOpen = true }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                // 背景与圆角跟全 App 的卡片统一：不指定时 DropdownMenu 走 M3 默认的
+                // surfaceContainer 色（偏紫灰），和设置页/能力页的白卡 Card + 18dp 圆角对不上。
+                containerColor = Card,
+                shape = CardShape,
+            ) {
                 /*
                  * 顺序（用户 1315 指定）：添加任务 → 压缩上下文 → 虚拟屏预览
                  * → 条件项（合并/回退，主对话不显示）→ 导出当前会话 → 删除当前会话。
@@ -1273,38 +1311,38 @@ internal fun ChatHeader(
                 // 任务入口：一条任务都没有时面板整块不渲染，菜单就是唯一入口
                 if (state.session.tasks.isEmpty()) {
                     DropdownMenuItem(
-                        text = { Text("添加任务", fontSize = 14.sp) },
+                        text = { Text("添加任务", fontSize = 15.sp) },
                         onClick = { menuOpen = false; onAddTask() },
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("压缩上下文", fontSize = 14.sp) },
+                    text = { Text("压缩上下文", fontSize = 15.sp) },
                     onClick = { menuOpen = false; state.compressNow() },
                 )
                 DropdownMenuItem(
-                    text = { Text(if (vdPreviewOn) "关闭虚拟屏预览" else "虚拟屏预览", fontSize = 14.sp) },
+                    text = { Text(if (vdPreviewOn) "关闭虚拟屏预览" else "虚拟屏预览", fontSize = 15.sp) },
                     onClick = { menuOpen = false; onToggleVdPreview() },
                 )
                 // 分支隔离：项目对话才有「合并回主对话 / 回退版本」，主对话不显示。
                 if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
                     DropdownMenuItem(
-                        text = { Text("合并到主对话", fontSize = 14.sp) },
+                        text = { Text("合并到主对话", fontSize = 15.sp) },
                         onClick = { menuOpen = false; state.mergeCurrentToMain() },
                     )
                     DropdownMenuItem(
-                        text = { Text("回退版本", fontSize = 14.sp) },
+                        text = { Text("回退版本", fontSize = 15.sp) },
                         onClick = { menuOpen = false; state.git.showRollback = true },
                     )
                 }
                 // 导出当前会话：与下面的「删除」同属对当前会话的操作，挨着放。
                 DropdownMenuItem(
-                    text = { Text("导出当前会话", fontSize = 14.sp) },
+                    text = { Text("导出当前会话", fontSize = 15.sp) },
                     onClick = { menuOpen = false; state.exportSession(state.session.sessionId) },
                 )
                 // 快捷删除当前会话：不可逆且会连 git 分支、工作副本一起清，
                 // 所以这里只打开确认弹窗，不直接删。放在菜单最末，避免误触。
                 DropdownMenuItem(
-                    text = { Text("删除当前会话", fontSize = 14.sp, color = Danger) },
+                    text = { Text("删除当前会话", fontSize = 15.sp, color = Danger) },
                     onClick = { menuOpen = false; showDeleteConfirm = true },
                 )
             }
@@ -1471,14 +1509,14 @@ internal fun EmptyState(
                     Text(
                         "填上接口地址、API Key 和模型名就能开始对话。点下面按钮直达设置。",
                         color = TextSub,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         lineHeight = 18.sp,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Surface(
                         color = Accent,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.padding(top = 10.dp).clickable { onOpenSettings() },
+                        modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).clickable { onOpenSettings() },
                     ) {
                         Row(
                             Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1488,7 +1526,7 @@ internal fun EmptyState(
                             Text(
                                 "去设置",
                                 color = Color.White,
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.padding(start = 6.dp),
                             )
@@ -1524,7 +1562,7 @@ internal fun EmptyState(
                 color = Card,
                 shape = RoundedCornerShape(14.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable { onPick(s) },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).clickable { onPick(s) },
             ) {
                 Row(
                     Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
