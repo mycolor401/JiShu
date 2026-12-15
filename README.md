@@ -26,7 +26,7 @@ root 可选：只有 `sh` 工具在 `root=true` 时需要 su，其余功能不�
 
 ```
 185 个 Kotlin 文件（主代码 150 / 单测 35）· 47,338 行主代码 · 368 条单测
-25 个内置技能 · 23 个专家角色 · 40 个工具 · 10 层可编辑系统提示词
+25 个内置技能 · 23 个专家角色 · 42 个工具 · 10 层可编辑系统提示词
 ```
 
 ---
@@ -58,7 +58,7 @@ app/src/main/java/dev/jishu/agent/
 │   ├── AgentEngine.kt       #   一轮对话的完整生命周期
 │   └── TeamRunner.kt        #   多 Agent 并行
 ├── llm/                     # 三种 API 协议：OpenAI / Anthropic / Responses
-├── tools/                   # 40 个工具，各自实现 Tool 接口 + JSON Schema
+├── tools/                   # 42 个内置工具，各自实现 Tool 接口 + JSON Schema
 ├── core/                    # 52 个纯逻辑模块：配置/存储/压缩/策略/评测/环境安装
 ├── store/                   # SQLite：会话 / 团队 / 备份
 ├── gui/                     # 虚拟屏、悬浮窗、无障碍注入

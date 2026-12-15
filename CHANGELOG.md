@@ -776,4 +776,4 @@ weight、chip 设 `weight(1f, fill=false)`：短文案时 chip 收缩到内容�
 - shell 工具，`root=true` 走 su -c，破坏性命令自动升 HIGH 要求确认
 - 三种 LLM API 协议：OpenAI Chat Completions / Anthropic Messages / OpenAI Responses
 - SQLite 会话持久化，全量备份导出
-- 44 个工具、23 个专家角色
+- 内置工具集与专家角色体系（此后随版本持续增长，当前规模见 README 顶部）
