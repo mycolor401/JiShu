@@ -21,6 +21,57 @@ package dev.jishu.agent.core
  */
 const val MIN_COMPACT_TARGET_CHARS = 24_000L
 
+/** 单个任务的最大工具轮次上限（设置页与 Prefs setter 共用这一份，避免两处硬编码分叉）。 */
+const val MAX_ITERATIONS_CAP = 500
+
+/** 自动压缩阈值占窗口的比例。85% 是保命线，50% 才是「别把每轮请求拖慢」的舒适线。 */
+private const val AUTO_THRESHOLD_PERCENT = 50
+
+/** 有实测水位时，阈值取水位下面这个比例：留足余量，避免下一次直接顶到被拒的量级。 */
+private const val CEILING_MARGIN_PERCENT = 80
+
+/**
+ * 自动压缩阈值（token）：窗口的 50%，并在有「实测被拒水位」时进一步压低。
+ *
+ * 为什么不再用窗口 85%：85% 的意思是「只有快到端点拒收才压」，那等于让上下文一路滚到
+ * 几十万 token。实测标称 1M 的模型按 85% 算成 85 万，日志里连续 433 次 `compact skip`、
+ * 一次 `FIRE` 都没有，prompt 从 40 万涨到 80 万，每轮请求越来越慢、越来越贵。
+ * 而 85% 原本想防的「端点 400」有另外两道防线（[planCompact] 的 overBudget 与 400 强压），
+ * 不需要靠把阈值抬高来躲。
+ *
+ * @param window          档案里（或按模型名推断的）上下文窗口
+ * @param measuredCeiling 曾经被端点以超窗拒收过的 prompt 量级；0 表示还没有实测数据
+ */
+fun autoCompactThreshold(window: Int, measuredCeiling: Int = 0): Int {
+    val base = (window.toLong() * AUTO_THRESHOLD_PERCENT / 100).toInt()
+    if (measuredCeiling <= 0) return base.coerceAtLeast(1_000)
+    val capped = (measuredCeiling.toLong() * CEILING_MARGIN_PERCENT / 100).toInt()
+    return minOf(base, capped).coerceAtLeast(1_000)
+}
+
+/**
+ * 400 错误体是不是在说「上下文超窗」。
+ *
+ * 为什么必须区分：旧实现只要收到 400 就走「历史降级 + 下一轮强制压缩」，
+ * 但 400 的原因五花八门——实测 `temperature` 不被 `auto` 模型支持也是 400，
+ * 那次被当成超窗强压了一次，白丢一段上下文；反过来真正超窗时又把水位记错。
+ * 只有错误体里出现 length/context/token 之类的词，才当成窗口被顶爆。
+ */
+fun isContextOverflowError(body: String): Boolean {
+    val b = body.lowercase()
+    // 只认「历史太长」这一类明确措辞。绝不能把 max_tokens / 参数类报错算进来：
+    // 实测 `auto does not support parameter(s): temperature` 也是一种 400，
+    // 旧逻辑把它当成超窗，白白强制压了一次上下文。
+    val keys = listOf(
+        "context_length_exceeded", "context_length", "context length",
+        "maximum context", "context window", "too many tokens",
+        "prompt is too long", "input is too long", "reduce the length",
+        "tokens exceed", "token limit",
+        "上下文长度", "上下文超出", "超过上下文", "上下文过长",
+    )
+    return keys.any { b.contains(it) }
+}
+
 /** 目标量 = 用户阈值 × 55%（留余量，避免每轮贴着上限反复压） */
 private const val TARGET_PERCENT_OF_THRESHOLD = 55L
 

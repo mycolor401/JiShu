@@ -474,15 +474,17 @@ internal fun TaskPanel(
         // 上间距收到 3dp（下间距 12dp）：收起态那一行更贴近 ChatHeader，
         // 视觉上整体上移一点、更聚拢；下间距放宽到 12dp，是因为任务卡和消息区
         // 之间没有分隔线，6dp 时第一条消息几乎贴着卡片下沿，看着像被卡片压住。
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
         color = Card,
         shape = RoundedCornerShape(14.dp),
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        // 竖向内边距收到 7dp（原 10dp）：整块收成一行标题 + 一条摘要的高度，
+        // 不再把消息区挤掉一大块（用户反馈「任务管理卡片留白太多」）。
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
             // ---- 标题栏：图标 + 标题 + 计数 + 折叠箭头 ----
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-                    .clickable { open = !open }.padding(vertical = 2.dp),
+                    .clickable { open = !open }.padding(vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 不用 ImageVector 图标：避免为一个小图标引 icons 依赖，
@@ -559,14 +561,14 @@ internal fun TaskPanel(
                 }
             }
             if (open) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 // ---- 三 Tab：平分宽度，选中项加下划线 ----
                 Row(Modifier.fillMaxWidth()) {
                     TaskTab("未来任务", future.size, tab == 0, Modifier.weight(1f)) { tab = 0 }
                     TaskTab("当前任务", current.size, tab == 1, Modifier.weight(1f)) { tab = 1 }
                     TaskTab("历史任务", history.size, tab == 2, Modifier.weight(1f)) { tab = 2 }
                 }
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(3.dp))
 
                 // 内容区自适应高度，上限 168dp，超出内部滚动。
                 // 高度严格跟着内容走：1 个任务就一个任务高，5 个任务顶到 168dp 后内部滚动，
@@ -649,16 +651,18 @@ internal fun TaskTab(
     onClick: () -> Unit,
 ) {
     Column(
-        modifier.clip(RoundedCornerShape(6.dp)).clickable { onClick() }.padding(vertical = 6.dp),
+        // 竖向内边距 6dp → 3dp、下划线间距 4dp → 2dp：Tab 行原本约 40dp 高，
+        // 是整块面板里最「空」的一段，收紧后约 30dp。
+        modifier.clip(RoundedCornerShape(6.dp)).clickable { onClick() }.padding(vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             "$label ($count)",
             color = if (selected) AccentDeep else TextDim,
-            fontSize = 13.sp,
+            fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(2.dp))
         Box(
             Modifier.width(22.dp).height(2.dp).background(
                 if (selected) Accent else Color.Transparent,
@@ -676,10 +680,10 @@ internal fun TaskEmptyTip(text: String) {
     // 现已去掉图标与间距，高度塌到约 38dp——无任务时面板最小展开，尽量不遮挡消息，
     // 有任务时 TaskCard 照常按内容高度显示，不受此处影响。
     Box(
-        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = TextDim, fontSize = 12.5.sp)
+        Text(text, color = TextDim, fontSize = 12.sp)
     }
 }
 
@@ -710,7 +714,11 @@ internal fun TaskCard(
         color = if (task.finished && !bad) CardAlt else AccentSoft,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
     ) {
-        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
+        // 内边距 10dp → 6dp：用户反馈子任务框「留白太多、占太高」。
+        // 原来「标题行 / 进度条 / 操作行」三层各占一段、层与层之间还各有 6~8dp 空隙，
+        // 一个只有 0/6 进度的任务就吃掉约 85dp。现在进度条与操作行并成一行，
+        // 整张卡塌到约 46dp。
+        Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp)) {
             // 标题行：点整行展开/收起步骤
             Row(
                 Modifier.fillMaxWidth().clickable { open = !open },
@@ -730,36 +738,37 @@ internal fun TaskCard(
                         append(if (task.finished) task.statusText else "${task.statusText} · ${task.progressText}")
                         task.durationText?.let { append(" · ").append(it) }
                     },
-                    fontSize = 13.sp, color = if (bad) Danger else TextSub,
+                    fontSize = 12.sp, color = if (bad) Danger else TextSub,
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = task.progress,
-                modifier = Modifier.fillMaxWidth().height(4.dp),
-                color = if (bad) Danger else Accent,
-                trackColor = Color.White.copy(alpha = 0.75f),
-            )
-            // 操作按钮行：按任务状态显示可用操作
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(5.dp))
+            // 进度条与操作按钮同一行：进度条吃掉剩余宽度，操作贴右边——
+            // 省掉一整行高度，视觉上也不再是「一条空荡荡的进度 + 左下角一大片空白」。
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (running) {
-                    TaskAction("取消", Danger) { onCancel(task.id) }
-                    Spacer(Modifier.width(6.dp))
+                LinearProgressIndicator(
+                    progress = task.progress,
+                    modifier = Modifier.weight(1f).height(4.dp),
+                    color = if (bad) Danger else Accent,
+                    trackColor = Color.White.copy(alpha = 0.75f),
+                )
+                if (running || task.failedCount > 0) {
+                    Spacer(Modifier.width(8.dp))
+                    if (running) {
+                        TaskAction("取消", Danger) { onCancel(task.id) }
+                    }
+                    if (task.failedCount > 0) {
+                        TaskAction("重试", AccentDeep) { onRetry(task.id) }
+                    }
                 }
-                if (task.failedCount > 0) {
-                    TaskAction("重试", AccentDeep) { onRetry(task.id) }
-                    Spacer(Modifier.width(6.dp))
-                }
+                Spacer(Modifier.width(6.dp))
                 TaskAction("删除", TextDim) { onDelete(task.id) }
             }
             // 步骤清单：点某一步展开详情，展开后可手动改这一步的状态
             if (open) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 task.steps.forEachIndexed { i, stp ->
                     val (mark, markColor) = when (stp.state) {
                         StepState.DONE -> "✓" to Accent
@@ -860,9 +869,10 @@ internal fun TaskAction(label: String, color: Color, onClick: () -> Unit) {
     Text(
         label,
         fontSize = 11.sp, color = color, fontWeight = FontWeight.Medium,
+        // 4dp → 2dp 竖向内边距：按钮贴在进度条同一行，不需要那么厚的可点区
         modifier = Modifier.clip(RoundedCornerShape(6.dp))
             .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }
 

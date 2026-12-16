@@ -34,6 +34,9 @@
       Settings.canDrawOverlays 恒为 false、跳转也落不到本应用上，状态永远显示未授予。
     -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 在线更新装 APK：没有这条声明，系统「安装未知应用」页里根本不会出现机枢，
+         调起安装也会被拦（Android 8+）。 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!--
       读写手机上的项目文件（/sdcard/projects 等）。
       没有这条，java.io.File 在外部存储上会把一切路径伪装成「不存在」，

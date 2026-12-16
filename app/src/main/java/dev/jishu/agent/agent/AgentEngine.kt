@@ -25,6 +25,8 @@ import dev.jishu.agent.core.compactCutIndex
 import dev.jishu.agent.core.effectiveCompactThreshold
 import dev.jishu.agent.core.historyChars
 import dev.jishu.agent.core.isDigestHeadMessage
+import dev.jishu.agent.core.isContextOverflowError
+import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.MIN_COMPACT_TARGET_CHARS
 import dev.jishu.agent.core.planCompact
 import dev.jishu.agent.core.estimateHistoryTokens
@@ -919,8 +921,11 @@ class AgentEngine(
                     .coerceAtLeast(MIN_FORCE_COMPACT_TOKENS)
             } else 0
             degradedLastIter = false
+            // 预算跟着「自动阈值」同一口径：窗口 85% 只是理论值，若这个端点曾被实测
+            // 以超窗拒收过，就按实测水位压下来——否则标称 1M 的模型会一直在 85 万那条线上
+            // 反复判「还没超」，压缩永远不触发（日志里 433 次 skip、0 次 FIRE）。
             val history = compactIfNeeded(
-                sessionId, rawHistory, prefs.contextLimit * 85 / 100, lastPromptTokens, forceTarget,
+                sessionId, rawHistory, prefs.compactBudget(), lastPromptTokens, forceTarget,
             )
             EngineLog.log("run", "iter=$iterations history ${rawHistory.size}->${history.size} force=$forceTarget")
             val messages = mutableListOf(ChatMessage(Role.SYSTEM, systemPrompt()))
@@ -977,11 +982,27 @@ class AgentEngine(
                 "iter=$iterations start msgs=${messages.size} " +
                     "unrestricted=${prefs.unrestrictedMode} sysLen=${systemPrompt().length}"
             )
-            client.stream(messages, specs, profileFor(sessionId), onDegrade = {
-                // 端点 400 且已用降级历史重发：本轮历史确认超过服务端真实窗口。
-                // 标记下来，下一轮开头绕开阈值直接强制压缩（见 degradedLastIter 声明处）。
-                degradedLastIter = true
-                EngineLog.log("stream", "iter=$iterations degraded=true（下一轮强制压缩）")
+            client.stream(messages, specs, profileFor(sessionId), onDegrade = { body ->
+                // 端点 400 且已用降级历史重发。只有错误体明确在说「上下文太长」时，
+                // 才算「本轮历史确认超过服务端真实窗口」——实测 temperature 参数不被支持
+                // 也是一种 400，把它当超窗强压一次纯属白丢上下文（旧实现就是这样）。
+                if (isContextOverflowError(body)) {
+                    degradedLastIter = true
+                    // 顺手把这个端点的实测水位记下来（只降不升）：自动压缩阈值会跟着压到
+                    // 水位下方，下次不必再等一次 400 才知道真实上限。
+                    val prof = profileFor(sessionId)
+                    val observed = maxOf(lastPromptTokens, estimateHistoryTokens(rawHistory))
+                    prefs.notePromptCeiling(Thinking.profileKey(prof.baseUrl, prof.model), observed)
+                    EngineLog.log(
+                        "stream",
+                        "iter=$iterations degraded=true 超窗水位=$observed（下一轮强制压缩）",
+                    )
+                } else {
+                    EngineLog.log(
+                        "stream",
+                        "iter=$iterations degraded 但不是超窗（${body.take(160).replace('\n', ' ')}），不压上下文",
+                    )
+                }
             }).collect { ev ->
                 when (ev) {
                     is StreamEvent.Delta -> {
@@ -1401,7 +1422,9 @@ class AgentEngine(
                 }
             }
 
-            if (lastPromptTokens > prefs.contextLimit * 60 / 100) {
+            // 预警线跟着自动压缩阈值走（窗口 50%，曾被拒过的端点再压低）：
+            // 老实现按窗口 60% 算，1M 窗口下要到 60 万才提醒，早过了实际压缩点。
+            if (lastPromptTokens > prefs.compactThreshold) {
                 val hit = if (lastPromptTokens > 0 && lastCachedTokens > 0)
                     "（缓存命中 ${lastCachedTokens * 100 / lastPromptTokens}%）" else ""
                 emit(AgentEvent.Notice("上下文已用 $lastPromptTokens tokens$hit，接近上限时会自动压缩。"))

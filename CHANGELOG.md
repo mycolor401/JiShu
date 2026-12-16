@@ -5,6 +5,79 @@
 
 ## 1.2.8
 
+### 在线更新（code 1399）
+
+「关于」页新增「在线更新」按钮：一键查 GitHub 最新发布、比对 `versionCode`、下载并调起安装。
+新版本的变更说明与下载按钮合并在**同一个弹窗**里——不再出现「先弹公告、再点另一个按钮
+才知道能不能升」。公告正文与启动后的更新公告共用同一份分组渲染（`ChangelogGroups`），
+release 正文由 `Updater.parseNotes` 归一成同样的分组结构，两处不会长出两套排版。
+
+**下载速度**是这一版的另一个重点。实测同一条 10MB 的包：GitHub 直连约 220 KB/s，
+`gh-proxy.com` 前缀约 1.2 MB/s，多连接分段能到 5 MB/s 以上。所以下载前先对所有候选地址
+做 Range 首段测速、按实测速度排序再下，而不是写死「永远走代理」——代理本身也会挂。
+流式 128K 缓冲，120ms 刷一次进度并显示实时速度；落盘前校验 `Content-Length`
+与发布页 digest 的 sha256，半截包绝不拿去装。
+
+三个踩过才写死的约束：
+
+- **下载状态挂在进程级 `UpdateCenter`，不在 Composable 的 `remember` 里**。最初写在
+  设置页的 `rememberCoroutineScope` 中，用户切到别的 tab 就整个离开组合、协程被取消，
+  下载静默中止、进度一起丢——而按钮上写着「后台下载」。挪出去之后切页回来进度还在
+- **测速探针必须有硬超时**。`Http.download` 的 `callTimeout` 是 0（大文件下载不能被整体
+  超时打断），拿它做 probe，镜像挂掉时会一直阻塞在 readTimeout 上，连续试几个地址就是
+  「点了半天没反应」。改用独立的 8 秒超时客户端
+- **Manifest 要声明 `REQUEST_INSTALL_PACKAGES`**。原先没有这条，Android 8+ 上机枢根本
+  不会出现在「安装未知应用」页里，调起安装被系统静默拦下
+
+### 上下文压缩一直 skip（code 1399）
+
+实测日志里连续 433 次 `compact skip`、一次 `FIRE` 都没有：`thr=850000(set=850000)`，
+而 prompt 从 40 万一路涨到 80.5 万仍成功。根因是自动阈值取「窗口 × 85%」，标称 1M 的模型
+就是 85 万——那等于「只有快到端点拒收才压」，上下文于是可以滚到几十万 token，
+每轮请求越来越慢、越来越贵。
+
+- 自动阈值改为 **窗口 50%**，并叠加「实测水位」：曾以超窗 400 被拒过的 prompt 量级记进
+  `Prefs.promptCeiling`（只降不升、按档案指纹分开存），阈值再压到水位的 80%
+- `Prefs.compactBudget()` 让 `planCompact` 的 `overBudget` 走同一口径——否则真实上限只有
+  34 万的模型永远碰不到那条线
+- 预警提示线从「窗口 60%」改为压缩阈值，不再晚于压缩点
+
+顺带修掉一个误判：旧逻辑只要收到 400 就认为历史超窗、下一轮强制压缩。实测那次 400 其实是
+`auto does not support parameter(s): temperature`，白白压掉一段上下文。新增
+`isContextOverflowError(body)`，只认 context length / too long 这类明确措辞；
+`OpenAiClient` 的 `onDegrade` 回调改为把错误体传出来，引擎只在真超窗时标记强制压缩并记水位。
+
+### 任务轮次上限 200 → 500（code 1399）
+
+`MAX_ITERATIONS_CAP` 收到 `CompactPolicy.kt` 一处，设置页与 `Prefs` setter 都引它，
+不再各写一份硬编码。之前顶在旧上限 200 的用户由一次性迁移自动抬到 500——他填 200
+本来就是想跑满上限，上限抬了却还停在 200 等于没生效。
+
+### 对话里正在工作时手势返回不再直接退出（code 1399）
+
+回合跑在 `AppState` 的 scope 里，Activity finish 之后 `onDestroy` 会 dispose 掉它，
+正在跑的构建/下载/工具调用全部当场消失且没有任何提示。根级 `BackHandler` 最后一道口子
+加了 `state.turn.busy` 分支，弹「机枢还在工作」确认框（停止并退出 / 继续跑）。
+返回栈、设置分区展开那些「先收一层」的分支优先级不变。
+
+### 视觉收紧（code 1399）
+
+- **任务管理卡片**：外层竖向内边距 10→7dp；子任务框（TaskCard）10→6dp，并把「进度条」
+  和「取消/重试/删除」两行并成一行（进度条吃剩余宽度、按钮贴右），单条任务从约 85dp
+  降到约 46dp；Tab 行 6→3dp、下划线间距 4→2dp；空态提示 10→6dp
+- **对话区间距**：`MsgSpace` 的 between 12→8 / afterBubble 6→4 / beforeBubble 10→6 /
+  inside 8→6dp；思考块竖向内边距 8→4dp（折叠态约 34→24dp）；「跑了 N 个工具」那行
+  行内边距 3→1dp，与上下块贴紧
+- **修提示词编辑弹窗背景发粉**：它是全 `SettingsScreen.kt` 里唯一没写 `containerColor`
+  的 `AlertDialog`，走 M3 默认的 surfaceContainerHigh，而主题把 `surfaceTint` 设成了透明，
+  于是显出偏粉紫的容器色。补上 `containerColor = Card`，文本框底色改 `CardAlt`
+
+### 新增测试（code 1399）
+
+`CompactThresholdTest`（自动阈值 50% 与实测水位、超窗 400 判定、轮次上限常量）、
+`UpdaterTest`（构建号解析、镜像候选、release 正文转分组公告、大小格式化）。
+全库 37 个测试文件、380 条用例。
+
 ### Agent 评测：把「跑得怎么样」变成能算的数字（code 1398）
 
 机枢有 28 项单测覆盖纯逻辑，但「这一版 Agent 到底跑得怎么样」一直没有量化口径——

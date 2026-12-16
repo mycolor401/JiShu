@@ -408,14 +408,14 @@ val LocalReasoningTranslator =
     androidx.compose.runtime.compositionLocalOf<ReasoningTranslator?> { null }
 
 internal object MsgSpace {
-    /** 相邻两条消息之间 */
-    val between: androidx.compose.ui.unit.Dp = 12.dp
+    /** 相邻两条消息之间（原 12dp：一屏只能塞下两条，列表看着像断了，收到 8dp） */
+    val between: androidx.compose.ui.unit.Dp = 8.dp
     /** 气泡 → 它自己的附属行（工具统计、操作图标） */
-    val afterBubble: androidx.compose.ui.unit.Dp = 6.dp
-    /** 思考条 → 正文气泡 */
-    val beforeBubble: androidx.compose.ui.unit.Dp = 10.dp
+    val afterBubble: androidx.compose.ui.unit.Dp = 4.dp
+    /** 思考条 → 正文气泡（原 10dp，思考块与气泡之间空得能塞一行字，收到 6dp） */
+    val beforeBubble: androidx.compose.ui.unit.Dp = 6.dp
     /** 块内部展开内容之间 */
-    val inside: androidx.compose.ui.unit.Dp = 8.dp
+    val inside: androidx.compose.ui.unit.Dp = 6.dp
 }
 
 /**
@@ -923,8 +923,10 @@ internal fun ReasoningBlock(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { expanded = !expanded },
     ) {
         Column(
+            // 竖向内边距 8dp → 4dp：折叠态那条灰框原来约 34dp 高，
+            // 里面只有一行 10.5sp 的字，上下各留 8dp 像个小色块。收到 4dp 后约 24dp。
             Modifier
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
                 .animateContentSize(
                     animationSpec = spring(stiffness = Spring.StiffnessMedium),
                 ),
@@ -1769,10 +1771,12 @@ internal fun ToolStrip(
     val spent = if (totalMs > 0) dev.jishu.agent.core.formatSpentMs(totalMs) else ""
     Column(Modifier.fillMaxWidth()) {
         Row(
+            // 竖向内边距 3dp → 1dp：这行「跑了 N 个工具 · 1.7s」和上下两个块
+            // 之间原本叠出 3+3+列表间距 十几 dp 的空，收到 1dp 后就贴着排。
             Modifier
                 .clip(RoundedCornerShape(8.dp))
                 .clickable { open = !open }
-                .padding(vertical = 3.dp, horizontal = 2.dp),
+                .padding(vertical = 1.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(

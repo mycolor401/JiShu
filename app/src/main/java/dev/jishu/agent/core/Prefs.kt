@@ -604,13 +604,37 @@ class Prefs(private val ctx: Context) {
 
     /**
      * 单个任务最多跑多少轮工具。
-     * 上限从 100 提到 200：编译/大规模改文件这类任务 100 轮经常不够，
-     * 但默认仍是 24（多数任务十几轮就结束，调高默认只会白白多烧 token）。
+     * 上限 200 → 500：真正的长任务（大规模改文件、整机排查）200 轮仍会被截断，
+     * 撞上限后只能手动点「继续」接着跑，体验很差。默认仍是 24（多数任务十几轮就结束，
+     * 调高默认只会白白多烧 token）。
      * setter 里也做一次范围收敛，避免别处直接赋值绕过界面校验写出离谱值。
      */
     var maxIterations: Int
-        get() = sp.getInt("max_iter", 24)
-        set(v) = sp.edit().putInt("max_iter", v.coerceIn(1, 200)).apply()
+        get() {
+            migrateMaxIterationsUp()
+            return sp.getInt("max_iter", 24)
+        }
+        set(v) = sp.edit().putInt("max_iter", v.coerceIn(1, MAX_ITERATIONS_CAP)).apply()
+
+    /**
+     * 把「本来顶在旧上限 200」的用户抬到新上限 500。
+     *
+     * 为什么要在读的时候迁移一次：上限从 200 提到 500 对这类用户是空改动——
+     * 他填 200 就是想跑满上限，上限抬了他却还停在 200，等于没生效。
+     * 只做一次（置位后不再动），之后用户在设置页主动调到哪儿就是哪儿。
+     */
+    private fun migrateMaxIterationsUp() {
+        if (maxIterMigrated) return
+        maxIterMigrated = true
+        if (sp.getBoolean("max_iter_cap_migrated", false)) return
+        if (sp.getInt("max_iter", 24) == 200) {
+            sp.edit().putInt("max_iter", MAX_ITERATIONS_CAP).apply()
+        }
+        sp.edit().putBoolean("max_iter_cap_migrated", true).apply()
+    }
+
+    @Volatile
+    private var maxIterMigrated = false
 
     /**
      * 压缩触发阈值（token）。**0 = 自动**（取窗口的 85%）。
@@ -624,9 +648,46 @@ class Prefs(private val ctx: Context) {
             ensureCompactThresholdMigrated()
             val v = sp.getInt("compact_threshold", 0)
             if (v > 0) return v.coerceAtMost(contextLimit)
-            return contextLimit * 85 / 100
+            // 自动档不再是「窗口 × 85%」：85% 是保命线，不是舒适线。
+            // 标称 1M 的模型按 85% 算等于 85 万，实测上下文一路滚到 80 万都没触发过一次压缩，
+            // 每轮请求越来越慢越来越贵。自动值改为窗口 50%，并叠加「实测水位」
+            // （曾被端点以超窗 400 拒过的量级）再压低。
+            val p = activeProfile
+            return autoCompactThreshold(contextLimit, promptCeiling(Thinking.profileKey(p.baseUrl, p.model)))
         }
         set(v) = sp.edit().putInt("compact_threshold", if (v <= 0) 0 else v.coerceAtLeast(1_000)).apply()
+
+    /**
+     * 端点实测的 prompt 水位（token）：某次「上下文超窗」400 被确认时写入，只降不升。
+     *
+     * 为什么需要：档案里填的（或按模型名推断的）窗口可能虚高——标称 1M、实际 34 万就拒收。
+     * 这条一手证据记下来之后，自动压缩阈值就能提前收到水位下面，不必每次任务都等一次 400。
+     * 按 profile 指纹分开存，换模型互不影响。
+     */
+    fun promptCeiling(key: String): Int =
+        if (key.isBlank()) 0 else sp.getInt("prompt_ceiling_" + key, 0)
+
+    fun notePromptCeiling(key: String, tokens: Int) {
+        if (key.isBlank() || tokens <= 0) return
+        val cur = promptCeiling(key)
+        // 只降不升：首次观测到的失败水位就是最可靠的上界，后来的成功可能只是历史变短了
+        if (cur in 1..tokens) return
+        sp.edit().putInt("prompt_ceiling_" + key, tokens).apply()
+    }
+
+    /**
+     * 压缩预算（token）：和 [compactThreshold] 一套口径，取窗口 85% 与实测水位的较小者。
+     *
+     * planCompact 的 overBudget 分支会按它判定「已经顶到窗口」，所以它同样不能停在虚高的
+     * 窗口 85% 上——否则真实上限只有 34 万的模型永远走不到 overBudget。
+     */
+    fun compactBudget(): Int {
+        val window = contextLimit
+        val p = activeProfile
+        val ceiling = promptCeiling(Thinking.profileKey(p.baseUrl, p.model))
+        val byWindow = (window.toLong() * 85 / 100).toInt()
+        return if (ceiling > 0) minOf(byWindow, ceiling) else byWindow
+    }
 
     /** 用户是否手填了阈值（界面用来区分「自动」与「自定义」）。 */
     val compactThresholdIsAuto: Boolean

@@ -110,6 +110,11 @@ fun JiShuApp(state: AppState) {
     // 所以这里先查 LocalTextToolbar.status，Shown 就只收起工具条，不往下走。
     val activity = LocalContext.current as? Activity
     val textToolbar = LocalTextToolbar.current
+    // 「正在工作时返回」的确认弹窗。
+    // 为什么必须拦：回合跑在 AppState 的 scope 里，Activity finish 之后 onDestroy 会
+    // dispose 掉这个 scope，正在跑的构建/下载/工具调用全部当场消失，而且没有任何提示
+    // ——用户只是划了一下返回，几分钟的活就没了（实测反馈「正在工作中返回一下就退了」）。
+    var askExitWhileBusy by remember { mutableStateOf(false) }
     BackHandler(enabled = true) {
         when {
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
@@ -121,8 +126,47 @@ fun JiShuApp(state: AppState) {
             // 之前写 != null 恒为 true，返回键被这个分支永远吃掉，设置页再也退不回去
             tab == 3 && state.shell.settingsOpen.isNotEmpty() -> state.shell.settingsOpen = ""
             tab != 0 -> navTo(0)
+            // 正在工作：不直接退，先问一句。放在最后一道口子上——
+            // 上面那些「先收一层」的分支仍然优先生效，不会被弹窗抢走。
+            state.turn.busy -> askExitWhileBusy = true
             else -> activity?.finish()
         }
+    }
+
+    if (askExitWhileBusy) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askExitWhileBusy = false },
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text("机枢还在工作", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column {
+                    Text(
+                        "现在退出会立刻中断这一轮，正在跑的构建、下载和工具调用都会作废。",
+                        color = TextSub, fontSize = 13.sp, lineHeight = 19.sp,
+                    )
+                    Text(
+                        "想让它继续跑，就留在对话页（也可以切到别的 App，顶部胶囊会显示进度）。",
+                        color = TextDim, fontSize = 12.sp, lineHeight = 18.sp,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    askExitWhileBusy = false
+                    state.stop()
+                    activity?.finish()
+                }) { Text("停止并退出", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { askExitWhileBusy = false }) {
+                    Text("继续跑", color = AccentDeep, fontSize = 13.sp)
+                }
+            },
+        )
     }
 
     Scaffold(

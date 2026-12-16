@@ -136,7 +136,7 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         profile: ModelProfile? = null,
         /** 400 降级真的发生时回调，用于让上层立刻压缩（原因见 executeWithRetry 的同名参数） */
-        onDegrade: () -> Unit = {},
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> {
         // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
         val prof = profile ?: prefs.activeProfile
@@ -153,7 +153,7 @@ class OpenAiClient(private val prefs: Prefs) {
         prof: ModelProfile,
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
-        onDegrade: () -> Unit = {},
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
         // strict=true 时用「只保留纯文本」的历史重建请求体，仅在 400 自愈时使用。
         // 用 degradedHistory 而不是 sanitizeHistoryStrict：必须让模型知道工具结果被剥离了，
@@ -398,7 +398,7 @@ class OpenAiClient(private val prefs: Prefs) {
         prof: ModelProfile,
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
-        onDegrade: () -> Unit = {},
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
         // 把「构建 messages 数组 + 请求体」封成函数：400 自愈时能用纯文本历史重建一份再发。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
@@ -621,7 +621,7 @@ class OpenAiClient(private val prefs: Prefs) {
         prof: ModelProfile,
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
-        onDegrade: () -> Unit = {},
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
         // 400 自愈时可重建：strict=true 时丢弃工具调用与结果，只保留纯文本历史。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
@@ -903,7 +903,7 @@ class OpenAiClient(private val prefs: Prefs) {
          * 而这里要驱动引擎行为——降级意味着这次请求的历史**已经超过端点真实窗口**，
          * 上层据此强制压缩一次，不能继续等「上下文阈值」慢慢触发。
          */
-        onDegrade: () -> Unit = {},
+        onDegrade: (String) -> Unit = {},
         /**
          * 400 的**第一级**自愈：只摘掉思考参数，历史原样重发。
          *
@@ -986,7 +986,7 @@ class OpenAiClient(private val prefs: Prefs) {
                         "400 degrade: body=${errBody.take(600).replace('\n', ' ')}",
                     )
                     onRetryHint("历史结构与服务端不兼容，已降级上下文重试")
-                    onDegrade()
+                    onDegrade(errBody)
                     curReq = rebuildOn400()
                     continue
                 }

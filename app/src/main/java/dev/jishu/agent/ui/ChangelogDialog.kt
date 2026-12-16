@@ -111,6 +111,57 @@ fun UpdateAnnounceDialog(state: AppState) {
     )
 }
 
+/**
+ * 公告正文的分组条目渲染。
+ *
+ * 抽出来是为了让「安装后自动弹的公告」和「在线更新弹窗里的新版说明」
+ * 长得一模一样：前者读本地 assets/changelog.txt，后者读 GitHub release 正文
+ * （已由 Updater.parseNotes 归一成同样的分组结构）。两处共用同一份渲染，
+ * 不再出现「两个弹窗两套排版」。
+ */
+@Composable
+fun ChangelogGroups(
+    groups: List<ReleaseNote.Group>,
+    maxHeight: androidx.compose.ui.unit.Dp = 420.dp,
+    footer: String? = null,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxHeight)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        groups.forEach { g ->
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Surface(shape = RoundedCornerShape(8.dp), color = AccentSoft) {
+                    Text(
+                        g.name,
+                        color = AccentDeep,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                g.items.forEach { item ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Text("· ", color = TextDim, fontSize = 13.sp, lineHeight = 19.sp)
+                        Text(item, color = TextMain, fontSize = 13.sp, lineHeight = 19.sp)
+                    }
+                }
+            }
+        }
+        if (footer != null) {
+            Text(
+                footer,
+                color = TextDim,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
 /** 公告正文渲染：标题 + 主线一句话 + 分组条目。设置页手动入口复用这个组件。 */
 @Composable
 fun ChangelogDialog(
@@ -148,39 +199,10 @@ fun ChangelogDialog(
             }
         },
         text = {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                note.groups.forEach { g ->
-                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Surface(shape = RoundedCornerShape(8.dp), color = AccentSoft) {
-                            Text(
-                                g.name,
-                                color = AccentDeep,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            )
-                        }
-                        g.items.forEach { item ->
-                            Row(Modifier.fillMaxWidth()) {
-                                Text("· ", color = TextDim, fontSize = 13.sp, lineHeight = 19.sp)
-                                Text(item, color = TextMain, fontSize = 13.sp, lineHeight = 19.sp)
-                            }
-                        }
-                    }
-                }
-                Text(
-                    "完整改动记录见仓库提交历史 · 作者 ${AppMeta.AUTHOR}",
-                    color = TextDim,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
+            ChangelogGroups(
+                note.groups,
+                footer = "完整改动记录见仓库提交历史 · 作者 ${AppMeta.AUTHOR}",
+            )
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {

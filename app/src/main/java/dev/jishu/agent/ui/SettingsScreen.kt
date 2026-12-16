@@ -113,6 +113,7 @@ import dev.jishu.agent.core.Endpoints
 import dev.jishu.agent.core.ModelName
 import dev.jishu.agent.core.AppMeta
 import dev.jishu.agent.core.Changelog
+import dev.jishu.agent.core.MAX_ITERATIONS_CAP
 import dev.jishu.agent.gui.A11yBootstrap
 import dev.jishu.agent.runtime.RunnerService
 import dev.jishu.agent.runtime.ScheduleRunner
@@ -295,7 +296,7 @@ fun SettingsScreen(app: AppState) {
         p.autoApproveLevel = autoLevel
         p.stepMode = stepMode
         p.autoHealA11y = autoHeal
-        p.maxIterations = parseCount(maxIter)?.coerceIn(1, 200) ?: 24
+        p.maxIterations = parseCount(maxIter)?.coerceIn(1, MAX_ITERATIONS_CAP) ?: 24
         // 窗口跟着模型档案走，这里不再写全局值；压缩阈值留空就是自动（读时取窗口 85%）。
         // 注意：这里**不**把阈值夹到窗口上限。夹会静默改掉用户填的数，看着就像「存不住」；
         // 真正读的时候 Prefs.compactThreshold 里已经 coerceAtMost(contextLimit) 兜了底。
@@ -579,12 +580,12 @@ fun SettingsScreen(app: AppState) {
                     )
                 }
                 CollapsibleHint(
-                    "最大工具轮次：单个任务最多跑多少轮工具，范围 1-200、默认 24，" +
+                    "最大工具轮次：单个任务最多跑多少轮工具，范围 1-$MAX_ITERATIONS_CAP、默认 24，" +
                         "编译或大规模改文件可调高，轮次越多越费 token。"
                 )
                 CollapsibleHint(
-                    "压缩阈值：留空即自动，取窗口的 85%。历史超过阈值就压缩早期对话，" +
-                        "留摘要 + 最近消息。发送前还会按窗口 85% 再兜一次底，" +
+                    "压缩阈值：留空即自动，取窗口的 50%（曾被端点以超窗拒收过的话还会再压低）。" +
+                        "历史超过阈值就压缩早期对话，留摘要 + 最近消息。发送前还会按窗口 85% 再兜一次底，" +
                         "所以即使阈值填大了也不会把请求顶爆。填 0 或清空都等于自动。"
                 )
                 JHint(
@@ -1155,10 +1156,14 @@ fun SettingsScreen(app: AppState) {
                     AboutLinkRow("作者", AppMeta.AUTHOR, AppMeta.AUTHOR_URL)
                     AboutLinkRow("发布页", "最新版本与更新记录", AppMeta.RELEASES_URL)
 
-                    Spacer(Modifier.height(4.dp))
-                    JButton("查看更新公告", small = true, kind = JBtn.Secondary, onClick = {
-                        showChangelog = true
-                    })
+                    // 在线更新与更新公告合成一个入口：点「在线更新」查 GitHub 最新发布，
+                    // 有新版本时在同一个弹窗里既列这一版的变更（公告）又给下载按钮；
+                    // 「更新公告」保留成旁边的纯文字入口，随时能重看本机这一版改了什么。
+                    UpdateControl(
+                        localCode = verCode,
+                        verName = verName,
+                        onShowChangelog = { showChangelog = true },
+                    )
                 }
                 JHint("以上设置改完立即生效并自动保存，无需点保存。")
 
@@ -2493,6 +2498,12 @@ private fun PromptLayersSection(app: AppState) {
     if (name != null) {
         AlertDialog(
             onDismissRequest = { editing = null },
+            // 必须显式给 containerColor = Card：不给时 M3 AlertDialog 用
+            // surfaceContainerHigh，而本主题只覆盖了 surface/surfaceVariant，
+            // surfaceTint 又设成了透明，于是走默认偏粉紫的容器色——
+            // 同页其它弹窗都写了 Card，只有这里漏了（截图里唯一的粉色弹窗）。
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
             title = { Text(layers.firstOrNull { it.name == name }?.title ?: name, fontSize = 15.sp) },
             text = {
                 OutlinedTextField(
@@ -2500,6 +2511,15 @@ private fun PromptLayersSection(app: AppState) {
                     onValueChange = { editText = it },
                     modifier = Modifier.fillMaxWidth().height(340.dp),
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, lineHeight = 16.sp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = CardAlt,
+                        unfocusedContainerColor = CardAlt,
+                        focusedBorderColor = AccentLine,
+                        unfocusedBorderColor = Line,
+                        focusedTextColor = TextMain,
+                        unfocusedTextColor = TextMain,
+                        cursorColor = AccentDeep,
+                    ),
                 )
             },
             confirmButton = {
