@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.AsrClient
@@ -54,19 +55,22 @@ import dev.jishu.agent.ui.AppState
 import dev.jishu.agent.ui.Danger
 import dev.jishu.agent.ui.DangerSoft
 import dev.jishu.agent.ui.Perms
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 语音输入控制器：权限申请、MediaRecorder 录音、系统识别 Intent、API 转写。
+ * 语音输入控制器：权限申请、内置离线识别（Vosk）、MediaRecorder 录音、系统识别 Intent、API 转写。
  *
  * 状态流转交给 core.VoiceMachine（纯逻辑单测覆盖），这里只做平台副作用与 IO。
- * 录音文件落 cacheDir/voice，转写结束（无论成败）立刻删除，不留存。
+ * 离线识别：模型资产首次使用时解压到 filesDir/vosk/model-cn，识别全程本机完成、不上传音频。
+ * API 转写：录音文件落 cacheDir/voice，转写结束（无论成败）立刻删除，不留存。
  */
 class VoiceController(
     private val ctx: Context,
@@ -79,6 +83,10 @@ class VoiceController(
     var seconds by mutableStateOf(0)
         private set
 
+    /** 离线识别过程中的实时片段（仅用于状态条提示，不直接写入输入框） */
+    var partial by mutableStateOf("")
+        private set
+
     /** 由 rememberVoiceInput 注入：申请麦克风权限 / 拉起系统识别面板 */
     var launchPermission: (() -> Unit)? = null
     var launchRecognizer: ((Intent) -> Unit)? = null
@@ -87,6 +95,9 @@ class VoiceController(
     private var recFile: File? = null
     private var ticker: Job? = null
     private var transcribeJob: Job? = null
+    private var offlineJob: Job? = null
+    @Volatile private var offlineStopRequested = false
+    @Volatile private var offlineAbort = false
     private var runId = 0
     private var pendingEngine: VoiceEngine = VoiceEngine.NONE
 
@@ -111,8 +122,16 @@ class VoiceController(
     private fun fail(msg: String) {
         cancelTicker()
         cleanupRecorder(deleteFile = true)
+        partial = ""
         state = VoiceState(phase = VoicePhase.ERROR, engine = state.engine, error = msg)
         app.shell.notice = msg
+    }
+
+    private fun abortOffline() {
+        offlineAbort = true
+        offlineStopRequested = true
+        offlineJob?.cancel()
+        offlineJob = null
     }
 
     fun reset() {
@@ -120,7 +139,9 @@ class VoiceController(
         cancelTicker()
         transcribeJob?.cancel()
         transcribeJob = null
+        abortOffline()
         cleanupRecorder(deleteFile = true)
+        partial = ""
         state = VoiceState()
         seconds = 0
     }
@@ -133,45 +154,57 @@ class VoiceController(
         cancelTicker()
         transcribeJob?.cancel()
         transcribeJob = null
+        abortOffline()
         cleanupRecorder(deleteFile = true)
+        partial = ""
     }
 
-    /** 点麦克风：开始 / API 模式下再点 = 停止并转写 */
+    /** 点麦克风：开始 / 录音中再点 = 停止并识别（API 与离线模式） */
     fun start() {
         when (state.phase) {
             VoicePhase.LISTENING -> {
-                if (state.engine == VoiceEngine.API) stopRecording()
+                if (state.engine == VoiceEngine.API || state.engine == VoiceEngine.OFFLINE) stopRecording()
                 return
             }
             VoicePhase.TRANSCRIBING -> return
+            VoicePhase.PREPARING -> return
             else -> {}
         }
         val prefs = app.prefs
         val client = AsrClient(prefs)
+        // 内置离线模型是中文小模型：仅中文界面语言下可用，其它语言仍走系统识别/API
+        val offlineAvailable = OfflineModel.isBundled(ctx) && supportsOffline(prefs.voiceLanguage)
         val engine = VoiceMachine.chooseEngine(
             prefs.voiceAsrEngine,
             client.hasProfile(),
             hasSystemRecognizer(ctx),
+            offlineAvailable,
         )
         if (engine == VoiceEngine.NONE) {
             state = VoiceMachine.next(VoiceState(), VoiceEvent.Start(engine))
             app.shell.notice = state.error
             return
         }
-        if (engine == VoiceEngine.API) {
+        if (engine == VoiceEngine.API || engine == VoiceEngine.OFFLINE) {
             if (!Perms.micOn(ctx)) {
-                pendingEngine = VoiceEngine.API
+                pendingEngine = engine
                 val lp = launchPermission
                 if (lp != null) lp() else {
+                    pendingEngine = VoiceEngine.NONE
                     state = VoiceMachine.next(VoiceState(), VoiceEvent.PermissionDenied)
                     app.shell.notice = state.error
                 }
                 return
             }
-            beginApi()
+            if (engine == VoiceEngine.API) beginApi() else beginOffline()
         } else {
             beginSystem()
         }
+    }
+
+    private fun supportsOffline(lang: String): Boolean {
+        val l = lang.trim()
+        return l.isEmpty() || l.startsWith("zh", ignoreCase = true)
     }
 
     fun onPermissionResult(granted: Boolean) {
@@ -181,9 +214,24 @@ class VoiceController(
             app.shell.notice = state.error
             return
         }
-        if (pendingEngine == VoiceEngine.API) {
-            pendingEngine = VoiceEngine.NONE
-            beginApi()
+        val pe = pendingEngine
+        pendingEngine = VoiceEngine.NONE
+        when (pe) {
+            VoiceEngine.API -> beginApi()
+            VoiceEngine.OFFLINE -> beginOffline()
+            else -> {}
+        }
+    }
+
+    private fun startTicker(myRun: Int) {
+        cancelTicker()
+        ticker = scope.launch {
+            while (myRun == runId && state.phase == VoicePhase.LISTENING &&
+                (state.engine == VoiceEngine.API || state.engine == VoiceEngine.OFFLINE)
+            ) {
+                delay(1000)
+                if (myRun == runId) seconds += 1
+            }
         }
     }
 
@@ -219,10 +267,80 @@ class VoiceController(
             fail("无法开始录音：" + (e.message ?: e.javaClass.simpleName))
             return
         }
-        ticker = scope.launch {
-            while (myRun == runId && state.phase == VoicePhase.LISTENING && state.engine == VoiceEngine.API) {
-                delay(1000)
-                if (myRun == runId) seconds += 1
+        startTicker(myRun)
+    }
+
+    /**
+     * 内置离线识别：先解压/校验模型（首次需要几秒），再加载 Vosk + 启动 AudioRecord。
+     * 识别循环在 IO 线程阻塞读取音频；停止由 offlineStopRequested 通知循环退出并取最终结果。
+     */
+    private fun beginOffline() {
+        runId += 1
+        val myRun = runId
+        seconds = 0
+        partial = ""
+        offlineStopRequested = false
+        offlineAbort = false
+        cancelTicker()
+        state = VoiceMachine.next(VoiceState(), VoiceEvent.Prepare(VoiceEngine.OFFLINE))
+        offlineJob = scope.launch {
+            val dir = try {
+                withContext(Dispatchers.IO) { OfflineModel.ensureModel(ctx) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (myRun == runId) fail(e.message ?: "离线语音模型准备失败")
+                return@launch
+            }
+            if (myRun != runId) return@launch
+            val session = try {
+                withContext(Dispatchers.IO) { OfflineSession.open(dir) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (myRun == runId) fail(e.message ?: "离线识别初始化失败")
+                return@launch
+            }
+            if (myRun != runId) {
+                withContext(NonCancellable + Dispatchers.IO) { session.close() }
+                return@launch
+            }
+            partial = ""
+            state = VoiceMachine.next(VoiceState(), VoiceEvent.Start(VoiceEngine.OFFLINE))
+            startTicker(myRun)
+            var text = ""
+            var errMsg: String? = null
+            try {
+                text = withContext(Dispatchers.IO) {
+                    session.run(
+                        shouldStop = { offlineStopRequested || offlineAbort || myRun != runId },
+                        isCancelled = { offlineAbort || myRun != runId },
+                        onPartial = { p ->
+                            if (myRun == runId) {
+                                scope.launch {
+                                    if (myRun == runId && state.phase == VoicePhase.LISTENING) partial = p
+                                }
+                            }
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errMsg = e.message ?: "离线识别失败"
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { session.close() }
+            }
+            if (myRun != runId) return@launch
+            cancelTicker()
+            if (errMsg != null) {
+                fail(errMsg)
+            } else if (text.isBlank()) {
+                fail("没听清，请再试一次")
+            } else {
+                partial = ""
+                state = VoiceMachine.next(state, VoiceEvent.Success(text))
+                onResult(text)
             }
         }
     }
@@ -255,9 +373,15 @@ class VoiceController(
         onResult(t)
     }
 
-    /** 停止 API 录音并上传转写 */
+    /** 停止录音并产出文字：API 上传转写；离线取 Vosk 最终结果 */
     fun stopRecording() {
-        if (state.phase != VoicePhase.LISTENING || state.engine != VoiceEngine.API) return
+        if (state.phase != VoicePhase.LISTENING) return
+        if (state.engine == VoiceEngine.OFFLINE) {
+            offlineStopRequested = true
+            state = VoiceMachine.next(state, VoiceEvent.StopRecording)
+            return
+        }
+        if (state.engine != VoiceEngine.API) return
         cancelTicker()
         val f = recFile
         recFile = null
@@ -365,18 +489,34 @@ fun VoiceBar(c: VoiceController) {
     val title: String
     val sub: String
     when (s.phase) {
+        VoicePhase.PREPARING -> {
+            title = "正在准备离线语音模型…"
+            sub = "首次使用需要几秒，请稍候"
+        }
         VoicePhase.LISTENING -> {
-            if (s.engine == VoiceEngine.API) {
-                title = "正在录音 " + fmtSec(c.seconds)
-                sub = "说完点「完成」，录音会转成文字填入输入框"
-            } else {
-                title = "正在听…"
-                sub = "在系统语音面板里说话并确认"
+            when (s.engine) {
+                VoiceEngine.API -> {
+                    title = "正在录音 " + fmtSec(c.seconds)
+                    sub = "说完点「完成」，录音会转成文字填入输入框"
+                }
+                VoiceEngine.OFFLINE -> {
+                    title = "正在听（离线） " + fmtSec(c.seconds)
+                    sub = if (c.partial.isNotBlank()) c.partial else "说完点「完成」，文字会填入输入框"
+                }
+                else -> {
+                    title = "正在听…"
+                    sub = "在系统语音面板里说话并确认"
+                }
             }
         }
         VoicePhase.TRANSCRIBING -> {
-            title = "正在转写…"
-            sub = "上传录音并识别文字"
+            if (s.engine == VoiceEngine.OFFLINE) {
+                title = "正在识别…"
+                sub = "离线识别文字，马上填入输入框"
+            } else {
+                title = "正在转写…"
+                sub = "上传录音并识别文字"
+            }
         }
         VoicePhase.DONE -> {
             title = "已转写，文字已填入输入框"
@@ -401,12 +541,12 @@ fun VoiceBar(c: VoiceController) {
         Icon(Icons.Outlined.Mic, null, tint = fg, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
+            Text(title, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (sub.isNotEmpty()) {
-                Text(sub, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, lineHeight = 14.sp)
+                Text(sub, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (s.phase == VoicePhase.LISTENING && s.engine == VoiceEngine.API) {
+        if (s.phase == VoicePhase.LISTENING && (s.engine == VoiceEngine.API || s.engine == VoiceEngine.OFFLINE)) {
             Text(
                 "完成",
                 color = fg,

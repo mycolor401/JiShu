@@ -532,7 +532,7 @@ class Prefs(private val ctx: Context) {
 
     /* ---------------- 语音（P2）：语音输入与朗读 ---------------- */
 
-    /** 语音识别引擎：auto（默认，有 ASR 档案走 API，否则系统识别）/ system / api */
+    /** 语音识别引擎：auto（默认，优先内置离线）/ offline（内置离线）/ system / api */
     var voiceAsrEngine: String
         get() = sp.getString("voice_asr_engine", "auto") ?: "auto"
         set(v) = sp.edit().putString("voice_asr_engine", v).apply()

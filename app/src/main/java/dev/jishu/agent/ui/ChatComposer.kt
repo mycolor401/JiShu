@@ -174,7 +174,7 @@ import android.graphics.Bitmap
 
 /** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
 
-/** 顶部可点小 chip：文字 + 下拉箭头，点开弹选框。 */
+/** 顶部可点小 chip：文字，点开弹选框（不再显示下拉小箭头）。 */
 @Composable
 /**
  * 标题行上的可点 chip。
@@ -198,7 +198,7 @@ internal fun SwitchChip(
         modifier = modifier.widthIn(max = 130.dp).clip(RoundedCornerShape(9.dp)).clickable(onClick = onClick),
     ) {
         Text(
-            label + " ▾",
+            label,
             color = TextSub,
             fontSize = 11.sp,
             maxLines = 1,
@@ -209,12 +209,14 @@ internal fun SwitchChip(
 }
 
 /**
- * 输入框内的参数入口：只有文字和下拉箭头，没有背景与描边。
+ * 输入框内的参数入口：只有文字，没有背景、描边和下拉小箭头。
  *
  * 与 [SwitchChip] 的区别就在这——chip 是「独立控件」的画法（底色 + 边框），
  * 适合放在顶栏那种灰底上；放进白色输入胶囊里再套一层浅灰底，
- * 就成了「白块里嵌灰块」，视觉上割裂。这里靠文字色 + ▾ 表达可点，
- * 点击热区仍然有 30dp 高，不用担心点不准。
+ * 就成了「白块里嵌灰块」，视觉上割裂。这里靠文字色表达可点，
+ * 点击热区仍然有约 27dp 高；外层 widthIn 限制最大宽度，长模型名单行省略。
+ * 按用户要求去掉尾部「▾」箭头后，不再需要拆出箭头 Text 的权重分配，
+ * 单行 maxLines=1 也不会把整行撑高或错位。
  */
 @Composable
 internal fun ParamText(
@@ -222,38 +224,17 @@ internal fun ParamText(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Row(
-        modifier
+    Text(
+        label,
+        color = TextSub,
+        fontSize = 12.sp,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            label,
-            color = TextSub,
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            /*
-             * label 必须参与 weight 分配（fill=false：短名仍按内容宽）。
-             *
-             * 修「模型名一长整行往上移位」的根因：上一版 label 是普通 Text，
-             * 名字长时它独占内容宽、把 " ▾" 挤到 0 宽——Text 拿到 0 宽会把字符
-             * 竖着折行（每字符一行），高度暴涨十几 dp，ParamText 变高、整行 Row
-             * 被撑高，CenterVertically 重新居中后所有元素错位。
-             * 图一里长名后面的 ▾ 直接消失就是这条路的铁证；图二短名 ▾ 在、所以正常。
-             * weight 让 " ▾" 先量自然宽度、label 拿剩余并省略号：
-             * ▾ 恒可见、高度恒定，行不再随名字长短上下跳。
-             */
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Text(
-            " ▾",
-            color = TextDim,
-            fontSize = 10.sp,
-        )
-    }
+    )
 }
 
 /** 把一段文本交给系统分享面板（只分享，不往输入框里塞）。 */
@@ -465,7 +446,7 @@ internal fun Composer(
                             )
                         }
                     }
-                    // 模型 / 思考不再套背景胶囊：直接是「文字 + ▾」，
+                    // 模型 / 思考不再套背景胶囊：直接是文字入口（无 ▾ 箭头），
                     // 融进输入框这一行，视觉上属于输入区而不是三个独立控件。
                     if (modelLabel != null && onShowModelPick != null) {
                         // 间距 4→6：模型离加号太近，拉开一点

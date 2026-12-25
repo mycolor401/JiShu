@@ -281,6 +281,11 @@ dependencies {
     // commons-compress 的 POM 把 tukaani-xz 标成 optional，Gradle 不会传递进来；
     // 但 XZCompressorInputStream 运行时必须要它，否则解压 .xz 报 NoClassDefFoundError。
     implementation 'org.tukaani:xz:1.9'
+    // 内置离线语音识别（中文小模型，不联网也能用麦克风）：
+    // Vosk Android + JNA 以本地 AAR 形式放进 app/libs，避免依赖容器内能否解析新 Maven 源。
+    // 模型资产在 app/src/main/assets/vosk-model-cn，首次使用时解压到 filesDir。
+    implementation files('libs/vosk-android-0.3.47.aar')
+    implementation files('libs/jna-5.13.0.aar')
 
     // 单元测试只覆盖纯逻辑（审批策略 / 时间计算 / 日志拼装），不碰 Android 框架
     testImplementation 'junit:junit:4.13.2'

@@ -65,6 +65,47 @@ class VoiceStateTest {
     }
 
     @Test
+    fun auto_prefers_offline_when_bundled() {
+        assertEquals(VoiceEngine.OFFLINE, VoiceMachine.chooseEngine("auto", true, true, true))
+        assertEquals(VoiceEngine.OFFLINE, VoiceMachine.chooseEngine("auto", false, false, true))
+    }
+
+    @Test
+    fun explicit_offline_respected() {
+        assertEquals(VoiceEngine.OFFLINE, VoiceMachine.chooseEngine("offline", false, false, true))
+        assertEquals(VoiceEngine.NONE, VoiceMachine.chooseEngine("offline", true, true, false))
+    }
+
+    @Test
+    fun system_falls_back_to_offline_when_system_missing() {
+        assertEquals(VoiceEngine.OFFLINE, VoiceMachine.chooseEngine("system", false, false, true))
+        assertEquals(VoiceEngine.SYSTEM, VoiceMachine.chooseEngine("system", true, true, true))
+        assertEquals(VoiceEngine.NONE, VoiceMachine.chooseEngine("system", true, false, false))
+    }
+
+    @Test
+    fun prepare_then_listen_then_stop_then_failure() {
+        var s = VoiceMachine.next(VoiceState(), VoiceEvent.Prepare(VoiceEngine.OFFLINE))
+        assertEquals(VoicePhase.PREPARING, s.phase)
+        assertEquals(VoiceEngine.OFFLINE, s.engine)
+
+        s = VoiceMachine.next(s, VoiceEvent.Start(VoiceEngine.OFFLINE))
+        assertEquals(VoicePhase.LISTENING, s.phase)
+
+        s = VoiceMachine.next(s, VoiceEvent.StopRecording)
+        assertEquals(VoicePhase.TRANSCRIBING, s.phase)
+
+        s = VoiceMachine.next(s, VoiceEvent.Failure("模型准备失败"))
+        assertEquals(VoicePhase.ERROR, s.phase)
+        assertEquals("模型准备失败", s.error)
+
+        var p = VoiceMachine.next(VoiceState(), VoiceEvent.Prepare(VoiceEngine.OFFLINE))
+        p = VoiceMachine.next(p, VoiceEvent.Cancel)
+        assertEquals(VoicePhase.IDLE, p.phase)
+        assertEquals(VoiceEngine.NONE, p.engine)
+    }
+
+    @Test
     fun success_ignored_when_idle_after_cancel() {
         var s = VoiceMachine.next(VoiceState(), VoiceEvent.Start(VoiceEngine.API))
         s = VoiceMachine.next(s, VoiceEvent.Cancel)

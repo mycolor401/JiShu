@@ -1304,7 +1304,7 @@ internal fun ChatHeader(
 ) {
     // 余额只有提供公开余额接口的厂商才有值，没有的话不占位、不留空档
     val showBalance = state.balanceState.balanceSupported() && (state.balanceState.balance != null || state.balanceState.balanceLoading)
-    // 当前会话标题：titleTrailing 显示 + 删除确认弹窗复用同一份
+    // 当前会话标题：顶栏标题 + 删除确认弹窗复用同一份
     val currentSessionTitle = state.sessionMetas
         .firstOrNull { it.id == state.session.sessionId }
         ?.title
@@ -1420,23 +1420,8 @@ internal fun ChatHeader(
         // Column 高度变成 chip+余额，底部对齐时整个 chip 组被顶高、标题反被压低，
         // 和另外三页的标题位置对不上。余额改放副标题行（见 subtitleTrailing）。
         // 模型 / 思考 chip 已从顶栏移到输入胶囊内（见 Composer），
-        // 标题行腾出来的位置放「当前会话标题」：小字、无背景、融进标题栏，
-        // 点一下打开会话列表切换——比藏在三点菜单里好找。
-        titleTrailing = {
-            if (currentSessionTitle != null) {
-                // 标题本身就是会话名，这里只留一个下拉指示符（点了同样打开会话抽屉）。
-                Text(
-                    "▾",
-                    color = TextSub,
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .padding(start = 2.dp, bottom = 2.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { onShowSessions() }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-            }
-        },
+        // 标题行直接显示「当前会话标题」，点标题打开会话抽屉切换。
+        // 标题旁不再显示「▾」小箭头（用户要求去掉，减少顶栏噪音）。
         // 副标题行只放「状态 + 一个数字」：余额带「¥」是完整单位，占先位；
         // 纯数字的 token 跟在后面做附注。成本与细分进点开的明细（见 UsageDetailDialog）——
         // 全塞这一行的话，分支会话最宽情形约 386dp > 可用 328dp，尾部会被裁掉。

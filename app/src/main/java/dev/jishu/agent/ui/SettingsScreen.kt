@@ -986,7 +986,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 JCard {
                     JCardTitle("语音输入引擎") {}
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val engines = listOf("auto" to "自动", "system" to "系统识别", "api" to "API 转写")
+                        val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
                         engines.forEach { (code, label) ->
                             val on = voiceAsrEngine == code
                             JChip(label, if (on) Color.White else TextSub, if (on) AccentDeep else CardAlt) {
@@ -995,7 +995,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                             }
                         }
                     }
-                    JHint("自动：配置了 API 转写档案就优先 API，否则用系统识别。")
+                    JHint("自动：优先内置离线识别（中文，无需联网）；系统识别不可用时也会自动回退到离线识别；API 转写需先配置下方档案。")
+                    JHint("离线识别使用随包内置的中文小模型（约 72MB），首次点击麦克风时解压到本机，之后完全离线、不上传音频。")
                 }
                 JCard {
                     JCardTitle("API 转写（OpenAI 兼容 /audio/transcriptions）") {}
@@ -1078,12 +1079,12 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                             }
                         }
                     }
-                    JHint("同时用于系统识别与 API 转写（API 侧会截成 zh / en / ja）。")
+                    JHint("同时用于系统识别与 API 转写（API 侧会截成 zh / en / ja）；内置离线识别目前仅支持中文，其它语言请用系统识别或 API 转写。")
                 }
                 JCard {
                     JCardTitle("隐私说明") {}
                     Text(
-                        "录音只在本机 cacheDir/voice 短暂存在，转写结束（无论成败）立即删除；系统识别由系统语音引擎处理；API Key 只发往你选择的档案地址，不写入日志与通知。",
+                        "离线识别在本机完成，不上传音频；API 转写录音只在本机 cacheDir/voice 短暂存在，转写结束（无论成败）立即删除；系统识别由系统语音引擎处理；API Key 只发往你选择的档案地址，不写入日志与通知。",
                         color = TextDim, fontSize = 11.sp, lineHeight = 16.sp,
                     )
                 }
