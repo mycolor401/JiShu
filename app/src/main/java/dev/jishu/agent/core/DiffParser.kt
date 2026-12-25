@@ -21,6 +21,8 @@ data class Hunk(
     val newStart: Int,
     val newCount: Int,
     val lines: List<DiffLine> = emptyList(),
+    /** 合成 hunk（审批预览没有 @@ 头）：不显示「@@ -0,0 +0,0 @@」头行 */
+    val synthetic: Boolean = false,
 )
 
 data class FileDiff(
@@ -41,6 +43,13 @@ object DiffParser {
     private val HUNK_RE = Regex("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@(.*)$")
 
     fun parse(text: String): List<FileDiff> {
+        if (text.isBlank()) return emptyList()
+        val strict = parseStrict(text)
+        if (strict.isNotEmpty()) return strict
+        return parsePreview(text)
+    }
+
+    private fun parseStrict(text: String): List<FileDiff> {
         if (text.isBlank()) return emptyList()
         val rawLines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         val lines = if (rawLines.isNotEmpty() && rawLines.last().isEmpty()) rawLines.dropLast(1) else rawLines
@@ -148,7 +157,7 @@ object DiffParser {
                 line.startsWith("diff --git ") -> {
                     startFile()
                     val rest = line.removePrefix("diff --git ").trim()
-                    val parts = rest.split(" ")
+                    val parts = splitGitTokens(rest)
                     if (parts.size >= 2) {
                         oldPath = normalizePath(parts[0])
                         newPath = normalizePath(parts[1])
@@ -195,6 +204,75 @@ object DiffParser {
         flushFile()
         // 过滤既没 hunk 又没二进制/改名信息的空壳
         return out.filterNot { it.isEmpty }
+    }
+
+    /**
+     * 审批弹窗的 diff 来自 DiffUtil.preview：没有 @@ / diff --git 头，
+     * 只有「共 N 行新增、M 行删除」摘要和带「+ 」「- 」「  」前缀的逐行预览。
+     * 标准解析结果为空时回退到这里，合成一个 hunk 交给 DiffView 渲染，
+     * 避免审批弹窗显示「没有可显示的改动」。
+     */
+    private fun parsePreview(text: String): List<FileDiff> {
+        val rawLines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        val lines = if (rawLines.isNotEmpty() && rawLines.last().isEmpty()) rawLines.dropLast(1) else rawLines
+        val hasDiffLine = lines.any { it.startsWith("+ ") || it.startsWith("- ") || it.startsWith("  ") }
+        if (!hasDiffLine) return emptyList()
+        val outLines = ArrayList<DiffLine>()
+        var oldNo = 1
+        var newNo = 1
+        for (line in lines) {
+            when {
+                line.startsWith("+ ") ->
+                    outLines.add(DiffLine(DiffLineType.ADD, newNo = newNo++, text = line.drop(2)))
+                line.startsWith("- ") ->
+                    outLines.add(DiffLine(DiffLineType.DEL, oldNo = oldNo++, text = line.drop(2)))
+                line.startsWith("  ") ->
+                    outLines.add(DiffLine(DiffLineType.CTX, oldNo = oldNo++, newNo = newNo++, text = line.drop(2)))
+                else -> outLines.add(DiffLine(DiffLineType.META, text = line))
+            }
+        }
+        return listOf(
+            FileDiff(
+                oldPath = "",
+                newPath = "",
+                hunks = listOf(Hunk(0, 0, 0, 0, outLines, synthetic = true)),
+            )
+        )
+    }
+
+    /** 解析 `diff --git "a/foo bar" "b/foo bar"` 这类带引号的路径对（支持反斜杠转义）。 */
+    private fun splitGitTokens(rest: String): List<String> {
+        val s = rest.trim()
+        if (!s.startsWith("\"")) return s.split(" ").filter { it.isNotEmpty() }
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c == ' ' || c == '\t') {
+                i++
+                continue
+            }
+            if (c == '"') {
+                val sb = StringBuilder()
+                i++
+                while (i < s.length && s[i] != '"') {
+                    if (s[i] == '\\' && i + 1 < s.length) {
+                        sb.append(s[i + 1])
+                        i += 2
+                    } else {
+                        sb.append(s[i])
+                        i++
+                    }
+                }
+                if (i < s.length) i++
+                out.add(sb.toString())
+            } else {
+                val start = i
+                while (i < s.length && s[i] != ' ' && s[i] != '\t') i++
+                out.add(s.substring(start, i))
+            }
+        }
+        return out
     }
 
     private fun normalizePath(raw: String): String {

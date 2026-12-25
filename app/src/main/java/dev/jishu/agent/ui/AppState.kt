@@ -1279,6 +1279,8 @@ class AppState(val ctx: Context) {
                         if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
                             teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
                             cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
+                            // 冲突已随合并解决，清掉对应冲突态，避免看板残留旧冲突面板
+                            if (teamConflict?.taskId == id) teamConflict = null
                             if (task.workdir.isNotBlank()) {
                                 runCatching { gitRepo.worktreeRemove(rt, project, task.workdir) }
                             }
@@ -1472,6 +1474,7 @@ class AppState(val ctx: Context) {
         teamJobs.remove(id)?.cancel()
         cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
         cancelTeamNotify(id, TeamTask.STATUS_FAILED)
+        if (teamConflict?.taskId == id) teamConflict = null
         val task = teamRepo.get(id)
         if (task != null && task.branch.isNotBlank()) {
             val rt = runtime()
@@ -1645,16 +1648,25 @@ class AppState(val ctx: Context) {
         if (!ephemeralIds.contains(leaving) && !(leaving == session.sessionId && currentEphemeral)) return
         val jb = runningJobs[leaving]
         if (jb?.isActive == true) {
+            // 运行中：只取消，保留 runningJobs 登记，交给 launchTurn 的 finally 收尾。
+            // 这里若先 remove，finally 的 runningJobs[sid] === self 身份检查会失败，
+            // 跳过 RunnerService.stop / CapsuleBus.end / clearReturnState，服务与胶囊一直挂着。
             jb.cancel()
+        } else {
             runningJobs.remove(leaving)
+            runCatching { turnBySession[leaving]?.finishRound() }
+            if (runningJobs.isEmpty()) {
+                RunnerService.stop(ctx)
+                dev.jishu.agent.core.CapsuleBus.end()
+            }
         }
-        runCatching { turnBySession[leaving]?.finishRound() }
         pendingBySession.remove(leaving)
         pendingUiBySession.remove(leaving)
         runCatching { prefs.forgetScrollPos(leaving) }
         runCatching { dev.jishu.agent.tools.FileStamps.clearSession(leaving) }
         recentFinishes.removeAll { it.sid == leaving }
         runCatching { repo.deleteSession(leaving) }
+        ephemeralIds.remove(leaving)
         if (leaving == session.sessionId) currentEphemeral = false
         shell.notice = "临时对话已删除"
     }
@@ -1679,12 +1691,23 @@ class AppState(val ctx: Context) {
         val draft = dev.jishu.agent.core.AnnotationFormat.format(req.title, annotations)
         shell.docRequest = null
         stopSpeaking()
+        var targetMissing = false
         if (req.sessionId > 0L && req.sessionId != session.sessionId) {
-            switchSession(req.sessionId)
+            val alive = isEphemeralId(req.sessionId) ||
+                runCatching { repo.sessionExists(req.sessionId) }.getOrDefault(false)
+            if (alive) {
+                switchSession(req.sessionId)
+            } else {
+                targetMissing = true
+            }
         }
         composer.chatInput = if (composer.chatInput.isBlank()) draft else composer.chatInput.trimEnd() + "\n\n" + draft
         shell.tabRequest = 0
-        shell.notice = "已把 " + annotations.size + " 条批注填入输入框"
+        shell.notice = if (targetMissing) {
+            "原会话已删除，已把 " + annotations.size + " 条批注填入当前输入框"
+        } else {
+            "已把 " + annotations.size + " 条批注填入输入框"
+        }
     }
 
     /** 打开任务审查子页（tab 9）：通知、中枢卡片、能力页团队行都走这里。 */
@@ -2372,10 +2395,13 @@ class AppState(val ctx: Context) {
         AskBus.listener = { q ->
             scope.launch(Dispatchers.Main) {
                 if (q != null) {
+                    val askSid = if (q.sessionId > 0L) q.sessionId else session.sessionId
+                    val askEphemeral = isEphemeralId(askSid)
                     val fg = dev.jishu.agent.core.CapsuleBus.isForeground()
                     // 通知优先且不在前台：不切页、不切会话、不返航，只发通知等用户点回来。
                     // 关掉 notifyFirst 则完全恢复旧行为（切对话页 + 必要时自动返航）。
-                    val notifyOnly = prefs.notifyFirst && !fg
+                    // 临时会话不推通知（内容会留在通知栏，点进去也找不到已删会话），仍按旧路径回到卡片。
+                    val notifyOnly = prefs.notifyFirst && !fg && !askEphemeral
                     if (!notifyOnly) {
                         shell.tabRequest = 0
                         // 提问在另一个会话里发起的：不切会话会看不到卡片（卡片按 sessionId 过滤）
@@ -2385,15 +2411,19 @@ class AppState(val ctx: Context) {
                         // 这条是旧版就有、不能丢的行为——tabRequest=0 只在 App 内切页，不会拉起进程。
                         if (leftThisTurn[session.sessionId] == true) returnToChat("ask_user")
                     }
-                    if (prefs.notifyFirst &&
+                    if (prefs.notifyFirst && !askEphemeral &&
                         dev.jishu.agent.core.NotifyPolicy.shouldNotify(fg, prefs.notifyNeedsYou)) {
+                        // 旧提问的通知若还挂着先撤掉（可能因各种原因没走到 else 分支），避免两条通知并存
+                        if (lastAskNotifyId > 0L && lastAskNotifyId != q.id) {
+                            dev.jishu.agent.core.AgentNotifier.cancelAsk(ctx, lastAskNotifyId)
+                        }
                         lastAskNotifyId = q.id
                         dev.jishu.agent.core.AgentNotifier.notifyAsk(
                             ctx = ctx,
                             id = q.id,
                             prompt = q.prompt,
-                            sessionId = if (q.sessionId > 0L) q.sessionId else session.sessionId,
-                            sessionTitle = titleOf(q.sessionId),
+                            sessionId = askSid,
+                            sessionTitle = titleOf(askSid),
                             remainSec = AskBus.clampTimeoutSec(q.timeoutSec),
                         )
                     }
@@ -4180,8 +4210,9 @@ class AppState(val ctx: Context) {
                      * 模型失败/断网时自动退回字符串规则，绝不让会话停在「新会话」。
                      */
                     if (!ephemeralTurn) runCatching { autoTitleFromFirstUser(sid) }
-                    // 记忆宫殿·自动沉淀：与起名同一时机（库里已有完整一轮），内部自带全部闸门（含临时会话跳过）
-                    runCatching { autoExtractMemory(sid) }
+                    // 记忆宫殿·自动沉淀：与起名同一时机（库里已有完整一轮）。
+                    // 临时会话跳过：离开即删后 ephemeralIds 已清掉，单靠内部判断会漏。
+                    if (!ephemeralTurn) runCatching { autoExtractMemory(sid) }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
                     refreshSessions()
                     // 多版位置：整轮结束才对一次（重答会产生新答案，版本条要变成「2 / 2」）。
@@ -4467,9 +4498,10 @@ class AppState(val ctx: Context) {
             dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, expired.token)
         }
         // 后台通知：仅「通知优先」开启且确实不在前台时推（前台有根级弹窗，不重复打扰）
-        if (prefs.notifyFirst && dev.jishu.agent.core.NotifyPolicy.shouldNotify(
+        val sid = if (req.sessionId > 0L) req.sessionId else session.sessionId
+        // 临时会话不推通知：审批参数会留在通知栏，且点通知无法回到已删除的会话
+        if (!isEphemeralId(sid) && prefs.notifyFirst && dev.jishu.agent.core.NotifyPolicy.shouldNotify(
                 dev.jishu.agent.core.CapsuleBus.isForeground(), prefs.notifyNeedsYou)) {
-            val sid = if (req.sessionId > 0L) req.sessionId else session.sessionId
             dev.jishu.agent.core.AgentNotifier.notifyApproval(
                 ctx = ctx,
                 token = req.token,

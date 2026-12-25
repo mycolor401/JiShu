@@ -80,7 +80,7 @@ private fun buildDiffRows(files: List<FileDiff>, expanded: Map<String, Boolean>)
         if (f.isBinary) rows.add(DiffRow.Binary(fi))
         if (f.isRename) rows.add(DiffRow.Rename(fi, f.oldPath, f.newPath))
         f.hunks.forEachIndexed { hi, h ->
-            rows.add(DiffRow.HunkHead(fi, hi, h))
+            if (!h.synthetic) rows.add(DiffRow.HunkHead(fi, hi, h))
             val foldedKey = fi.toString() + "-" + hi
             if (h.lines.size > DIFF_FOLD_THRESHOLD && expanded[foldedKey] != true) {
                 rows.add(DiffRow.Collapsed(fi, hi, h.lines.size))

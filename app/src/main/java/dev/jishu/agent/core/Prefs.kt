@@ -517,7 +517,14 @@ class Prefs(private val ctx: Context) {
             }
             return list
         }
-        set(v) = sp.edit().putString("quick_cmds_json", QuickCommand.listToJson(v)).apply()
+        set(v) {
+            // 写列表同时置位补齐标记：新用户首次操作若就是删除「深度研究」，
+            // 不置位的话下次读取会走迁移分支把它重新塞回来
+            sp.edit()
+                .putString("quick_cmds_json", QuickCommand.listToJson(v))
+                .putBoolean("quick_deep_research_added", true)
+                .apply()
+        }
 
     fun upsertQuickCommand(c: QuickCommand) {
         quickCommands = QuickCommand.upsertInto(quickCommands, c)

@@ -155,23 +155,31 @@ class Tts(ctx: Context) {
                     if (utteranceId == idBase) main.post { onDone?.invoke() }
                 }
             })
-            chunks.forEachIndexed { idx, c ->
+            var allOk = true
+            for ((idx, c) in chunks.withIndex()) {
                 val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
                 val id = if (idx == chunks.lastIndex) idBase else "$idBase-$idx"
-                val result = engine.speak(c, mode, null, id)
-                if (result != TextToSpeech.SUCCESS && idx == 0) {
-                    main.post { onDone?.invoke() }
-                    return
+                if (engine.speak(c, mode, null, id) != TextToSpeech.SUCCESS) {
+                    allOk = false
+                    break
                 }
+            }
+            if (!allOk) {
+                // 任一分段提交失败：停掉已排队的朗读并通知完成，避免 talking 状态卡住高亮
+                runCatching { engine.stop() }
+                main.post { onDone?.invoke() }
             }
         }.onFailure { main.post { onDone?.invoke() } }
     }
 
     fun stop() {
+        // 清掉尚未初始化的待播任务：否则引擎初始化完成后仍会把已停止的内容读出来
+        pending = null
         runCatching { tts?.stop() }
     }
 
     fun shutdown() {
+        pending = null
         runCatching { tts?.stop() }
         runCatching { tts?.shutdown() }
         tts = null

@@ -295,7 +295,7 @@ private fun HubLegacyArea(app: AppState) {
                         trailing = {
                             Text(st.task.progressText, color = AccentDeep, fontSize = 12.sp)
                         },
-                        onClick = { app.switchSession(st.sid) },
+                        onClick = { app.openSessionFromHub(st.sid) },
                     )
                 }
                 if (active.size > 5) JHint("另有 ${active.size - 5} 个进行中任务")

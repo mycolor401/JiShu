@@ -160,4 +160,49 @@ class DiffParserTest {
         assertEquals(2, files[0].added)
         assertFalse(files[0].isBinary)
     }
+
+    @Test
+    fun fallback_parses_loose_preview_format() {
+        val text = "共 2 行新增、1 行删除\n  header() {\n- old line\n+ new one\n+ second\n  }"
+        val files = DiffParser.parse(text)
+        assertEquals(1, files.size)
+        val f = files[0]
+        assertEquals(1, f.hunks.size)
+        val h = f.hunks[0]
+        assertTrue(h.synthetic)
+        assertEquals(2, f.added)
+        assertEquals(1, f.removed)
+        assertEquals("共 2 行新增、1 行删除", h.lines.first { it.type == DiffLineType.META }.text)
+        val adds = h.lines.filter { it.type == DiffLineType.ADD }
+        assertEquals(listOf("new one", "second"), adds.map { it.text })
+        assertEquals(listOf(2, 3), adds.map { it.newNo })
+        val del = h.lines.first { it.type == DiffLineType.DEL }
+        assertEquals("old line", del.text)
+        assertEquals(2, del.oldNo)
+        val ctx = h.lines.first { it.type == DiffLineType.CTX }
+        assertEquals("header() {", ctx.text)
+        assertEquals(1, ctx.oldNo)
+    }
+
+    @Test
+    fun fallback_returns_empty_when_no_preview_lines() {
+        assertTrue(DiffParser.parse("共 0 行新增、0 行删除").isEmpty())
+        assertTrue(DiffParser.parse("没有可显示的差异").isEmpty())
+    }
+
+    @Test
+    fun parses_quoted_paths_in_git_header() {
+        val diff = """
+            diff --git "a/dir/my file.kt" "b/dir/my file.kt"
+            --- "a/dir/my file.kt"
+            +++ "b/dir/my file.kt"
+            @@ -1,1 +1,1 @@
+            -old
+            +new
+        """.trimIndent()
+        val files = DiffParser.parse(diff)
+        assertEquals(1, files.size)
+        assertEquals("dir/my file.kt", files[0].path)
+        assertEquals("dir/my file.kt", files[0].oldPath)
+    }
 }

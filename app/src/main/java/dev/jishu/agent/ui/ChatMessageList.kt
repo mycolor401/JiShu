@@ -776,8 +776,8 @@ internal fun MessageRow(
                     onCopy = onCopy?.let { c -> { c(m.text) } },
                     onEdit = null,
                     onRetry = onRetry,
-                    onSpeak = actions?.let { a -> { a.onSpeak(m.text) } },
-                    speakActive = actions != null && actions.speakingText == m.text.trim(),
+                    onSpeak = if (streaming) null else actions?.let { a -> { a.onSpeak(m.text) } },
+                    speakActive = !streaming && actions != null && actions.speakingText == m.text.trim(),
                     onFullscreen = actions
                         ?.takeIf { index >= 0 && !streaming && dev.jishu.agent.core.AnnotationFormat.shouldOfferFullscreen(m.text) }
                         ?.let { a -> { a.onOpenDoc(m.text, index) } },
