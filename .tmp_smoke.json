@@ -1,1 +1,0 @@
-{"id": "smoke-0001", "name": "冒烟测试", "description": "验证脚本执行链路", "body": "log(\"脚本库冒烟测试\")\nwait(200)\nif find_text(\"脚本库\"):\n  log(\"找到标题：脚本库\")\nelse:\n  log(\"没找到标题\")\nassert_text(\"脚本库\", timeout=3000)\n", "createdAt": 1792375083934, "updatedAt": 1792375083934, "runCount": 0, "lastRunAt": 0, "lastStatus": ""}
