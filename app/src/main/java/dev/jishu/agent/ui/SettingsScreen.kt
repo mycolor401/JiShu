@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Cloud
@@ -142,6 +144,15 @@ private object SectionTint {
     @get:Composable val Look: Color get() = tintFor(1)      // 主题外观
 }
 
+/** 设置分区 key → 管理中心分类 key：外部跳转（如中枢的「自动化」）直接落到对应分类 */
+private fun sectionCategory(section: String): String? = when (section) {
+    "model", "prompts", "quick", "voice", "media" -> "ai"
+    "agent", "auto" -> "agent"
+    "theme", "notify" -> "general"
+    "perm", "backup", "diag" -> "device"
+    else -> null
+}
+
 @Composable
 fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> Unit)? = null) {
     val p = app.prefs
@@ -168,7 +179,10 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     // 分区折叠状态：空串表示全部收起。点卡片原地展开，不再整页跳转
 
     // 系统返回手势：有展开的分区时先收起，符合「返回上一层」的直觉
-    BackHandler(enabled = app.shell.settingsOpen.isNotEmpty()) { app.shell.settingsOpen = "" }
+    // 系统返回：先收起展开的分区（含 Linux 环境分区），再交给 App 层返回上一页
+    BackHandler(enabled = app.shell.settingsOpen.isNotEmpty() || app.envOpenEnv) {
+        if (app.shell.settingsOpen.isNotEmpty()) app.shell.settingsOpen = "" else app.envOpenEnv = false
+    }
 
     // 模型
     var profiles by remember { mutableStateOf(p.profiles) }
@@ -338,20 +352,51 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     val cfgCount = profiles.count { it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
     val mcpOn = mcpList.count { it.enabled && it.url.isNotBlank() }
 
+    // ---- 1466 管理中心重构：分类标签 + 搜索 ----
+    // 原先 14 个折叠卡混在 3 个弱分组里（「常用」塞了 7 张主题各异的卡），一屏扫不完也找不着。
+    // 现在按用途拆成 5 个分类，顶部固定页名，分类内只列相关卡片，跨分类搜索兜底。
+    val settingsTabs = listOf(
+        "ai" to "模型与对话",
+        "agent" to "智能体",
+        "general" to "外观与通知",
+        "device" to "设备与数据",
+        "about" to "关于",
+    )
+    var settingsTab by remember {
+        mutableStateOf(sectionCategory(app.shell.settingsOpen) ?: app.shell.settingsTab)
+    }
+    var settingsQuery by remember { mutableStateOf("") }
+    fun switchTab(tab: String) {
+        settingsTab = tab
+        app.shell.settingsTab = tab
+        settingsQuery = ""
+        app.shell.settingsOpen = ""
+        app.envOpenEnv = false
+        a11yScope.launch { app.settingsScroll.scrollTo(0) }
+    }
+    // 某张卡当前是否显示：搜索时跨分类按关键词匹配，平时只看当前分类
+    fun catShow(cat: String, keys: String): Boolean {
+        val q = settingsQuery.trim().lowercase()
+        if (q.isNotEmpty()) return keys.lowercase().contains(q)
+        return cat == settingsTab
+    }
+
     // 伪玻璃叠层：与能力页同款——内容占满整页从半透明顶栏下滚过，顶栏浮在上层
     Box(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
         JHeader(
-            // 去大标题：模型/MCP 计数与当前档案直接当顶栏主文字。
-            title = when {
-                cfgCount == 0 -> "先配一个模型，机枢才能思考"
-                else -> "$cfgCount 个模型 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
+            // 1466：顶栏恢复为固定页标题「管理中心」，模型/MCP 状态摘要挪到副标题
+            title = "管理中心",
+            subtitle = when {
+                cfgCount == 0 -> "还没有可用模型，先到「模型与对话」里添加"
+                else -> "$cfgCount 个模型可用 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
             },
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            subtitleColor = if (cfgCount == 0) Warn else TextDim,
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleEllipsize = true,
-            titleColor = if (cfgCount == 0) Warn else TextMain,
+            titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
             fadeBottom = app.glassCfg.top,
@@ -374,13 +419,69 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             val granted = perms.count { it.granted }
             val a11yOff = perms.any { it.key == "a11y" && !it.granted }
 
-            JGroupLabel("常用")
+            OutlinedTextField(
+                value = settingsQuery,
+                onValueChange = { v ->
+                    settingsQuery = v
+                    app.shell.settingsOpen = ""
+                    app.envOpenEnv = false
+                },
+                singleLine = true,
+                placeholder = { Text("搜索设置：模型、权限、语音…", color = TextDim, fontSize = 13.sp) },
+                leadingIcon = { Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (settingsQuery.isNotEmpty()) {
+                        IconButton(onClick = { settingsQuery = "" }) {
+                            Icon(Icons.Filled.Close, "清空搜索", tint = TextDim, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentLine,
+                    unfocusedBorderColor = Line,
+                    focusedContainerColor = Card,
+                    unfocusedContainerColor = Card,
+                    cursorColor = AccentDeep,
+                    focusedTextColor = TextMain,
+                    unfocusedTextColor = TextMain,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (settingsQuery.isBlank()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    settingsTabs.forEach { (key, label) ->
+                        val on = settingsTab == key
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (on) AccentDeep else Card,
+                            border = BorderStroke(1.dp, if (on) AccentDeep else Line),
+                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { switchTab(key) },
+                        ) {
+                            Text(
+                                label,
+                                color = if (on) Color.White else TextSub,
+                                fontSize = 13.sp,
+                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                JHint("在全部设置中搜索「${settingsQuery.trim()}」，清空搜索框恢复分类浏览。")
+            }
+            Spacer(Modifier.height(2.dp))
 
+            if (catShow("ai", "模型 密钥 api key 思考 推理 档案 model 连接 测试 上下文")) {
             SettingSection(
                 icon = Icons.Outlined.Psychology,
                 title = "模型",
                 tint = SectionTint.Core,
-                summary = if (cfgCount == 0) "还没配模型，点一下配一个" else "$cfgCount 个模型 · 当前 ${p.activeProfile.name}",
+                summary = if (cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${cfgCount} 个可用",
                 warn = cfgCount == 0,
                 expanded = app.shell.settingsOpen == "model",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "model") "" else "model" },
@@ -568,12 +669,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 JHint("档次越高，同一句话越慢、token 越多，但难题的推理更完整。")
             }
             }
-
+            }
+            if (catShow("agent", "智能体 shell 审批 严格 折中 单步 轮次 压缩 破甲 root 容器 网络 局域网 监督 质量")) {
             SettingSection(
                 icon = Icons.Outlined.Terminal,
                 title = "智能体与 Shell",
                 tint = SectionTint.Runtime,
-                summary = "审批级别 · 轮次上限 · root 与容器 · 质量监督",
+                summary = "审批 · 单步 · root · 网络 · 质量监督",
                 expanded = app.shell.settingsOpen == "agent",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "agent") "" else "agent" },
             ) {
@@ -741,12 +843,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     }
                 }
             }
-
+            }
+            if (catShow("ai", "提示词 规则 人设 系统 prompt 追加")) {
             SettingSection(
                 icon = Icons.Outlined.Article,
                 title = "提示词",
                 tint = SectionTint.Core,
-                summary = "内置规则十层 + 我的追加 · 新会话生效",
+                summary = "内置规则十层 + 我的追加",
                 expanded = app.shell.settingsOpen == "prompts",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "prompts") "" else "prompts" },
             ) {
@@ -839,15 +942,14 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 )
             }
             }
-
+            }
+            if (catShow("ai", "快捷指令 常用语 指令 quick")) {
             SettingSection(
                 icon = Icons.Outlined.Bolt,
                 title = "快捷指令",
                 tint = SectionTint.Auto,
-                // 必须读 quickList（State）而不是 p.quickCommands：后者不是 State，
-                // 开关改了不会触发这一层重组，摘要会停在旧数字上
-                summary = "${quickList.size} 条 · 对话页显示 " +
-                    "${quickList.count { it.enabled }} 条 · 关掉开关只是隐藏，指令不删",
+                // 必须读 quickList（State）而不是 p.quickCommands：后者不是 State，开关改了不会触发重组
+                summary = "${quickList.size} 条 · 显示 ${quickList.count { it.enabled }} 条",
                 expanded = app.shell.settingsOpen == "quick",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "quick") "" else "quick" },
             ) {
@@ -898,12 +1000,25 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 JHint("开关只控制是否出现在对话页输入框上方，关掉不删。点条目可改内容。")
             }
             }
-
+            }
+            if (catShow("general", "主题 外观 颜色 暗色 玻璃 字号 字体 圆角 高光")) {
+            SettingSection(
+                icon = Icons.Outlined.Palette,
+                title = "主题外观",
+                tint = SectionTint.Look,
+                summary = "预设 · 配色 · 玻璃 · 字号",
+                expanded = app.shell.settingsOpen == "theme",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "theme") "" else "theme" },
+            ) {
+                ThemeSection(app)
+            }
+            }
+            if (catShow("general", "通知 提醒 中枢 后台 审批 完成 团队")) {
             SettingSection(
                 icon = Icons.Outlined.Notifications,
                 title = "通知与中枢",
                 tint = SectionTint.Auto,
-                summary = "后台提醒 · 审批/提问/完成/团队",
+                summary = "后台提醒 · 审批 / 完成 / 团队",
                 expanded = app.shell.settingsOpen == "notify",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "notify") "" else "notify" },
             ) {
@@ -963,7 +1078,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     }
                 }
             }
-
+            }
+            if (catShow("ai", "语音 输入 朗读 转写 麦克风 asr 识别 离线")) {
             SettingSection(
                 icon = Icons.Outlined.Mic,
                 title = "语音",
@@ -1089,25 +1205,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     )
                 }
             }
-
-            SettingSection(
-                icon = Icons.Outlined.Palette,
-                title = "主题外观",
-                tint = SectionTint.Look,
-                summary = "预设/颜色/栏板玻璃/文字布局，实时生效",
-                expanded = app.shell.settingsOpen == "theme",
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "theme") "" else "theme" },
-            ) {
-                ThemeSection(app)
             }
-
-            JGroupLabel("任务与能力")
-
+            if (catShow("agent", "自动化 定时 任务 授权 计划 schedule")) {
             SettingSection(
                 icon = Icons.Outlined.Schedule,
                 title = "自动化",
                 tint = SectionTint.Auto,
-                summary = "${schedList.size} 个定时任务 · 到点自动跑",
+                summary = "${schedList.size} 个定时任务 · ${allowList.size} 条永久授权",
                 expanded = app.shell.settingsOpen == "auto",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
             ) {
@@ -1199,37 +1303,26 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 JHint("「逐字命令」只在命令一字不差时才自动通过，改一个字符就会重新弹窗确认。逐字命令最多存 40 条，超出会自动淘汰最早的。")
             }
             }
-
-            SettingSection(
+            }
+            if (catShow("agent", "能力 工具 团队 技能 记忆 mcp 文件 回滚")) {
+            JumpSection(
                 icon = Icons.Outlined.Extension,
-                title = "能力与工具",
+                title = "工具与能力",
                 tint = SectionTint.Runtime,
-                summary = "${app.registry.specs.size} 个工具 · ${mcpList.size} 个 MCP · 团队、技能与记忆",
-                expanded = app.shell.settingsOpen == "tools",
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "tools") "" else "tools" },
-            ) {
-                JCard {
-                    JListRow(
-                        title = "工具、团队与技能",
-                        subtitle = "能力概览 · 界面操作 · 脚本库 · 角色 · 团队与 Git · 文件管理 · 改动回滚 · 技能与记忆 · MCP",
-                        trailing = { Text("›", color = TextDim, fontSize = 18.sp) },
-                        onClick = onOpenTools,
-                    )
-                }
+                summary = "${app.registry.specs.size} 个工具 · ${mcpList.size} 个 MCP · 团队与技能",
+                onClick = onOpenTools,
+            )
             }
 
-            JGroupLabel("设备与数据")
-
-            BuildEnvSection(app = app)
-
-                /* Git 分支隔离 + GitHub 远程协作合并成一个可展开分区：默认收起，
-                   点标题行原地展开才见两个开关，避免一进设置就两坨开关堆屏。
-                   图标用分支树 AccountTree，贴切「切分支/隔离」语义 */
+            if (catShow("device", "linux 环境 构建 jdk gradle sdk proot rootfs 工具")) {
+                BuildEnvSection(app = app)
+            }
+            if (catShow("device", "权限 无障碍 悬浮 胶囊 自动回到 对话页 日历 定位")) {
             SettingSection(
                 icon = Icons.Outlined.Security,
                 title = "权限",
                 tint = SectionTint.Data,
-                summary = if (a11yOff) "$granted/${perms.size} 项已开 · 无障碍未开，界面操作不可用"
+                summary = if (a11yOff) "$granted/${perms.size} 项已开启 · 无障碍未开"
                           else "$granted/${perms.size} 项已开启",
                 warn = a11yOff,
                 expanded = app.shell.settingsOpen == "perm",
@@ -1355,12 +1448,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     )
                 }
             }
-
+            }
+            if (catShow("device", "备份 导出 导入 恢复 迁移")) {
             SettingSection(
                 icon = Icons.Outlined.Folder,
                 title = "备份",
                 tint = SectionTint.Data,
-                summary = "导出/导入整机会话与模型配置（非代码回退）",
+                summary = "导出 / 导入会话与模型配置",
                 expanded = app.shell.settingsOpen == "backup",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
             ) {
@@ -1390,7 +1484,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     }
                 }
             }
-
+            }
+            if (catShow("ai", "生图 生视频 图片 视频 图像 image video")) {
             SettingSection(
                 icon = Icons.Outlined.Image,
                 title = "生图与生视频",
@@ -1406,15 +1501,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             ) {
                 MediaSection(app)
             }
-
-                /* 运行与诊断：评测报告 + 原始日志两个出口。
-                   以前要回答「机枢跑得好不好」只能翻 engine.log 肉眼数，或靠截图对比；
-                   出问题也只能口述「刚才断了」。这里把「结论」和「证据」分开导出。 */
+            }
+            if (catShow("device", "运行 诊断 评测 日志 排查 报告")) {
                 SettingSection(
                     icon = Icons.Outlined.Description,
                     title = "运行与诊断",
                     tint = SectionTint.Core,
-                    summary = "导出评测报告与原始日志，用于复盘和排查",
+                    summary = "评测报告 · 原始日志",
                     expanded = app.shell.settingsOpen == "diag",
                     onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "diag") "" else "diag" },
                 ) {
@@ -1434,9 +1527,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         JHint("文件落在 /sdcard/Download/JiShu/，可用文件管理器直接取走。")
                     }
                 }
-
-                /* 关于置底：版本/隐私信息放在所有设置项之后，符合用户预期 */
-                JGroupLabel("关于")
+                }
+                if (catShow("about", "关于 版本 更新 作者 发布 公告 检查")) {
                 JCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(shape = RoundedCornerShape(12.dp), color = AccentSoft, modifier = Modifier.size(40.dp)) {
@@ -1471,6 +1563,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         verName = verName,
                         onShowChangelog = { showChangelog = true },
                     )
+                }
                 }
 
                 JHint("以上设置改完立即生效并自动保存，无需点保存。")
@@ -2443,14 +2536,23 @@ private fun SettingSection(
                         color = if (warn) Warn else TextMain,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         summary,
                         color = if (warn) Warn else TextDim,
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
+                }
+                if (warn) {
+                    // 需要处理的状态用独立小标签标出，不再只靠整张卡的文字变色提醒
+                    JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
+                    Spacer(Modifier.width(6.dp))
                 }
                 Icon(
                     if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -2467,6 +2569,60 @@ private fun SettingSection(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content,
+            )
+        }
+    }
+}
+
+/** 管理中心里「直达功能页」的入口卡：和 SettingSection 同一套视觉，但不展开，点一下直接跳转。 */
+@Composable
+private fun JumpSection(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    tint: Color,
+    onClick: () -> Unit,
+) {
+    JCard(
+        pad = 10.dp,
+        gap = 0.dp,
+        border = Line,
+        onClick = onClick,
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                shape = RoundedCornerShape(11.dp),
+                color = tint.copy(alpha = 0.12f),
+                modifier = Modifier.size(36.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
+                }
+            }
+            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                Text(
+                    title,
+                    color = TextMain,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    summary,
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                null,
+                tint = TextDim,
+                modifier = Modifier.size(20.dp),
             )
         }
     }
@@ -2658,9 +2814,9 @@ private fun BuildEnvSection(app: AppState) {
                 tint = SectionTint.Runtime,
         summary = when {
             running -> "下载/安装中 $pct% · $detail"
-            buildToolsReady -> "构建工具已就位 · JDK21/Gradle8.5/SDK34"
-            ready == true -> "基础环境已就绪 · 下一步安装基础工具"
-            ready == false -> "未安装 · 点下面安装基础环境"
+            buildToolsReady -> "已就绪 · 可编译 APK"
+            ready == true -> "基础环境就绪 · 待装构建工具"
+            ready == false -> "未安装 · 可在线下载"
             else -> "检测中…"
         },
         warn = ready == false && !running,

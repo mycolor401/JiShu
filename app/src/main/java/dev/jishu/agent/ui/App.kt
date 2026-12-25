@@ -94,7 +94,10 @@ fun JiShuApp(state: AppState) {
             drawerState.isOpen -> scope.launch { drawerState.close() }
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
             // 设置页的分区展开态先收起，再弹栈（「展开的一层」优先于「返回上一页」）。
-            nav.current == Screen.Settings && state.shell.settingsOpen.isNotEmpty() -> state.shell.settingsOpen = ""
+            nav.current == Screen.Settings && (state.shell.settingsOpen.isNotEmpty() || state.envOpenEnv) -> {
+                state.shell.settingsOpen = ""
+                state.envOpenEnv = false
+            }
             nav.canGoBack -> nav.back()
             // 正在工作：不直接退，先问一句。放在最后一道口子上。
             state.turn.busy -> askExitWhileBusy = true

@@ -19,6 +19,9 @@ class UiShellState {
     /** 设置页当前展开的分区 id（空=全收起） */
     var settingsOpen by mutableStateOf("")
 
+    /** 管理中心当前分类（ai / agent / general / device / about）；从子页返回时保留，不用重新找 */
+    var settingsTab by mutableStateOf("ai")
+
     /** 能力页当前展开的分区 id */
     var toolsExpanded by mutableStateOf<String?>(null)
 
