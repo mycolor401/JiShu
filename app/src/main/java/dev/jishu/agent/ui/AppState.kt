@@ -1340,6 +1340,20 @@ class AppState(val ctx: Context) {
         }
     }
 
+    /** 任务审查页：读分支相对 main 的 unified diff 原文（IO，回主线程回调）。 */
+    fun loadTaskDiffText(projectDir: String, branch: String, cb: (String) -> Unit) {
+        if (branch.isBlank()) { cb(""); return }
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rt = runtime()
+                    gitRepo.diff(rt, projectDir, branch).stdout.substringBefore("===GIT_RC=")
+                }.getOrDefault("")
+            }
+            cb(text)
+        }
+    }
+
     /** 读当前冲突文件列表(git diff --name-only --diff-filter=U)，有冲突则落 teamConflict。 */
     fun loadTeamConflicts(taskId: String, projectDir: String, branch: String) {
         scope.launch { loadTeamConflictsNow(taskId, projectDir, branch) }
@@ -1577,9 +1591,114 @@ class AppState(val ctx: Context) {
     /** 最近一条发过系统通知的提问 id：提问结束（回答/跳过/超时/中止）时据此撤通知 */
     private var lastAskNotifyId = 0L
 
+    /* ---------------- P2：临时会话 / 朗读 / 文档批注 / 任务审查 ---------------- */
+
+    /** 本进程创建过的临时会话 id。临时会话不进列表，用内存集合判断最直接。 */
+    private val ephemeralIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** 当前打开的会话是否临时会话（Header 副标题显示「临时 · 不保存」） */
+    var currentEphemeral by mutableStateOf(false)
+        private set
+
+    private fun isEphemeralId(sid: Long): Boolean = sid > 0L && ephemeralIds.contains(sid)
+
+    /** 系统 TTS（朗读）。初始化失败静默降级，speak 返回 false。 */
+    private val tts = dev.jishu.agent.core.Tts(ctx)
+
+    /** 正在朗读的文本（空串 = 没在读）。消息图标条据此切换喇叭/停止图标。 */
+    var speakingText by mutableStateOf("")
+        private set
+
+    /** 点消息喇叭：同一段再点停止；换一段先停旧的（Tts 内部 QUEUE_FLUSH 也会停）。 */
+    fun toggleSpeak(text: String) {
+        val plain = text.trim()
+        if (plain.isEmpty()) return
+        if (speakingText == plain) {
+            stopSpeaking()
+            return
+        }
+        stopSpeaking()
+        val started = tts.speak(plain) {
+            if (speakingText == plain) speakingText = ""
+        }
+        if (started) {
+            speakingText = plain
+        } else {
+            shell.notice = "朗读不可用：系统语音引擎未初始化或没有中文语音包"
+        }
+    }
+
+    fun stopSpeaking() {
+        tts.stop()
+        if (speakingText.isNotEmpty()) speakingText = ""
+    }
+
+    /** 新建临时对话：不进历史、不写记忆、不建 git 分支，离开即删。 */
+    fun newEphemeralSession() = createAndOpenSession(ephemeral = true)
+
+    /**
+     * 离开临时会话：取消它的回合、清待发队列、删库并提示。
+     * 调用方必须在 session.open(新会话) 之前调用。
+     */
+    private fun leaveEphemeralIfNeeded(leaving: Long) {
+        if (leaving <= 0L) return
+        if (!ephemeralIds.contains(leaving) && !(leaving == session.sessionId && currentEphemeral)) return
+        val jb = runningJobs[leaving]
+        if (jb?.isActive == true) {
+            jb.cancel()
+            runningJobs.remove(leaving)
+        }
+        runCatching { turnBySession[leaving]?.finishRound() }
+        pendingBySession.remove(leaving)
+        pendingUiBySession.remove(leaving)
+        runCatching { prefs.forgetScrollPos(leaving) }
+        runCatching { dev.jishu.agent.tools.FileStamps.clearSession(leaving) }
+        recentFinishes.removeAll { it.sid == leaving }
+        runCatching { repo.deleteSession(leaving) }
+        if (leaving == session.sessionId) currentEphemeral = false
+        shell.notice = "临时对话已删除"
+    }
+
+    /** 打开文档全屏阅读浮层（正文 ≥800 字或含二级标题时由消息菜单触发）。 */
+    fun openDocReader(text: String, messageIndex: Int = -1) {
+        if (text.isBlank()) return
+        val heading = text.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("#") }
+            ?.trimStart('#')?.trim()?.takeIf { it.isNotBlank() }
+        val title = (heading ?: (titleOf(session.sessionId) + " · 回复")).take(40)
+        shell.docRequest = dev.jishu.agent.core.DocRequest(
+            title = title,
+            markdown = text,
+            sessionId = session.sessionId,
+            messageIndex = messageIndex,
+        )
+    }
+
+    /** DocReader「发给机枢」：把批注拼成【文档批注】草稿注入输入框，切回原会话的对话页。 */
+    fun sendDocAnnotations(req: dev.jishu.agent.core.DocRequest, annotations: List<dev.jishu.agent.core.Annotation>) {
+        if (annotations.isEmpty()) return
+        val draft = dev.jishu.agent.core.AnnotationFormat.format(req.title, annotations)
+        shell.docRequest = null
+        stopSpeaking()
+        if (req.sessionId > 0L && req.sessionId != session.sessionId) {
+            switchSession(req.sessionId)
+        }
+        composer.chatInput = if (composer.chatInput.isBlank()) draft else composer.chatInput.trimEnd() + "\n\n" + draft
+        shell.tabRequest = 0
+        shell.notice = "已把 " + annotations.size + " 条批注填入输入框"
+    }
+
+    /** 打开任务审查子页（tab 9）：通知、中枢卡片、能力页团队行都走这里。 */
+    fun openTaskReview(taskId: String) {
+        if (taskId.isBlank()) return
+        refreshTeamTasks()
+        shell.reviewTaskId = taskId
+        shell.tabRequest = 9
+    }
+
     /** 会话标题（列表缓存优先；空 / 找不到回落「未命名会话」）。 */
     fun titleOf(sid: Long): String {
         val id = if (sid > 0L) sid else session.sessionId
+        if (id == session.sessionId && currentEphemeral) return "临时对话"
         val t = sessionMetas.firstOrNull { it.id == id }?.title
         return t?.takeIf { it.isNotBlank() } ?: "未命名会话"
     }
@@ -1593,18 +1712,25 @@ class AppState(val ctx: Context) {
         shell.tabRequest = 0
     }
 
-    /** 打开能力页的团队看板（P1 阶段团队通知/卡片的落点；P3 改为任务审查子页） */
+    /**
+     * 团队任务的落点：带 taskId 进任务审查子页（tab 9）；
+     * 不带 taskId（如中枢「新建团队」）仍落到能力页的团队看板。
+     */
     fun openTeamBoard(taskId: String = "") {
+        if (taskId.isNotBlank()) {
+            openTaskReview(taskId)
+            return
+        }
         shell.toolsExpanded = "team"
         refreshTeamTasks()
         shell.tabRequest = 2
     }
 
-    /** 点击通知的深链入口：teamId → 团队看板；sessionId → 对应会话（不存在则只回对话页） */
+    /** 点击通知的深链入口：teamId → 任务审查子页；sessionId → 对应会话（不存在则只回对话页） */
     fun openFromNotification(sessionId: Long, teamId: String) {
         scope.launch(Dispatchers.Main) {
             if (teamId.isNotBlank()) {
-                openTeamBoard(teamId)
+                openTaskReview(teamId)
                 return@launch
             }
             if (sessionId > 0L) {
@@ -1653,7 +1779,7 @@ class AppState(val ctx: Context) {
                 updatedAt = t.updatedAt,
             )
         }
-        val busy = busySessions().mapNotNull { sid ->
+        val busy = busySessions().filterNot { isEphemeralId(it) }.mapNotNull { sid ->
             val t = turnBySession[sid] ?: return@mapNotNull null
             dev.jishu.agent.core.TurnSnap(
                 sid = sid,
@@ -2158,6 +2284,8 @@ class AppState(val ctx: Context) {
         loading = true
         scope.launch {
             val boot = withContext(Dispatchers.IO) {
+                // 启动清理：上个进程残留的临时会话（含消息/任务/用量）先删掉，绝不恢复
+                runCatching { repo.purgeEphemeral() }
                 runCatching {
                     // 优先恢复「上次停留」的会话，而不是「最近更新」的那个：
                     // 切到旧会话后回桌面、进程被回收，重开时按 updated_at 会跳到别的会话。
@@ -2657,12 +2785,25 @@ class AppState(val ctx: Context) {
         shell.notice = "已把第 ${index + 1} 步标记为${state.label}"
     }
 
-    fun newSession() {
-        // 不打断旧会话：回合照旧跑完并落库，只是界面不再显示它的实时事件。
-        // 排队队列按会话隔离（syncClearPending 只清当前会话），也不会串台。
-        val newId = repo.createSession("新会话")
+    fun newSession() = createAndOpenSession(ephemeral = false)
+
+    /** 新建普通/临时会话的共用实现。临时会话不进历史、不建 git 分支、离开即删。 */
+    private fun createAndOpenSession(ephemeral: Boolean) {
+        // 离开临时会话时先删掉它（含未跑完的回合 / 待发队列）
+        val leaving = session.sessionId
+        if (leaving > 0L && isEphemeralId(leaving)) leaveEphemeralIfNeeded(leaving)
+        stopSpeaking()
+        val newId = runCatching {
+            repo.createSession(if (ephemeral) "临时对话" else "新会话", ephemeral = ephemeral)
+        }.getOrDefault(-1L)
+        if (newId <= 0L) {
+            shell.notice = "新建会话失败"
+            return
+        }
+        if (ephemeral) ephemeralIds.add(newId)
         session.open(newId)
-        prefs.lastSessionId = newId
+        currentEphemeral = ephemeral
+        if (!ephemeral) prefs.lastSessionId = newId
         // 新会话是空的：没有可恢复的位置，清掉待恢复项并回到「跟随最新」的默认态
         shell.clearRestoreScroll()
         shell.followBottom = true
@@ -2682,8 +2823,12 @@ class AppState(val ctx: Context) {
         // 放行表按会话分桶（AgentEngine.allowedBySession）：新会话是一张空表，
         // 不必也不该清全局——并行会话里别人的放行不能被新建会话清掉。
         refreshSessions()
-        // 异步从 main 切分支 + 复制完整工作副本并回写 branch/workdir，不卡新建对话交互
-        scope.launch(Dispatchers.IO) { prepareBranchWorkspace(newId) }
+        if (ephemeral) {
+            shell.notice = "已进入临时对话：不进历史、不写记忆，离开即删除"
+        } else {
+            // 异步从 main 切分支 + 复制完整工作副本并回写 branch/workdir，不卡新建对话交互
+            scope.launch(Dispatchers.IO) { prepareBranchWorkspace(newId) }
+        }
     }
 
     fun switchSession(id: Long) {
@@ -2707,6 +2852,9 @@ class AppState(val ctx: Context) {
                 prefs.forgetScrollPos(leaving)
             }
         }
+        // P2 临时会话：离开即删（含消息/任务/用量），并提示
+        if (isEphemeralId(leaving)) leaveEphemeralIfNeeded(leaving)
+        stopSpeaking()
         // 切会话的落点由 Prefs 里的阅读位置决定：
         // 上次停在中间（看历史看到一半）就滚回原处，停在底部或没有记录就跳底看最新。
         // 两者互斥：requestRestoreScroll 会把 jumpToBottomSessionId 撤掉，
@@ -2723,7 +2871,9 @@ class AppState(val ctx: Context) {
         // 引擎的落库都带 session.sessionId，各会话互不干扰；界面事件由 launchTurn 里
         // 「sid == session.sessionId」过滤，后台会话跑完切回来 reload 就能看到。
         session.open(id)
-        prefs.lastSessionId = id
+        currentEphemeral = isEphemeralId(id)
+        // 临时会话不写入 lastSessionId：进程被杀后启动清理会删掉它，恢复时仍回到上一个普通会话
+        if (!currentEphemeral) prefs.lastSessionId = id
         /*
          * 这里不再清任何在跑痕迹。
          *
@@ -2780,7 +2930,11 @@ class AppState(val ctx: Context) {
                 "与 ${chars.characters.firstOrNull { it.id == roleId }?.name ?: "角色"} 的对话",
                 characterId = roleId,
             )
+        val leavingChar = session.sessionId
+        if (isEphemeralId(leavingChar)) leaveEphemeralIfNeeded(leavingChar)
+        stopSpeaking()
         session.open(sid)
+        currentEphemeral = false
         prefs.lastSessionId = sid
         // turn 按会话分桶，切过去自动是目标会话那一份，无需清理（同 switchSession）
         engine.currentCharacterId = roleId
@@ -2894,11 +3048,14 @@ class AppState(val ctx: Context) {
      */
     private fun autoExtractMemory(sid: Long) {
         if (sid <= 0L || !prefs.autoMemoryExtract) return
+        // 临时会话不写长期记忆（双保险：引擎侧已过滤 memory 工具）
+        if (isEphemeralId(sid)) return
         val now = System.currentTimeMillis()
         if (now - (lastMemoryExtractAt[sid] ?: 0L) < MEMORY_EXTRACT_COOLDOWN_MS) return
         scope.launch(Dispatchers.IO) {
             val bindings = runCatching { repo.sessionBindings(sid) }.getOrNull() ?: return@launch
             if (!bindings.exists || bindings.characterId.isNotBlank()) return@launch
+            if (runCatching { repo.isEphemeral(sid) }.getOrDefault(false)) return@launch
 
             val msgs = runCatching { repo.loadMessages(sid) }.getOrDefault(emptyList())
             val lastId = lastMemoryExtractMsgId[sid] ?: 0L
@@ -3328,8 +3485,10 @@ class AppState(val ctx: Context) {
         // 先清 git：分支对话删除时同步移除 worktree 副本和分支，避免孤儿目录/分支占空间
         cleanupSessionGit(id)
         repo.deleteSession(id)
+        ephemeralIds.remove(id)
         refreshSessions()
         if (id == session.sessionId) {
+            currentEphemeral = false
             // 删除后落到最近更新的那个会话。用 LIMIT 1 的轻量查询，
             // 不必像原来那样把全部会话连消息数查出来再取第一个。
             val next = repo.latestSessionId()
@@ -3805,7 +3964,7 @@ class AppState(val ctx: Context) {
             resetStream()
             session.messages.add(UiMessage(Role.ASSISTANT, "已手动停止这一轮", note = "已手动停止"))
             // 手动停止也记入中枢「最近完成」（弱色标记「已停止」），但不发完成通知
-            runCatching {
+            if (!isEphemeralId(cur)) runCatching {
                 recordFinish(
                     dev.jishu.agent.core.FinishSnap(
                         sid = cur,
@@ -3851,6 +4010,8 @@ class AppState(val ctx: Context) {
     private fun launchTurn(flow: kotlinx.coroutines.flow.Flow<AgentEvent>) {
         // 记住这一回合属于哪个会话：切会话后 handleEvent 不该再往当前界面写别人的内容
         val sid = session.sessionId
+        // 临时会话标记在回合开始时抓一次：离开即删后 DB 行已不存在，收尾逻辑仍要知道它是临时会话
+        val ephemeralTurn = isEphemeralId(sid)
         // 状态写在「这个会话自己的」TurnState 上，不是全局那一份。
         // 这样用户切去别的会话再切回来，busy / 轮次 / 起始时间 / 正在跑的工具都还在。
         val t = turnFor(sid)
@@ -3942,10 +4103,12 @@ class AppState(val ctx: Context) {
                     val started = t.turnStartedAt
                     val dur = if (started > 0L) (endedAt - started).coerceAtLeast(0L) else 0L
                     val ok = !t.lastFailed
-                    val summary = dev.jishu.agent.core.NotifyPolicy.oneLine(t.lastReply, 80)
+                    val replyFull = t.lastReply
+                    val summary = dev.jishu.agent.core.NotifyPolicy.oneLine(replyFull, 80)
                     runningJobs.remove(sid)
                     t.finishRound()
-                    runCatching {
+                    // 临时会话不进中枢「最近完成」，也不发回合完成通知（点通知也找不到会话）
+                    if (!ephemeralTurn) runCatching {
                         // 最近完成（内存环形记录，上限 20）
                         recordFinish(
                             dev.jishu.agent.core.FinishSnap(
@@ -3975,6 +4138,15 @@ class AppState(val ctx: Context) {
                                 startedAt = started,
                             )
                         }
+                    }
+                    // 自动朗读：整轮正常结束且仍停留在这个会话时，把最终回复交给 TTS
+                    if (!ephemeralTurn && ok && sid == session.sessionId && prefs.voiceAutoSpeak && replyFull.isNotBlank()) {
+                        stopSpeaking()
+                        val plain = replyFull.trim()
+                        val startedSpeak = tts.speak(plain) {
+                            if (speakingText == plain) speakingText = ""
+                        }
+                        if (startedSpeak) speakingText = plain
                     }
                     // 自动返航兜底：整轮结束时人还留在工具带去的那个 App 里，回对话页。
                     // 只对「正看着的会话」做：后台会话的回合结束不该把用户从当前页面抢走。
@@ -4007,8 +4179,8 @@ class AppState(val ctx: Context) {
                      * 成本控制：素材封顶 2400 字、输出上限 12 字，且只在标题仍是默认值时发请求；
                      * 模型失败/断网时自动退回字符串规则，绝不让会话停在「新会话」。
                      */
-                    runCatching { autoTitleFromFirstUser(sid) }
-                    // 记忆宫殿·自动沉淀：与起名同一时机（库里已有完整一轮），内部自带全部闸门
+                    if (!ephemeralTurn) runCatching { autoTitleFromFirstUser(sid) }
+                    // 记忆宫殿·自动沉淀：与起名同一时机（库里已有完整一轮），内部自带全部闸门（含临时会话跳过）
                     runCatching { autoExtractMemory(sid) }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
                     refreshSessions()
@@ -4450,6 +4622,8 @@ class AppState(val ctx: Context) {
     }
 
     fun dispose() {
+        runCatching { stopSpeaking() }
+        runCatching { tts.shutdown() }
         job?.cancel()
         scope.cancel()
     }

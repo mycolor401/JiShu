@@ -283,6 +283,8 @@ internal fun Composer(
     atts: List<Attachment>,
     onRemove: (Int) -> Unit,
     onAdd: () -> Unit,
+    /** 点麦克风开始语音输入；null 表示该调用点不显示语音按钮 */
+    onVoice: (() -> Unit)? = null,
     /** 发送时会带上当前输入框文本（组件自己持有编辑缓冲，不依赖已回写的 value） */
     onSend: (String) -> Unit,
     onPreviewImage: (String) -> Unit = {},
@@ -445,6 +447,23 @@ internal fun Composer(
                             tint = TextSub,
                             modifier = Modifier.size(21.dp),
                         )
+                    }
+                    if (onVoice != null) {
+                        Box(
+                            Modifier
+                                .padding(start = 1.dp, top = 2.dp)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .clickable { onVoice() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                Icons.Outlined.Mic,
+                                contentDescription = "语音输入",
+                                tint = TextSub,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                     // 模型 / 思考不再套背景胶囊：直接是「文字 + ▾」，
                     // 融进输入框这一行，视觉上属于输入区而不是三个独立控件。

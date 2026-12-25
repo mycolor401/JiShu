@@ -1190,7 +1190,7 @@ private fun TeamStatusChip(status: String) {
 
 /** 单个任务行：标题/类型/分支/重试 + 结果摘要 + 审查操作。 */
 @Composable
-private fun TeamTaskRow(task: TeamTask, app: AppState, showDetail: (TeamTask) -> Unit) {
+private fun TeamTaskRow(task: TeamTask, app: AppState) {
     Column(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
@@ -1211,9 +1211,7 @@ private fun TeamTaskRow(task: TeamTask, app: AppState, showDetail: (TeamTask) ->
         }
         // 操作：待审查才能合并/打回；运行中/排队中能停；任何非终态可删
         Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (task.branch.isNotBlank()) {
-                JButton("详情", small = true, kind = JBtn.Ghost) { showDetail(task) }
-            }
+            JButton("审查", small = true, kind = JBtn.Ghost) { app.openTaskReview(task.id) }
             if (task.status == TeamTask.STATUS_REVIEWED) {
                 JButton("合并", small = true, kind = JBtn.Primary) { app.mergeTeamTask(task.id) }
                 JButton("打回重做", small = true, kind = JBtn.Secondary) { app.reworkTeamTask(task.id) }
@@ -1343,8 +1341,7 @@ private fun TeamSection(
 ) {
     val prefs = app.prefs
     val profiles = prefs.profiles
-    // 子任务详情 / 冲突文件裁决弹层(状态放 Section 内：卡片滚出屏幕时 Dialog 不该被带走)
-    var teamDetailTask by remember { mutableStateOf<TeamTask?>(null) }
+    // 冲突文件裁决弹层(状态放 Section 内：卡片滚出屏幕时 Dialog 不该被带走)
     var teamConflictFile by remember { mutableStateOf<String?>(null) }
 
     // 进 Section 刷一次任务列表；项目/会话变了再刷
@@ -1428,7 +1425,7 @@ private fun TeamSection(
             JHint("还没有任务。点「+ 新派遣」，或直接在对话里让我派遣团队（我会调用 dispatch_team 工具）。")
         } else {
             app.teamTasks.forEach { t ->
-                TeamTaskRow(t, app, showDetail = { teamDetailTask = it })
+                TeamTaskRow(t, app)
                 if (t != app.teamTasks.last()) Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
             }
         }
@@ -1590,11 +1587,6 @@ private fun TeamSection(
         TeamDispatchDialog(app) { onShowDispatch(false) }
     }
 
-    // 子任务详情：分支相对 main 的改动统计 + 提交记录(异步加载)
-    teamDetailTask?.let { t ->
-        TeamTaskDetailDialog(app, t) { teamDetailTask = null }
-    }
-
     // 冲突文件三方 diff + 用我的/用它的
     val cf = teamConflictFile
     if (cf != null && conflict != null) {
@@ -1602,72 +1594,3 @@ private fun TeamSection(
     }
 }
 
-/** 子任务详情弹层：git diff --stat main...branch + git log，IO 加载完再渲染。 */
-@Composable
-private fun TeamTaskDetailDialog(app: AppState, task: TeamTask, onClose: () -> Unit) {
-    var text by remember { mutableStateOf("加载中…") }
-    LaunchedEffect(task.id) { app.loadTaskDiff(task.projectDir, task.branch) { text = it } }
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        title = { Text("子任务改动：${task.title}", fontSize = 15.sp) },
-        text = {
-            Box(Modifier.heightIn(min = 120.dp, max = 420.dp).verticalScroll(rememberScrollState())) {
-                Text(text, color = TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("关闭", color = TextDim) } },
-    )
-}
-
-/** 冲突文件三方 diff：base/ours/theirs 三段，底部"用我的/用它的"直接 checkout+add。 */
-@Composable
-private fun TeamConflictFileDialog(app: AppState, projectDir: String, file: String, onClose: () -> Unit) {
-    var base by remember { mutableStateOf("加载中…") }
-    var ours by remember { mutableStateOf("") }
-    var theirs by remember { mutableStateOf("") }
-    var tab by remember { mutableStateOf(0) }
-    LaunchedEffect(file) {
-        app.loadConflictStages(projectDir, file) { b, o, t -> base = b; ours = o; theirs = t }
-    }
-    val titles = listOf("基准 base", "我的 ours", "它的 theirs")
-    val bodies = listOf(base, ours, theirs)
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        title = { Text("冲突：$file", fontSize = 15.sp) },
-        text = {
-            Column {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    titles.forEachIndexed { i, t ->
-                        Box(Modifier.clickable { tab = i }) {
-                            JChip(t, if (tab == i) AccentDeep else TextSub, if (tab == i) AccentSoft else CardAlt)
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Box(Modifier.heightIn(min = 120.dp, max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text(
-                        bodies[tab].take(20000),
-                        color = TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    JButton("取消", small = true, kind = JBtn.Ghost, onClick = onClose)
-                    JButton(
-                        "用它的", small = true, kind = JBtn.Secondary,
-                        modifier = Modifier.padding(start = 8.dp),
-                        onClick = { app.resolveConflict(file, "theirs") { onClose() } },
-                    )
-                    JButton(
-                        "用我的", small = true, kind = JBtn.Primary,
-                        modifier = Modifier.padding(start = 8.dp),
-                        onClick = { app.resolveConflict(file, "ours") { onClose() } },
-                    )
-                }
-            }
-        },
-        confirmButton = {},
-    )
-}

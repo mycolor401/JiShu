@@ -154,6 +154,17 @@ class AgentEngine(
      */
     private val memorySnap = java.util.concurrent.ConcurrentHashMap<Long, String>()
 
+    /** 临时会话标记缓存：会话 ephemeral 属性不可变，按 sid 记一次即可。 */
+    private val ephemeralCache = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
+
+    /** 该会话是否临时会话（临时会话不注入记忆、不给 memory 工具、不写记忆）。 */
+    private fun isEphemeralSession(sessionId: Long): Boolean {
+        if (sessionId <= 0L) return false
+        return ephemeralCache.getOrPut(sessionId) {
+            runCatching { repo.isEphemeral(sessionId) }.getOrDefault(false)
+        }
+    }
+
     /** 取本会话的记忆快照；没有就按当前记忆生成一份。 */
     private fun memoryDigestFor(sessionId: Long): String =
         memorySnap.getOrPut(sessionId) { memory.promptDigest() }
@@ -322,10 +333,11 @@ class AgentEngine(
         val brief = teamTaskBrief
         // 记忆快照进 key：同一会话快照不变 → 缓存照常命中（前缀稳定、Provider 缓存不破）；
         // 快照被刷新（压缩后 / 设置页改过）→ key 变 → 重建一次，模型看到新记忆。
-        val mem = memoryDigestFor(sessionId)
-        val key = "$epoch|$sessionId|$charId|${brief.length}|${mem.hashCode()}"
+        val ephemeral = isEphemeralSession(sessionId)
+        val mem = if (ephemeral) "" else memoryDigestFor(sessionId)
+        val key = "$epoch|$sessionId|$charId|${brief.length}|${mem.hashCode()}|eph=$ephemeral"
         promptCache[key]?.let { return it }
-        val built = buildSystemPrompt(charId, mem)
+        val built = buildSystemPrompt(charId, mem, ephemeral)
         promptCache[key] = built
         return built
     }
@@ -373,7 +385,7 @@ class AgentEngine(
      * 拼系统提示词。角色 id 由调用方传入（来自 [systemPrompt] 的按会话解析），
      * 不再直接读全局字段，否则并行会话会串角色。
      */
-    private fun buildSystemPrompt(charId: String, mem: String): String {
+    private fun buildSystemPrompt(charId: String, mem: String, ephemeral: Boolean = false): String {
         val sb = StringBuilder()
         // 破甲模式放最前面：模型对系统提示的开头最敏感，放在 90-user-extras 层里
         // 会被前面「纪律」「先确认」那些层压住，实测表现为"开了跟没开一样"。
@@ -393,6 +405,9 @@ class AgentEngine(
         if (roleMode) {
             sb.append("\n\n").append(roleBlock)
             sb.append("\n\n【角色模式·最高优先级】你就是上面的角色，始终以该角色的身份、性格、说话方式回应，禁止自称「机枢」或 AI 助手，禁止跳出角色。你运行在 Android 手机本地，可调用下面的工具能力帮用户完成任务。")
+        }
+        if (ephemeral) {
+            sb.append("\n\n【临时对话】这是临时会话：不保留到历史列表，离开即删除。不要把本次内容写入长期记忆，也不要调用 memory 工具记录任何东西。")
         }
         // 运行环境层 + 动态设备数据
         sb.appendLayer(ctx, "10-environment", FALLBACK_ENV_HEADER)
@@ -657,7 +672,7 @@ class AgentEngine(
             compactThreshold = prefs.compactThreshold,
             tokenBudget = tokenBudget,
             realPromptTokens = realPromptTokens,
-            fixedTokens = estimateTokens(systemPrompt(sessionId)) + toolSpecsTokens(),
+            fixedTokens = estimateTokens(systemPrompt(sessionId)) + toolSpecsTokens(sessionId),
             forceTargetTokens = forceTargetTokens,
         )
         if (plan == null) {
@@ -717,12 +732,16 @@ class AgentEngine(
      *
      * 每轮重算（不缓存）：MCP 服务器连上/断开、运行期补注册后，工具要能立刻增减。
      */
-    private fun activeSpecs(): List<ToolSpec> =
-        if (bannedTools.isEmpty()) registry.specs
-        else registry.specs.filterNot { it.name in bannedTools }
+    private fun activeSpecs(sessionId: Long = 0L): List<ToolSpec> {
+        val ephemeral = isEphemeralSession(sessionId)
+        if (bannedTools.isEmpty() && !ephemeral) return registry.specs
+        return registry.specs.filterNot { s ->
+            s.name in bannedTools || (ephemeral && s.name == "memory")
+        }
+    }
 
     /** 全部工具定义的 token 估算：这部分每轮都随请求发出去，必须算进预算 */
-    private fun toolSpecsTokens(): Int = activeSpecs().sumOf { s ->
+    private fun toolSpecsTokens(sessionId: Long = 0L): Int = activeSpecs(sessionId).sumOf { s ->
         estimateTokens(s.name) + estimateTokens(s.description) + estimateTokens(s.schema.toString()) + 12
     }
 
@@ -1067,10 +1086,10 @@ class AgentEngine(
             var finMeta: StreamEvent.Finished? = null
 
             // 每轮重算工具集：MCP 连上/断开、运行期补注册后自动增减，无需重启
-            val specs = activeSpecs()
+            val specs = activeSpecs(sessionId)
             Log.d(
                 "AgentEngine",
-                "tools=${specs.size}/${registry.specs.size} specTokens=${toolSpecsTokens()} " +
+                "tools=${specs.size}/${registry.specs.size} specTokens=${toolSpecsTokens(sessionId)} " +
                     "sysTokens=${estimateTokens(systemPrompt(sessionId))}",
             )
             // 破甲状态写进引擎日志：开关到底有没有生效，用户不该靠猜。
@@ -1533,7 +1552,7 @@ class AgentEngine(
             // 规则命中 → 默认软提醒/硬暂停；语义跑偏信号(死磕/无进展)且开了专家精判时，
             // 先调一次专家模型精细判断，避免规则误伤（专家说在轨就不打扰，说卡死就直接停）。
             if (supervisor != null && executed.isNotEmpty()) {
-                val ctxTokens = estimateHistoryTokens(history) + estimateTokens(systemPrompt(sessionId)) + toolSpecsTokens()
+                val ctxTokens = estimateHistoryTokens(history) + estimateTokens(systemPrompt(sessionId)) + toolSpecsTokens(sessionId)
                 var pauseMsg: String? = null
                 for (k in executed.indices) {
                     val r = executed[k]

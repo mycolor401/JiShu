@@ -340,6 +340,15 @@ data class QuickCommand(
          * defaults() 在用户还没写过 quick_cmds_json 时每次读取都会重新构造一遍，
          * 随机 id 会让 upsert 按 id 永远匹配不到 → 改一次开关就"复制"出一条一样的。
          */
+        const val DEEP_RESEARCH_LABEL = "深度研究"
+        const val DEEP_RESEARCH_PROMPT =
+            "请以深度研究方式完成：先列出 3–5 个研究子问题，再逐条使用 web_search / web_fetch 查证（优先一手来源），" +
+                "最后输出带 [n] 引用与来源清单的 Markdown 报告，并保存到工作目录 reports/<主题>.md。"
+
+        /** 内置「深度研究」快捷指令。id 用 stableId，保证默认列表每次构造一致。 */
+        fun deepResearch(): QuickCommand =
+            QuickCommand(id = stableId("q", DEEP_RESEARCH_LABEL), label = DEEP_RESEARCH_LABEL, content = DEEP_RESEARCH_PROMPT)
+
         fun defaults(): List<QuickCommand> = listOf(
             "看屏幕" to "看看我当前屏幕上是什么，用一句话说明。",
             "查电量" to "查一下当前电量和充电状态，顺便说明哪些应用最耗电。",
@@ -347,7 +356,7 @@ data class QuickCommand(
             "查存储" to "分析一下手机存储占用，哪些目录最大，给我可清理的建议。",
         ).map { (label, content) ->
             QuickCommand(id = stableId("q", label), label = label, content = content)
-        }
+        } + deepResearch()
     }
 }
 

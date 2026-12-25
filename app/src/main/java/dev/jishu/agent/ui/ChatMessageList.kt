@@ -76,6 +76,9 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
@@ -768,10 +771,16 @@ internal fun MessageRow(
             }
             // 正文为空时也不画操作条：没有东西可复制，图标只是噪音
             if (m.text.isNotBlank()) {
+                val actions = LocalChatActions.current
                 MsgIcons(
                     onCopy = onCopy?.let { c -> { c(m.text) } },
                     onEdit = null,
                     onRetry = onRetry,
+                    onSpeak = actions?.let { a -> { a.onSpeak(m.text) } },
+                    speakActive = actions != null && actions.speakingText == m.text.trim(),
+                    onFullscreen = actions
+                        ?.takeIf { index >= 0 && !streaming && dev.jishu.agent.core.AnnotationFormat.shouldOfferFullscreen(m.text) }
+                        ?.let { a -> { a.onOpenDoc(m.text, index) } },
                 )
             }
             // 发送时间 + 模型名（借鉴 dsh-Go）：平时只一行淡灰短时间，点一下展开完整日期与模型名
@@ -923,8 +932,14 @@ internal fun MsgIcons(
     onDelete: (() -> Unit)? = null,
     /** 从这条消息分叉出新会话（原会话完整保留，另起一条路对比问法） */
     onFork: (() -> Unit)? = null,
+    /** 朗读 / 停止朗读（null = 不显示喇叭） */
+    onSpeak: (() -> Unit)? = null,
+    speakActive: Boolean = false,
+    /** 全屏阅读 + 批注（长回复才提供） */
+    onFullscreen: (() -> Unit)? = null,
 ) {
-    if (onCopy == null && onEdit == null && onRetry == null && onDelete == null && onFork == null) return
+    if (onCopy == null && onEdit == null && onRetry == null && onDelete == null && onFork == null &&
+        onSpeak == null && onFullscreen == null) return
     // 低频操作收进「更多」，默认只露最常用的两个：
     // 原来每条消息恒定铺 4 个图标，一屏 3 条就是 12 个，实测截图里整页都是小图标，
     // 而且删除用的红色警告三角看起来像个报错。现在默认只显示 复制（+ 末条的重答），
@@ -938,9 +953,18 @@ internal fun MsgIcons(
     ) {
         if (onCopy != null) MsgIcon(Icons.Outlined.ContentCopy, "复制", onCopy)
         if (onRetry != null) MsgIcon(Icons.Outlined.Refresh, "重答", onRetry)
+        if (onSpeak != null) {
+            MsgIcon(
+                if (speakActive) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                if (speakActive) "停止朗读" else "朗读",
+                onSpeak,
+                active = speakActive,
+            )
+        }
         val secondary = listOfNotNull(
             onEdit?.let { Icons.Outlined.Edit to ("重新编辑" to it) },
             onFork?.let { Icons.Outlined.CallSplit to ("分支" to it) },
+            onFullscreen?.let { Icons.Outlined.OpenInFull to ("全屏阅读" to it) },
             onDelete?.let { Icons.Outlined.Delete to ("删除" to it) },
         )
         if (secondary.isNotEmpty()) {
@@ -1040,7 +1064,7 @@ private fun VariantArrow(left: Boolean, enabled: Boolean, onClick: (() -> Unit)?
 }
 
 @Composable
-internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
+internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
     Box(
         Modifier
             .size(26.dp)
@@ -1051,8 +1075,8 @@ internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
         Icon(
             icon,
             contentDescription = label,
-            // 统一灰色：删除是低频操作，用红色警告色会让整页看起来像在报错
-            tint = TextDim.copy(alpha = 0.8f),
+            // 统一灰色：删除是低频操作，用红色警告色会让整页看起来像在报错；朗读中用主色提示
+            tint = if (active) Accent else TextDim.copy(alpha = 0.8f),
             modifier = Modifier.size(15.dp),
         )
     }

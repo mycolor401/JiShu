@@ -28,6 +28,12 @@ class UiShellState {
     /** 切页请求：-1 表示无请求。分享进来时要跳到对话页。 */
     var tabRequest by mutableStateOf(-1)
 
+    /** 任务审查子页（tab 9）当前查看的团队任务 id */
+    var reviewTaskId by mutableStateOf("")
+
+    /** 文档全屏阅读浮层请求（null = 未打开） */
+    var docRequest by mutableStateOf<dev.jishu.agent.core.DocRequest?>(null)
+
     /** 全局提示条文字（会自动消失，不适合承载必须常驻的信息） */
     var notice by mutableStateOf("")
 

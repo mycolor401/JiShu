@@ -185,23 +185,13 @@ fun ApprovalDialog(state: AppState) {
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Spacer(Modifier.height(6.dp))
-                                req.diff.lines().forEach { line ->
-                                    val color = when {
-                                        line.startsWith("@@") -> Warn
-                                        line.startsWith("+++") || line.startsWith("---") -> TextDim
-                                        line.startsWith("+") -> AccentDeep
-                                        line.startsWith("-") -> Danger
-                                        else -> TextSub
-                                    }
-                                    Text(
-                                        line,
-                                        color = color,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        lineHeight = 15.sp,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
+                                // 复用 DiffView（非 lazy：外层已是 verticalScroll）：增删行着色、
+                                // 长 hunk 折叠、路径可复制，替换原来逐行 Text 的简陋渲染。
+                                DiffView(
+                                    diffText = req.diff,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    lazy = false,
+                                )
                             }
                         }
                     }

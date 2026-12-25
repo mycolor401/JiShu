@@ -178,6 +178,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.key
 import android.graphics.Bitmap
+import dev.jishu.agent.ui.voice.VoiceBar
+import dev.jishu.agent.ui.voice.rememberVoiceInput
 
 /** 列表末尾的「继续」入口：带颜色可点击小字，点了走 engine.resume 真接上干活。 */
 @Composable
@@ -208,6 +210,15 @@ fun ChatScreen(state: AppState) {
     val scope = rememberCoroutineScope()
     val attachDir = remember { File(ctx.filesDir, "attachments") }
     val listState = state.chatList
+    // 记忆管理弹窗（顶栏菜单「记忆」打开）
+    var showMemory by remember { mutableStateOf(false) }
+    // 语音输入：转写结果只追加进输入框，不自动发送
+    val voice = rememberVoiceInput(state) { text ->
+        state.composer.chatInput = if (state.composer.chatInput.isBlank()) text
+        else state.composer.chatInput.trimEnd() + "\n" + text
+    }
+    // 离开对话页时停止朗读（切会话 / 切 tab / 退后台都会走 onDispose）
+    DisposableEffect(Unit) { onDispose { state.stopSpeaking() } }
     // 「算在底部」的容差：一行半。**只给「回底」按钮的显隐用**（navAtBottom）。
     // 千万别拿它判断「要不要恢复自动跟随」——差一行半就算到底，会让用户往上翻一屏以内
     // 时跟随被悄悄重新打开，下一条流式 token 就把他拽回底部。跟随判定用严格版
@@ -614,6 +625,12 @@ fun ChatScreen(state: AppState) {
 
         // 关掉「焦点把内容滚进视口」：没键盘时长按，列表会跳一下就是这个引起的
         LocalBringIntoViewSpec provides NoScrollIntoSight,
+        // 消息操作（朗读 / 全屏阅读）下发给深层 MessageRow，避免逐层加参数
+        LocalChatActions provides ChatActions(
+            onSpeak = { t -> state.toggleSpeak(t) },
+            speakingText = state.speakingText,
+            onOpenDoc = { t, i -> state.openDocReader(t, i) },
+        ),
     ) {
     Box(Modifier.fillMaxSize()) {
     // 对话页顶栏玻璃（独立开关）：开 = 顶栏+任务面板浮到 Box 层，消息从下面滚过；
@@ -635,6 +652,7 @@ fun ChatScreen(state: AppState) {
                 onShowSessions = { showSessions = true },
                 onAddTask = { showAddTask = true },
                 onShowUsageDetail = { showUsageDetail = true },
+                onOpenMemory = { showMemory = true },
                 vdPreviewOn = vdPreviewOn,
                 onToggleVdPreview = {
                     vdPreviewOn = !vdPreviewOn
@@ -643,6 +661,8 @@ fun ChatScreen(state: AppState) {
                 barAlpha = dev.jishu.agent.core.headerBarAlpha(glassChat, state.glassCfg.alpha),
                 fadeBottom = glassChat,
             )
+            // 顶部状态条：别的会话在运行/等审批、或团队任务需要你处理时出现
+            HubStrip(state)
             // 任务面板固定在消息列表上方：对话翻滚后也能看到做到第几步。
             // 不塞进气泡里，是因为它是「当前状态」而不是某一条历史消息。
             // 没有任何任务时整块不渲染；「添加任务」入口在顶栏图标（空态出现）。
@@ -696,6 +716,8 @@ fun ChatScreen(state: AppState) {
         // 输入框本身做成白色胶囊浮在上面（见 Composer）。这样全局只有一种底色，
         // 不存在「灰消息区 / 白操作区」的色带分界。
         Column(Modifier.fillMaxWidth()) {
+        // 语音输入状态条（IDLE 时整条不渲染）
+        VoiceBar(voice)
         if (!keyboardOpen) QuickBar(
             // 只显示设置里开着开关的指令。刻意不用 remember 缓存：在设置页改完开关回到对话页要立刻生效
             quicks = state.prefs.quickCommands.filter { it.enabled },
@@ -718,6 +740,7 @@ fun ChatScreen(state: AppState) {
             atts = state.composer.pendingAtts,
             onRemove = { i -> state.composer.pendingAtts = state.composer.pendingAtts.filterIndexed { idx, _ -> idx != i } },
             onAdd = { attachMenu = true },
+            onVoice = { voice.start() },
             onSend = { sent ->
                 // 文本由 Composer 本地缓冲直接交出来（逐字编辑不再回写 AppState）
                 val t = sent.trim()
@@ -1249,6 +1272,11 @@ fun ChatScreen(state: AppState) {
         )
     }
 
+    // 记忆管理弹窗（对话页菜单「记忆」进入，不必切到设置）
+    if (showMemory) {
+        MemoryManagerDialog(state) { showMemory = false }
+    }
+
     // 添加未来任务：只收一个标题。步骤留给模型后续用 task_update 补——
     // 用户在这里只负责「把想做的事记下来」，不需要现在就想好分几步。
     if (showAddTask) {
@@ -1294,6 +1322,8 @@ internal fun ChatHeader(
     onAddTask: () -> Unit,
     /** 点副标题上的 token 数字：打开用量明细。弹窗状态在 ChatScreen 里，故以回调下传 */
     onShowUsageDetail: () -> Unit,
+    /** 三点菜单「记忆」：打开记忆管理弹窗 */
+    onOpenMemory: () -> Unit = {},
     vdPreviewOn: Boolean,
     onToggleVdPreview: () -> Unit,
     /** 玻璃叠层时由外层传 zIndex/onSizeChanged；普通布局用默认值 */
@@ -1325,6 +1355,9 @@ internal fun ChatHeader(
         // 原来平时也写「会话 #3 · 就绪」——「就绪」是个零信息的词，
         // 正常状态占着一行只是噪音；异常（未配置/运行中/暂停）才展开说明。
         subtitle = when {
+            // 临时对话：不落库、不写记忆，离开即删；运行中额外提示
+            state.currentEphemeral ->
+                if (state.turn.busy) "临时 · 不保存 · 运行中" else "临时 · 不保存"
             state.turn.stepPaused -> "已暂停，等你决定是否继续"
             // 运行中只报「第几轮 · 已用多久」。
             // 原来这行是「运行中… · 第 3 轮 · 已用 2:22」，但副标题用青色显示、
@@ -1457,6 +1490,14 @@ internal fun ChatHeader(
                         onClick = { menuOpen = false; onAddTask() },
                     )
                 }
+                DropdownMenuItem(
+                    text = { Text("临时对话", fontSize = 15.sp) },
+                    onClick = { menuOpen = false; state.newEphemeralSession() },
+                )
+                DropdownMenuItem(
+                    text = { Text("记忆", fontSize = 15.sp) },
+                    onClick = { menuOpen = false; onOpenMemory() },
+                )
                 DropdownMenuItem(
                     text = { Text("压缩上下文", fontSize = 15.sp) },
                     onClick = { menuOpen = false; state.compressNow() },

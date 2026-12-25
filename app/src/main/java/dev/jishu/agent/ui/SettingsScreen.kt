@@ -56,6 +56,7 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -251,6 +252,12 @@ fun SettingsScreen(app: AppState) {
     var notifyNeedsYou by remember { mutableStateOf(p.notifyNeedsYou) }
     var notifyDone by remember { mutableStateOf(p.notifyDone) }
     var notifyTeam by remember { mutableStateOf(p.notifyTeam) }
+    // 语音：朗读 / 语音输入引擎与转写配置
+    var voiceAutoSpeak by remember { mutableStateOf(p.voiceAutoSpeak) }
+    var voiceAsrEngine by remember { mutableStateOf(p.voiceAsrEngine) }
+    var voiceAsrProfileId by remember { mutableStateOf(p.voiceAsrProfileId) }
+    var voiceAsrModel by remember { mutableStateOf(p.voiceAsrModel) }
+    var voiceLang by remember { mutableStateOf(p.voiceLanguage) }
     var maxIter by remember { mutableStateOf(p.maxIterations.toString()) }
     // 留空 = 自动（取窗口 85%）。自动态显示成具体数字会让人以为手填过，反而不敢清空
     var compact by remember { mutableStateOf(if (p.compactThresholdIsAuto) "" else p.compactThreshold.toString()) }
@@ -1051,6 +1058,131 @@ fun SettingsScreen(app: AppState) {
                     } else {
                         JHint("关掉某类提醒后，对应事项仍会出现在中枢与底栏角标里。")
                     }
+                }
+            }
+
+            SettingSection(
+                icon = Icons.Outlined.Mic,
+                title = "语音",
+                tint = SectionTint.Auto,
+                summary = "语音输入 · 朗读 · 转写",
+                expanded = app.shell.settingsOpen == "voice",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "voice") "" else "voice" },
+            ) {
+                JCard {
+                    JCardTitle("朗读") {}
+                    JSwitchRow(
+                        title = "回复完成后自动朗读",
+                        subtitle = "只朗读正常完成的回复；临时对话不朗读，切走页面或点消息喇叭可随时停止",
+                        checked = voiceAutoSpeak,
+                        onChange = { voiceAutoSpeak = it; p.voiceAutoSpeak = it },
+                        accent = Accent,
+                    )
+                    JHint("每条助手回复下方有喇叭按钮，点一下朗读/停止（使用系统语音引擎）。")
+                }
+                JCard {
+                    JCardTitle("语音输入引擎") {}
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val engines = listOf("auto" to "自动", "system" to "系统识别", "api" to "API 转写")
+                        engines.forEach { (code, label) ->
+                            val on = voiceAsrEngine == code
+                            JChip(label, if (on) Color.White else TextSub, if (on) AccentDeep else CardAlt) {
+                                voiceAsrEngine = code
+                                p.voiceAsrEngine = code
+                            }
+                        }
+                    }
+                    JHint("自动：配置了 API 转写档案就优先 API，否则用系统识别。")
+                }
+                JCard {
+                    JCardTitle("API 转写（OpenAI 兼容 /audio/transcriptions）") {}
+                    JHint("转写档案：优先用下面指定的，未指定则用当前激活档案（需有 baseUrl 与 Key）。")
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (voiceAsrProfileId.isBlank()) AccentSoft else CardAlt)
+                            .clickable { voiceAsrProfileId = ""; p.voiceAsrProfileId = "" }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "跟随当前激活档案",
+                            color = if (voiceAsrProfileId.isBlank()) AccentDeep else TextMain,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (voiceAsrProfileId.isBlank()) {
+                            Text("当前", color = AccentDeep, fontSize = 10.5.sp)
+                        }
+                    }
+                    profiles.forEach { prof ->
+                        val on = voiceAsrProfileId == prof.id
+                        val hasKey = prof.baseUrl.isNotBlank() && prof.apiKey.isNotBlank()
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (on) AccentSoft else CardAlt)
+                                .clickable { voiceAsrProfileId = prof.id; p.voiceAsrProfileId = prof.id }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    prof.name + (if (prof.id == p.activeProfileId) " · 当前激活" else ""),
+                                    color = if (on) AccentDeep else TextMain,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    if (hasKey) prof.baseUrl else "未配置 baseUrl 或 Key",
+                                    color = if (hasKey) TextDim else Warn,
+                                    fontSize = 10.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (on) Text("已选", color = AccentDeep, fontSize = 10.5.sp)
+                            else if (!hasKey) Text("缺 Key", color = Warn, fontSize = 10.5.sp)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = voiceAsrModel,
+                        onValueChange = { voiceAsrModel = it; p.voiceAsrModel = it },
+                        singleLine = true,
+                        label = { Text("转写模型名") },
+                        placeholder = { Text("whisper-1") },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentDeep,
+                            cursorColor = AccentDeep,
+                        ),
+                    )
+                    JHint("不同服务商模型名可能不同（如 whisper-1 / FunAudioLLM/SenseVoiceSmall），留空按 whisper-1 发送。")
+                }
+                JCard {
+                    JCardTitle("识别语言") {}
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val langs = listOf("zh-CN" to "中文", "en-US" to "English", "ja-JP" to "日本語")
+                        langs.forEach { (code, label) ->
+                            val on = voiceLang == code
+                            JChip(label, if (on) Color.White else TextSub, if (on) AccentDeep else CardAlt) {
+                                voiceLang = code
+                                p.voiceLanguage = code
+                            }
+                        }
+                    }
+                    JHint("同时用于系统识别与 API 转写（API 侧会截成 zh / en / ja）。")
+                }
+                JCard {
+                    JCardTitle("隐私说明") {}
+                    Text(
+                        "录音只在本机 cacheDir/voice 短暂存在，转写结束（无论成败）立即删除；系统识别由系统语音引擎处理；API Key 只发往你选择的档案地址，不写入日志与通知。",
+                        color = TextDim, fontSize = 11.sp, lineHeight = 16.sp,
+                    )
                 }
             }
 

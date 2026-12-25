@@ -103,7 +103,13 @@ fun JiShuApp(state: AppState) {
     LaunchedEffect(state.shell.tabRequest) {
         val t = state.shell.tabRequest
         if (t >= 0) {
-            navTo(t)
+            if (t == 9) {
+                // 任务审查子页：从通知/中枢/能力页进入，返回键先回中枢
+                tab = 9
+                backStack = listOf(1)
+            } else {
+                navTo(t)
+            }
             state.shell.tabRequest = -1
         }
     }
@@ -295,6 +301,7 @@ fun JiShuApp(state: AppState) {
                     6 -> FilesScreen(state, onBack = { navBack() })
                     7 -> VirtualDisplayScreen(state, onBack = { navBack() })
                     8 -> TerminalScreen(state, onBack = { navBack() })
+                    9 -> TaskReviewScreen(state, onBack = { navBack() })
                     else -> SettingsScreen(state)
                 }
             }
@@ -304,6 +311,10 @@ fun JiShuApp(state: AppState) {
     // 挂在根级：不管用户当前停在哪一页，审批请求都必须立刻可见，
     // 否则 Agent 会静默卡在 await() 上，看起来像「没反应」。
     ApprovalDialog(state)
+    // 文档全屏阅读 + 批注浮层（P3）：挂根级，任何页都能打开
+    state.shell.docRequest?.let { req ->
+        DocReader(state, req) { state.shell.docRequest = null }
+    }
     // ask_user 的提问卡片不在这里：它已经搬进对话页的流内（消息流下方、输入框上方），
     // 这样用户点选项时还能看见机枢刚才说了什么。见 ChatScreen 里的 AskCard。
 

@@ -23,7 +23,7 @@ import java.util.Locale
  * 手写持久化（离线环境无 Room）。
  * 三张表：sessions / messages / checkpoints —— 对应 TaiXu 的「可恢复会话 + 文件 checkpoint」。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 16) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 17) {
 
     companion object {
         /**
@@ -66,7 +66,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 16) {
                 compact_upto INTEGER NOT NULL DEFAULT 0,
                 compact_digest TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
-                archived INTEGER NOT NULL DEFAULT 0
+                archived INTEGER NOT NULL DEFAULT 0,
+                ephemeral INTEGER NOT NULL DEFAULT 0
             )"""
         )
         // 会话列表按 updated_at 倒序排，没这个索引每次都要全表扫 + 排序
@@ -288,6 +289,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 16) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             createAnswerVariantsTable(db)
         }
+        // v17：临时会话（离开即删、不进历史、不写记忆）。只加一列，旧会话默认 ephemeral=0
+        if (oldVersion < 17) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     /**
@@ -377,6 +382,8 @@ data class SessionMeta(
     val pinned: Boolean = false,
     /** 已归档：列表默认不显示，可在「已归档」筛选里找回 */
     val archived: Boolean = false,
+    /** 临时会话：不进历史列表、不写记忆、离开即删（只应出现在当前打开会话上，列表查询已过滤） */
+    val ephemeral: Boolean = false,
 )
 
 /** 搜索结果：会话 + 一句命中上下文（标题命中时为空） */
@@ -468,7 +475,13 @@ class SessionRepo(context: Context) {
     /** 数据库连接暴露给 TeamRepo 共用：同名 helper 各开一份会有连接竞争，团队任务表与会话表同库。 */
     internal val db = Db(context.applicationContext)
 
-    fun createSession(title: String = DEFAULT_TITLE, branch: String = "main", workdir: String = "", characterId: String = ""): Long {
+    fun createSession(
+        title: String = DEFAULT_TITLE,
+        branch: String = "main",
+        workdir: String = "",
+        characterId: String = "",
+        ephemeral: Boolean = false,
+    ): Long {
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
             put("title", title)
@@ -477,8 +490,29 @@ class SessionRepo(context: Context) {
             put("branch", branch)
             put("workdir", workdir)
             put("character_id", characterId)
+            put("ephemeral", if (ephemeral) 1 else 0)
         }
         return db.writableDatabase.insert("sessions", null, cv)
+    }
+
+    /** 该会话是否临时会话。 */
+    fun isEphemeral(sessionId: Long): Boolean =
+        db.readableDatabase.rawQuery(
+            "SELECT 1 FROM sessions WHERE id=? AND ephemeral=1 LIMIT 1",
+            arrayOf(sessionId.toString())
+        ).use { it.moveToFirst() }
+
+    /**
+     * 清掉所有残留的临时会话（含消息、任务、checkpoint、用量），返回删掉的会话数。
+     * 启动时在 IO 线程调用，清掉上个进程被杀死后留下的临时数据。
+     */
+    fun purgeEphemeral(): Int {
+        val ids = mutableListOf<Long>()
+        db.readableDatabase.rawQuery("SELECT id FROM sessions WHERE ephemeral=1", null).use { c ->
+            while (c.moveToNext()) ids += c.getLong(0)
+        }
+        ids.forEach { deleteSession(it) }
+        return ids.size
     }
 
     /**
@@ -491,7 +525,7 @@ class SessionRepo(context: Context) {
         if (characterId.isBlank()) return null
         db.readableDatabase.rawQuery(
             """SELECT id, title, updated_at, character_id FROM sessions
-               WHERE character_id = ? AND archived=0 ORDER BY updated_at DESC LIMIT 1""",
+               WHERE character_id = ? AND archived=0 AND ephemeral=0 ORDER BY updated_at DESC LIMIT 1""",
             arrayOf(characterId)
         ).use { c ->
             if (c.moveToNext()) {
@@ -581,7 +615,7 @@ class SessionRepo(context: Context) {
      */
     fun latestSessionId(): Long? =
         db.readableDatabase.rawQuery(
-            "SELECT id FROM sessions WHERE archived=0 ORDER BY updated_at DESC LIMIT 1", null
+            "SELECT id FROM sessions WHERE archived=0 AND ephemeral=0 ORDER BY updated_at DESC LIMIT 1", null
         ).use { if (it.moveToFirst()) it.getLong(0) else null }
 
     /**
@@ -597,6 +631,7 @@ class SessionRepo(context: Context) {
             """SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.branch, s.workdir, s.character_id,
                       s.model_profile, s.pinned, s.archived
                FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
+               WHERE s.ephemeral=0
                GROUP BY s.id, s.title, s.updated_at, s.branch, s.workdir, s.character_id,
                         s.model_profile, s.pinned, s.archived
                ORDER BY s.pinned DESC, s.updated_at DESC""",
@@ -687,8 +722,8 @@ class SessionRepo(context: Context) {
             // 自然落到下面的 LIKE 兜底，不需要手动 clear。
             runCatching {
                 searchHits(
-                    where = "s.title LIKE ? OR s.id IN " +
-                        "(SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)",
+                    where = "(s.title LIKE ? OR s.id IN " +
+                        "(SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)) AND s.ephemeral=0",
                     args = arrayOf(kw, kw, phrase),
                     query = query,
                 )
@@ -696,8 +731,8 @@ class SessionRepo(context: Context) {
         }
 
         return searchHits(
-            where = "s.title LIKE ? OR EXISTS (SELECT 1 FROM messages m3 " +
-                "WHERE m3.session_id = s.id AND m3.content LIKE ?)",
+            where = "(s.title LIKE ? OR EXISTS (SELECT 1 FROM messages m3 " +
+                "WHERE m3.session_id = s.id AND m3.content LIKE ?)) AND s.ephemeral=0",
             args = arrayOf(kw, kw, kw),
             query = query,
         )

@@ -497,13 +497,58 @@ class Prefs(private val ctx: Context) {
      * 从未写过（key 不存在）时给一组内置默认值；用户主动清空后就是真的空，不再回填。
      */
     var quickCommands: List<QuickCommand>
-        get() = if (!sp.contains("quick_cmds_json")) QuickCommand.defaults()
-        else QuickCommand.listFromJson(sp.getString("quick_cmds_json", "[]") ?: "[]")
+        get() {
+            if (!sp.contains("quick_cmds_json")) return QuickCommand.defaults()
+            val list = QuickCommand.listFromJson(sp.getString("quick_cmds_json", "[]") ?: "[]")
+            // 老用户升级补齐：内置「深度研究」是后加的，只补一次（用户删掉后不会再塞回来）
+            if (!sp.getBoolean("quick_deep_research_added", false)) {
+                val dr = QuickCommand.deepResearch()
+                val has = list.any { it.id == dr.id || it.label == dr.label }
+                if (has) {
+                    sp.edit().putBoolean("quick_deep_research_added", true).apply()
+                } else {
+                    val merged = list + dr
+                    sp.edit()
+                        .putString("quick_cmds_json", QuickCommand.listToJson(merged))
+                        .putBoolean("quick_deep_research_added", true)
+                        .apply()
+                    return merged
+                }
+            }
+            return list
+        }
         set(v) = sp.edit().putString("quick_cmds_json", QuickCommand.listToJson(v)).apply()
 
     fun upsertQuickCommand(c: QuickCommand) {
         quickCommands = QuickCommand.upsertInto(quickCommands, c)
     }
+
+    /* ---------------- 语音（P2）：语音输入与朗读 ---------------- */
+
+    /** 语音识别引擎：auto（默认，有 ASR 档案走 API，否则系统识别）/ system / api */
+    var voiceAsrEngine: String
+        get() = sp.getString("voice_asr_engine", "auto") ?: "auto"
+        set(v) = sp.edit().putString("voice_asr_engine", v).apply()
+
+    /** API 转写复用的模型档案 id；空 = 跟随当前档案 */
+    var voiceAsrProfileId: String
+        get() = sp.getString("voice_asr_profile_id", "") ?: ""
+        set(v) = sp.edit().putString("voice_asr_profile_id", v).apply()
+
+    /** API 转写模型名（OpenAI 兼容端点通常为 whisper-1） */
+    var voiceAsrModel: String
+        get() = sp.getString("voice_asr_model", "whisper-1") ?: "whisper-1"
+        set(v) = sp.edit().putString("voice_asr_model", v.trim()).apply()
+
+    /** 整轮结束后是否自动朗读回复（默认关） */
+    var voiceAutoSpeak: Boolean
+        get() = sp.getBoolean("voice_auto_speak", false)
+        set(v) = sp.edit().putBoolean("voice_auto_speak", v).apply()
+
+    /** 语音识别语言（系统识别用完整 language tag；API 转写取前两位） */
+    var voiceLanguage: String
+        get() = sp.getString("voice_language", "zh-CN") ?: "zh-CN"
+        set(v) = sp.edit().putString("voice_language", v).apply()
 
     fun deleteQuickCommand(id: String) {
         quickCommands = quickCommands.filterNot { it.id == id }
