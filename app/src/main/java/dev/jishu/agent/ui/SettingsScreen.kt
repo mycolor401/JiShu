@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -245,6 +246,11 @@ fun SettingsScreen(app: AppState) {
     var capsuleOn by remember { mutableStateOf(p.capsuleEnabled) }
     // 自动返航开关：同样默认读配置、改完立刻写回（下一批工具就按新值判）
     var autoReturn by remember { mutableStateOf(p.autoReturnToChat) }
+    // 通知与中枢：通知优先 + 三类提醒开关（改完立刻写回，下一事件就按新值判）
+    var notifyFirst by remember { mutableStateOf(p.notifyFirst) }
+    var notifyNeedsYou by remember { mutableStateOf(p.notifyNeedsYou) }
+    var notifyDone by remember { mutableStateOf(p.notifyDone) }
+    var notifyTeam by remember { mutableStateOf(p.notifyTeam) }
     var maxIter by remember { mutableStateOf(p.maxIterations.toString()) }
     // 留空 = 自动（取窗口 85%）。自动态显示成具体数字会让人以为手填过，反而不敢清空
     var compact by remember { mutableStateOf(if (p.compactThresholdIsAuto) "" else p.compactThreshold.toString()) }
@@ -982,6 +988,71 @@ fun SettingsScreen(app: AppState) {
             }
             }
 
+
+            SettingSection(
+                icon = Icons.Outlined.Notifications,
+                title = "通知与中枢",
+                tint = SectionTint.Auto,
+                summary = "后台提醒 · 审批/提问/完成/团队",
+                expanded = app.shell.settingsOpen == "notify",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "notify") "" else "notify" },
+            ) {
+                JCard {
+                    JCardTitle("通知优先") {}
+                    JSwitchRow(
+                        title = "后台审批/提问只发通知，不抢前台",
+                        subtitle = "开启：机枢在后台时只发系统通知（点通知再回来处理），不强行把 App 拉回前台或切走你正看的会话；" +
+                            "关闭：恢复旧行为，被工具带离后由「干完活自动回到对话页」把界面拉回来",
+                        checked = notifyFirst,
+                        onChange = { notifyFirst = it; p.notifyFirst = it },
+                        accent = Accent,
+                    )
+                }
+                JCard {
+                    JCardTitle("提醒类别") {}
+                    JSwitchRow(
+                        title = "审批与提问提醒",
+                        subtitle = "后台需要你批准或回答时发高优先级通知（响铃/震动；锁屏只显示通用文案，不露命令与正文）",
+                        checked = notifyNeedsYou,
+                        onChange = { notifyNeedsYou = it; p.notifyNeedsYou = it },
+                        accent = Accent,
+                    )
+                    JDivider()
+                    JSwitchRow(
+                        title = "任务完成提醒",
+                        subtitle = "后台回合运行超过 10 秒结束时通知；出错不受时长限制，前台不重复提示",
+                        checked = notifyDone,
+                        onChange = { notifyDone = it; p.notifyDone = it },
+                        accent = Accent,
+                    )
+                    JDivider()
+                    JSwitchRow(
+                        title = "团队任务提醒",
+                        subtitle = "子 Agent 跑完待审查或失败时通知，点通知直达团队看板",
+                        checked = notifyTeam,
+                        onChange = { notifyTeam = it; p.notifyTeam = it },
+                        accent = Accent,
+                    )
+                    JHint("系统通知权限未开启时不会弹出提醒，可到「权限」分区开启「通知」。")
+                }
+                JCard {
+                    JCardTitle("通知状态") {
+                        val on = Perms.notificationsOn(ctx)
+                        JChip(
+                            if (on) "系统通知已开启" else "系统通知未开启",
+                            if (on) AccentDeep else Danger,
+                            if (on) AccentSoft else DangerSoft,
+                        )
+                    }
+                    if (!Perms.notificationsOn(ctx)) {
+                        JHint("通知权限未开启：后台审批/提问/完成提醒不会显示。")
+                        Spacer(Modifier.height(4.dp))
+                        JButton("去开启", small = true, kind = JBtn.Secondary, onClick = { Perms.open(ctx, "notify") })
+                    } else {
+                        JHint("关掉某类提醒后，对应事项仍会出现在中枢与底栏角标里。")
+                    }
+                }
+            }
 
             SettingSection(
                 icon = Icons.Outlined.Folder,

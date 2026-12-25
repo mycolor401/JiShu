@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -50,9 +52,9 @@ private data class Tab(val label: String, val icon: ImageVector)
 
 private val tabs = listOf(
     Tab("对话", Icons.Outlined.ChatBubbleOutline),
-    // 终端 tab 换成总览：终端能力 90% 被对话页覆盖，低频功能不占底栏坑位。
+    // 终端 tab 换成中枢（原总览）：任务中枢 + 通知闭环，底栏 4 个坑位只留给高频入口。
     // 终端本体没删，降级成子页 8（能力页 → 界面操作 → 终端）。
-    Tab("总览", Icons.Outlined.SpaceDashboard),
+    Tab("中枢", Icons.Outlined.SpaceDashboard),
     Tab("能力", Icons.Outlined.Hub),
     Tab("设置", Icons.Outlined.Tune),
 )
@@ -209,6 +211,8 @@ fun JiShuApp(state: AppState) {
                     tabs.forEachIndexed { i, t ->
                         val selected = tab == i
                         val interaction = remember { MutableInteractionSource() }
+                        // 中枢角标：审批 + 提问 + 待审查团队任务 + 失败（>0 显示数字，>9 显示 9+）
+                        val badge = if (i == 1) state.hubBadgeCount() else 0
                         Column(
                             Modifier
                                 .weight(1f)
@@ -219,20 +223,39 @@ fun JiShuApp(state: AppState) {
                                 .padding(vertical = 9.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            // 不再用浅绿胶囊包住图标：选中态只靠颜色与字重区分，
-                            // 与参考图一致，也让底部保持「图标浮在背景上」的干净感
                             /*
                              * 只留图标、删掉下面的文字标签（用户要求）。
-                             * contentDescription 必须保留：TalkBack 靠它念出「对话/终端/能力/设置」，
-                             * 删了文字不等于删无障碍。
+                             * contentDescription 必须保留：TalkBack 靠它念出「对话/中枢/能力/设置」，
+                             * 删了文字不等于删无障碍。带角标时补念「N 项需要你」。
                              * 尺寸维持 22dp 不动（用户明确要求不要放大）。
                              */
-                            Icon(
-                                t.icon,
-                                contentDescription = t.label,
-                                tint = if (selected) AccentDeep else TextDim,
-                                modifier = Modifier.size(22.dp),
-                            )
+                            Box {
+                                Icon(
+                                    t.icon,
+                                    contentDescription = if (badge > 0) "${t.label}，$badge 项需要你" else t.label,
+                                    tint = if (selected) AccentDeep else TextDim,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                if (badge > 0) {
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 9.dp, y = (-5).dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Danger)
+                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            dev.jishu.agent.core.RunCenter.badgeText(badge),
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = 10.sp,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -265,7 +288,7 @@ fun JiShuApp(state: AppState) {
             ) { current ->
                 when (current) {
                     0 -> ChatScreen(state)
-                    1 -> OverviewScreen(state)
+                    1 -> HubScreen(state)
                     2 -> ToolsScreen(state, onOpenTab = { navTo(it) })
                     4 -> ScriptsScreen(state, onBack = { navBack() })
                     5 -> CharactersScreen(state, onBack = { navBack() })

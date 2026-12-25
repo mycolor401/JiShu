@@ -1170,6 +1170,7 @@ class AppState(val ctx: Context) {
                 )
             }
             refreshTeamTasks()
+            notifyTeamStatus(id, TeamTask.STATUS_FAILED)
             return
         }
         teamRepo.update(id) { it.copy(workdir = workdir) }
@@ -1195,12 +1196,14 @@ class AppState(val ctx: Context) {
                     result = if (committed) brief else "$brief\n[提示] 工作副本提交失败，合并前请检查 git 状态",
                 )
             }
+            notifyTeamStatus(id, TeamTask.STATUS_REVIEWED)
         } else if (task.retries < prefs.teamMaxRetries) {
             // 回退重排：retries+1 重新排队（换不换模型由用户在看板决定，这里原样重试）
             teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1, result = "第 ${it.retries + 1} 次失败：${brief.take(300)}") }
             scheduleTeamTask(id)
         } else {
             teamRepo.update(id) { it.copy(status = TeamTask.STATUS_FAILED, result = "回退 ${prefs.teamMaxRetries} 次后仍失败：${brief.take(500)}") }
+            notifyTeamStatus(id, TeamTask.STATUS_FAILED)
         }
         refreshTeamTasks()
     }
@@ -1275,6 +1278,7 @@ class AppState(val ctx: Context) {
                         }
                         if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
                             teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
+                            cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
                             if (task.workdir.isNotBlank()) {
                                 runCatching { gitRepo.worktreeRemove(rt, project, task.workdir) }
                             }
@@ -1393,11 +1397,27 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /** 审查打回：REVIEWED → PENDING 重做（retries+1，重新排队）。 */
+    /**
+     * 审查打回 / 失败重试：
+     *  - REVIEWED → PENDING 重做（retries+1，重新排队）；
+     *  - FAILED → PENDING 手动重试：先清掉可能残留的工作副本与分支、回退计数归零，
+     *    让 runTeamTask 走「首轮新建分支」路径（旧分支已被清理时 createBranch=false 会挂不上）。
+     */
     fun reworkTeamTask(id: String) {
         val task = teamRepo.get(id) ?: return
-        if (task.status != TeamTask.STATUS_REVIEWED) return
-        teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1) }
+        if (task.status == TeamTask.STATUS_REVIEWED) {
+            cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
+            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1) }
+            scheduleTeamTask(id)
+            refreshTeamTasks()
+            return
+        }
+        if (task.status != TeamTask.STATUS_FAILED) return
+        cancelTeamNotify(id, TeamTask.STATUS_FAILED)
+        val rt = runtime()
+        if (task.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
+        if (task.branch.isNotBlank()) runCatching { gitRepo.deleteBranch(rt, task.projectDir, task.branch) }
+        teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = 0, workdir = "") }
         scheduleTeamTask(id)
         refreshTeamTasks()
     }
@@ -1419,6 +1439,8 @@ class AppState(val ctx: Context) {
      */
     fun stopTeamTask(id: String) {
         teamJobs.remove(id)?.cancel()
+        cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
+        cancelTeamNotify(id, TeamTask.STATUS_FAILED)
         teamRepo.update(id) { it.copy(status = TeamTask.STATUS_STOPPED) }
         val task = teamRepo.get(id)
         if (task != null && task.workdir.isNotBlank()) {
@@ -1434,6 +1456,8 @@ class AppState(val ctx: Context) {
     /** 删任务记录：先停，再删 worktree/分支，最后删库行。 */
     fun deleteTeamTask(id: String) {
         teamJobs.remove(id)?.cancel()
+        cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
+        cancelTeamNotify(id, TeamTask.STATUS_FAILED)
         val task = teamRepo.get(id)
         if (task != null && task.branch.isNotBlank()) {
             val rt = runtime()
@@ -1544,6 +1568,154 @@ class AppState(val ctx: Context) {
 
     /** 审批与追问领域（重构第 7 块，见 ApprovalState.kt）。 */
     val approvalState = ApprovalState(scope)
+
+    /* ---------------- 任务中枢 + 通知闭环（P1：AppState 只做接线，逻辑在 RunCenter / NotifyPolicy） ---------------- */
+
+    /** 最近结束的会话回合（内存环形记录，上限 RunCenter.MAX_FINISHES，供中枢「最近完成」） */
+    val recentFinishes = mutableStateListOf<dev.jishu.agent.core.FinishSnap>()
+
+    /** 最近一条发过系统通知的提问 id：提问结束（回答/跳过/超时/中止）时据此撤通知 */
+    private var lastAskNotifyId = 0L
+
+    /** 会话标题（列表缓存优先；空 / 找不到回落「未命名会话」）。 */
+    fun titleOf(sid: Long): String {
+        val id = if (sid > 0L) sid else session.sessionId
+        val t = sessionMetas.firstOrNull { it.id == id }?.title
+        return t?.takeIf { it.isNotBlank() } ?: "未命名会话"
+    }
+
+    private fun isPinnedSession(sid: Long): Boolean =
+        sessionMetas.firstOrNull { it.id == sid }?.pinned == true
+
+    /** 从中枢 / 通知打开某个会话：切会话并回到对话页 */
+    fun openSessionFromHub(sid: Long) {
+        if (sid > 0L && sid != session.sessionId) switchSession(sid)
+        shell.tabRequest = 0
+    }
+
+    /** 打开能力页的团队看板（P1 阶段团队通知/卡片的落点；P3 改为任务审查子页） */
+    fun openTeamBoard(taskId: String = "") {
+        shell.toolsExpanded = "team"
+        refreshTeamTasks()
+        shell.tabRequest = 2
+    }
+
+    /** 点击通知的深链入口：teamId → 团队看板；sessionId → 对应会话（不存在则只回对话页） */
+    fun openFromNotification(sessionId: Long, teamId: String) {
+        scope.launch(Dispatchers.Main) {
+            if (teamId.isNotBlank()) {
+                openTeamBoard(teamId)
+                return@launch
+            }
+            if (sessionId > 0L) {
+                val exists = withContext(Dispatchers.IO) {
+                    runCatching { repo.sessionExists(sessionId) }.getOrDefault(false)
+                }
+                if (exists) switchSession(sessionId)
+            }
+            shell.tabRequest = 0
+        }
+    }
+
+    /** 组装中枢输入（审批快照 / 提问 / 团队任务 / 运行中回合 / 最近完成） */
+    fun hubInput(): dev.jishu.agent.core.HubInput {
+        val now = System.currentTimeMillis()
+        val approvals = approvalState.pending(now).map { s ->
+            dev.jishu.agent.core.ApprovalSnap(
+                token = s.token,
+                toolLabel = toolLabel(s.toolName),
+                riskLabel = dev.jishu.agent.core.NotifyPolicy.riskLabel(s.risk),
+                argsPreview = s.argsPreview,
+                sessionId = s.sessionId,
+                sessionTitle = titleOf(s.sessionId),
+                remainSec = s.remainSec,
+                canAlways = s.canAlways,
+            )
+        }
+        val q = approvalState.ask
+        val ask = q?.let {
+            dev.jishu.agent.core.AskSnap(
+                id = it.id,
+                prompt = it.prompt,
+                sessionId = it.sessionId,
+                sessionTitle = titleOf(it.sessionId),
+                remainSec = approvalState.askRemainSec,
+            )
+        }
+        val teams = teamTasks.map { t ->
+            dev.jishu.agent.core.TeamSnap(
+                id = t.id,
+                title = t.title,
+                projectName = File(t.projectDir).name,
+                status = t.status,
+                result = t.result,
+                createdAt = t.createdAt,
+                updatedAt = t.updatedAt,
+            )
+        }
+        val busy = busySessions().mapNotNull { sid ->
+            val t = turnBySession[sid] ?: return@mapNotNull null
+            dev.jishu.agent.core.TurnSnap(
+                sid = sid,
+                title = titleOf(sid),
+                iteration = t.progressIteration,
+                maxIterations = t.progressMax,
+                step = t.progressStep,
+                stepTotal = t.progressStepTotal,
+                stepLabel = t.progressStepLabel,
+                runningTool = t.runningTool,
+                startedAt = t.turnStartedAt,
+                estTokens = t.estTokens,
+                pinned = isPinnedSession(sid),
+            )
+        }
+        return dev.jishu.agent.core.HubInput(
+            approvals = approvals,
+            ask = ask,
+            teamTasks = teams,
+            busyTurns = busy,
+            finishes = recentFinishes.toList(),
+        )
+    }
+
+    /** 中枢页取数：纯函数 RunCenter.build 的组合结果 */
+    fun hubSnapshot(): dev.jishu.agent.core.HubSnapshot =
+        dev.jishu.agent.core.RunCenter.build(hubInput(), System.currentTimeMillis())
+
+    /** 底栏「中枢」角标：审批 + 提问 + 待审查团队任务 + 失败待处理 */
+    fun hubBadgeCount(): Int {
+        var n = approvalState.pendingCount
+        if (approvalState.ask != null) n += 1
+        n += teamTasks.count {
+            it.status == TeamTask.STATUS_REVIEWED || it.status == TeamTask.STATUS_FAILED
+        }
+        return n
+    }
+
+    private fun recordFinish(s: dev.jishu.agent.core.FinishSnap) {
+        if (recentFinishes.size >= dev.jishu.agent.core.RunCenter.MAX_FINISHES) {
+            recentFinishes.removeAt(0)
+        }
+        recentFinishes.add(s)
+    }
+
+    /** 团队任务进入 REVIEWED / FAILED 后的通知收口（仅后台且团队通知开关打开时发）。 */
+    private fun notifyTeamStatus(taskId: String, status: String) {
+        val t = teamRepo.get(taskId) ?: return
+        if (!dev.jishu.agent.core.NotifyPolicy.shouldNotify(
+                dev.jishu.agent.core.CapsuleBus.isForeground(), prefs.notifyTeam)) return
+        val project = File(t.projectDir).name
+        when (status) {
+            TeamTask.STATUS_REVIEWED ->
+                dev.jishu.agent.core.AgentNotifier.notifyTeamReview(ctx, t.id, t.title, project)
+            TeamTask.STATUS_FAILED ->
+                dev.jishu.agent.core.AgentNotifier.notifyTeamFailed(ctx, t.id, t.title, project, t.result)
+        }
+    }
+
+    private fun cancelTeamNotify(taskId: String, status: String) {
+        dev.jishu.agent.core.AgentNotifier.cancelTeam(ctx, taskId, status)
+    }
 
     /* ---------------- 系统分享接收 ---------------- */
 
@@ -2072,13 +2244,37 @@ class AppState(val ctx: Context) {
         AskBus.listener = { q ->
             scope.launch(Dispatchers.Main) {
                 if (q != null) {
-                    shell.tabRequest = 0
-                    // 提问在另一个会话里发起的：不切会话会看不到卡片（卡片按 sessionId 过滤）
-                    if (q.sessionId > 0L && q.sessionId != session.sessionId) switchSession(q.sessionId)
-                    // 机枢刚把别的 App 拉到前台（leftThisTurn）时仍要把整个 App 拉回来：
-                    // 卡片画在对话页里，App 在后台的话用户根本看不见，引擎只会挂到超时。
-                    // 这条是旧版就有、不能丢的行为——tabRequest=0 只在 App 内切页，不会拉起进程。
-                    if (leftThisTurn[session.sessionId] == true) returnToChat("ask_user")
+                    val fg = dev.jishu.agent.core.CapsuleBus.isForeground()
+                    // 通知优先且不在前台：不切页、不切会话、不返航，只发通知等用户点回来。
+                    // 关掉 notifyFirst 则完全恢复旧行为（切对话页 + 必要时自动返航）。
+                    val notifyOnly = prefs.notifyFirst && !fg
+                    if (!notifyOnly) {
+                        shell.tabRequest = 0
+                        // 提问在另一个会话里发起的：不切会话会看不到卡片（卡片按 sessionId 过滤）
+                        if (q.sessionId > 0L && q.sessionId != session.sessionId) switchSession(q.sessionId)
+                        // 机枢刚把别的 App 拉到前台（leftThisTurn）时仍要把整个 App 拉回来：
+                        // 卡片画在对话页里，App 在后台的话用户根本看不见，引擎只会挂到超时。
+                        // 这条是旧版就有、不能丢的行为——tabRequest=0 只在 App 内切页，不会拉起进程。
+                        if (leftThisTurn[session.sessionId] == true) returnToChat("ask_user")
+                    }
+                    if (prefs.notifyFirst &&
+                        dev.jishu.agent.core.NotifyPolicy.shouldNotify(fg, prefs.notifyNeedsYou)) {
+                        lastAskNotifyId = q.id
+                        dev.jishu.agent.core.AgentNotifier.notifyAsk(
+                            ctx = ctx,
+                            id = q.id,
+                            prompt = q.prompt,
+                            sessionId = if (q.sessionId > 0L) q.sessionId else session.sessionId,
+                            sessionTitle = titleOf(q.sessionId),
+                            remainSec = AskBus.clampTimeoutSec(q.timeoutSec),
+                        )
+                    }
+                } else {
+                    // 提问结束（回答 / 跳过 / 超时 / 中止）：撤掉对应通知
+                    if (lastAskNotifyId > 0L) {
+                        dev.jishu.agent.core.AgentNotifier.cancelAsk(ctx, lastAskNotifyId)
+                        lastAskNotifyId = 0L
+                    }
                 }
                 approvalState.applyAsk(q)
             }
@@ -2087,14 +2283,18 @@ class AppState(val ctx: Context) {
 
     /** 用户回答了模型的提问 */
     fun answerAsk(text: String) {
-        if (approvalState.ask == null) return
+        val q = approvalState.ask ?: return
+        dev.jishu.agent.core.AgentNotifier.cancelAsk(ctx, q.id)
+        lastAskNotifyId = 0L
         approvalState.applyAsk(null)
         AskBus.answer(text)
     }
 
     /** 用户跳过提问：让模型用默认假设继续 */
     fun skipAsk() {
-        if (approvalState.ask == null) return
+        val q = approvalState.ask ?: return
+        dev.jishu.agent.core.AgentNotifier.cancelAsk(ctx, q.id)
+        lastAskNotifyId = 0L
         approvalState.applyAsk(null)
         AskBus.cancel()
     }
@@ -3281,6 +3481,8 @@ class AppState(val ctx: Context) {
                 // 只看 content 会把它整条丢掉，紧接着 resetStream() 又把流式区里
                 // 刚显示着的思考清掉——于是思考块"消失"，下一轮重新想时又"出现新的"。
                 // 库里本来存了这些思考，只是界面一直没显示。
+                // 通知摘要 / 最近完成用：正文无论用户是否正看着这个会话都要记下
+                if (ev.message.content.isNotBlank()) turn.noteReply(ev.message.content)
                 if (visible && (ev.message.content.isNotBlank() || ev.message.reasoning.isNotBlank()))
                     session.messages.add(
                         UiMessage(
@@ -3410,7 +3612,11 @@ class AppState(val ctx: Context) {
             // 人是被工具带离在外时先回来，否则弹窗画在后台没人看得见、整轮就挂在这。
             // 用户自己切走的不抢：审批有超时，超时会自动拒绝并留一条提示。
             is AgentEvent.ApprovalNeeded -> {
-                if (leftThisTurn[sid] == true) returnToChat("approval needed")
+                val fg = dev.jishu.agent.core.CapsuleBus.isForeground()
+                // 通知优先且不在前台：只发通知，不把 App 硬拉回来（关掉 notifyFirst 恢复旧行为）
+                if (!(prefs.notifyFirst && !fg) && leftThisTurn[sid] == true) {
+                    returnToChat("approval needed")
+                }
                 showApproval(ev.request)
             }
             is AgentEvent.Notice -> {
@@ -3436,6 +3642,7 @@ class AppState(val ctx: Context) {
                 if (visible) shell.notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
             }
             is AgentEvent.Error -> {
+                turn.lastFailed = true
                 // 出错前已经收到的内容不能凭空消失：引擎已落盘，界面也要显示出来。
                 // 判据带上思考：推理模型常常想完就断线，只有思考没有正文，
                 // 只看 streamingText 会把那段思考一并丢掉。
@@ -3568,6 +3775,8 @@ class AppState(val ctx: Context) {
         val wasRunning = turn.busy || job?.isActive == true
         engine.continueStep(false)   // 若正卡在单步暂停，先放行再取消，否则协程要等 10 分钟
         val cur = session.sessionId
+        val stopAt = System.currentTimeMillis()
+        val stopStartedAt = turn.turnStartedAt
         job?.cancel()
         clearReturnState(cur)
         AskBus.abort()          // 正在等用户回答的 ask_user 也要放行，否则协程挂到超时
@@ -3595,6 +3804,21 @@ class AppState(val ctx: Context) {
             }
             resetStream()
             session.messages.add(UiMessage(Role.ASSISTANT, "已手动停止这一轮", note = "已手动停止"))
+            // 手动停止也记入中枢「最近完成」（弱色标记「已停止」），但不发完成通知
+            runCatching {
+                recordFinish(
+                    dev.jishu.agent.core.FinishSnap(
+                        sid = cur,
+                        title = titleOf(cur),
+                        ok = false,
+                        stopped = true,
+                        at = stopAt,
+                        summary = "已手动停止",
+                        pinned = isPinnedSession(cur),
+                        durationMs = if (stopStartedAt > 0L) (stopAt - stopStartedAt).coerceAtLeast(0L) else 0L,
+                    )
+                )
+            }
         }
         shell.notice = "已停止"
     }
@@ -3679,6 +3903,7 @@ class AppState(val ctx: Context) {
                 // 让「断开」变得可解释，已产出的内容也不会凭空消失。
                 dev.jishu.agent.core.EngineLog.log("turn", "caught ${e.javaClass.simpleName}: ${e.message}")
                 Log.e("AppState", "回合协程未捕获异常", e)
+                t.lastFailed = true
                 flushStream(t)
                 if (sid == session.sessionId) {
                     if (t.streamingText.isNotBlank() || t.streamingReasoning.isNotBlank()) {
@@ -3712,8 +3937,45 @@ class AppState(val ctx: Context) {
                  *  3) 界面副作用（notice / 刷新用量）—— 只对当前会话做。
                  */
                 if (runningJobs[sid] === self) {
+                    // 收尾前抓一份快照：finishRound() 会清掉回合内的瞬时字段
+                    val endedAt = System.currentTimeMillis()
+                    val started = t.turnStartedAt
+                    val dur = if (started > 0L) (endedAt - started).coerceAtLeast(0L) else 0L
+                    val ok = !t.lastFailed
+                    val summary = dev.jishu.agent.core.NotifyPolicy.oneLine(t.lastReply, 80)
                     runningJobs.remove(sid)
                     t.finishRound()
+                    runCatching {
+                        // 最近完成（内存环形记录，上限 20）
+                        recordFinish(
+                            dev.jishu.agent.core.FinishSnap(
+                                sid = sid,
+                                title = titleOf(sid),
+                                ok = ok,
+                                at = endedAt,
+                                summary = summary.ifBlank { if (ok) "已完成" else "出错了" },
+                                pinned = isPinnedSession(sid),
+                                durationMs = dur,
+                            )
+                        )
+                        // 后台回合结束通知：≥10s 才推（出错不受时长限制）；前台不推
+                        if (dev.jishu.agent.core.NotifyPolicy.shouldNotifyTurnDone(
+                                dev.jishu.agent.core.CapsuleBus.isForeground(),
+                                prefs.notifyDone,
+                                dur,
+                                failed = !ok,
+                            )
+                        ) {
+                            dev.jishu.agent.core.AgentNotifier.notifyTurnDone(
+                                ctx = ctx,
+                                sid = sid,
+                                sessionTitle = titleOf(sid),
+                                ok = ok,
+                                summary = summary,
+                                startedAt = started,
+                            )
+                        }
+                    }
                     // 自动返航兜底：整轮结束时人还留在工具带去的那个 App 里，回对话页。
                     // 只对「正看着的会话」做：后台会话的回合结束不该把用户从当前页面抢走。
                     if (sid == session.sessionId && leftThisTurn[sid] == true) {
@@ -4030,14 +4292,39 @@ class AppState(val ctx: Context) {
         approvalState.show(req, APPROVAL_TIMEOUT_SEC) { expired ->
             engine.resolveApproval(expired.token, ApprovalDecision.DENY)
             shell.notice = "审批超时，已自动拒绝「" + expired.toolName + "」"
+            dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, expired.token)
+        }
+        // 后台通知：仅「通知优先」开启且确实不在前台时推（前台有根级弹窗，不重复打扰）
+        if (prefs.notifyFirst && dev.jishu.agent.core.NotifyPolicy.shouldNotify(
+                dev.jishu.agent.core.CapsuleBus.isForeground(), prefs.notifyNeedsYou)) {
+            val sid = if (req.sessionId > 0L) req.sessionId else session.sessionId
+            dev.jishu.agent.core.AgentNotifier.notifyApproval(
+                ctx = ctx,
+                token = req.token,
+                toolLabel = toolLabel(req.toolName),
+                risk = req.risk,
+                argsPreview = req.argsPreview,
+                sessionId = sid,
+                sessionTitle = titleOf(sid),
+                remainSec = APPROVAL_TIMEOUT_SEC,
+            )
         }
     }
 
     /** 关闭弹窗并停掉倒计时（只清当前会话的；其它会话的审批别动）。 */
-    private fun clearApproval() = approvalState.clearForSession(session.sessionId)
+    private fun clearApproval() {
+        val sid = session.sessionId
+        approvalState.pending().forEach { s ->
+            if (s.sessionId == sid || s.sessionId == 0L) {
+                dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, s.token)
+            }
+        }
+        approvalState.clearForSession(sid)
+    }
 
-    fun answerApproval(decision: ApprovalDecision) {
-        val a = approvalState.take() ?: return
+    fun answerApproval(decision: ApprovalDecision, token: Long? = null) {
+        val a = (if (token != null) approvalState.take(token) else approvalState.take()) ?: return
+        dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, a.token)
         engine.resolveApproval(a.token, decision)
         if (decision == ApprovalDecision.ALLOW_ALWAYS) {
             val p = a.cmdPrefix?.takeIf { it.isNotBlank() }

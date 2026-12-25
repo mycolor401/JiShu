@@ -1152,6 +1152,30 @@ class Prefs(private val ctx: Context) {
         set(v) = sp.edit().putBoolean("auto_return_to_chat", v).apply()
 
     /**
+     * 通知优先：机枢不在前台时，审批 / 提问只发系统通知，不自动把 App 拉回前台、
+     * 也不切当前会话（点通知再回来处理）。默认开。
+     * 关闭 = 完全保留旧行为：被工具带离后靠「干完活自动回到对话页」把界面拉回来。
+     */
+    var notifyFirst: Boolean
+        get() = sp.getBoolean("notify_first", true)
+        set(v) = sp.edit().putBoolean("notify_first", v).apply()
+
+    /** 「需要你处理」通知开关（审批 / 提问）。关掉后只更新中枢角标，不发系统通知。 */
+    var notifyNeedsYou: Boolean
+        get() = sp.getBoolean("notify_needs_you", true)
+        set(v) = sp.edit().putBoolean("notify_needs_you", v).apply()
+
+    /** 回合完成通知开关（后台运行 ≥ 10 秒的回合结束时提醒）。 */
+    var notifyDone: Boolean
+        get() = sp.getBoolean("notify_done", true)
+        set(v) = sp.edit().putBoolean("notify_done", v).apply()
+
+    /** 团队任务提醒开关（子 Agent 待审查 / 失败）。 */
+    var notifyTeam: Boolean
+        get() = sp.getBoolean("notify_team", true)
+        set(v) = sp.edit().putBoolean("notify_team", v).apply()
+
+    /**
      * 胶囊上次停在哪个形态：0 圆点 / 1 胶囊 / 2 卡片。
      *
      * 为什么持久化：用户把它拖到某个角落、缩成圆点，是「我就想让它待在那儿」的明确表达。

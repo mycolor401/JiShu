@@ -4,8 +4,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.jishu.agent.core.ApprovalPolicy
 import dev.jishu.agent.core.ApprovalRequest
 import dev.jishu.agent.core.AskBus
+import dev.jishu.agent.core.Risk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -43,7 +45,30 @@ class ApprovalState(private val scope: CoroutineScope) {
         var remain by mutableStateOf(remainSec)
             internal set
         internal var timer: Job? = null
+
+        /**
+         * 到期时间戳（非 Compose 状态）。
+         *
+         * 中枢列表只需要「现在还剩几秒」，用它按当前时间反算，
+         * 读取时不订阅 [remain] 那个每秒变化的 State——否则中枢整页每秒重组一次。
+         */
+        val expiresAt: Long = System.currentTimeMillis() + remainSec.coerceAtLeast(0) * 1000L
     }
+
+    /**
+     * 审批队列的无副作用快照（中枢卡片 / 通知用）。
+     *
+     * 不暴露 Entry 与内部计时器：调用方只能读，不能偷偷改队列状态。
+     */
+    data class Snap(
+        val token: Long,
+        val toolName: String,
+        val risk: Risk,
+        val argsPreview: String,
+        val sessionId: Long,
+        val remainSec: Int,
+        val canAlways: Boolean,
+    )
 
     private val queue = mutableStateListOf<Entry>()
 
@@ -119,6 +144,47 @@ class ApprovalState(private val scope: CoroutineScope) {
         e.timer?.cancel()
         queue.remove(e)
         return e.req
+    }
+
+    /**
+     * 按 token 取走指定的一条审批（中枢卡片直接处理「非队首」那条时用）。
+     *
+     * 只取消它自己的计时器、只移除它自己——队首和其它排队中的条目原样保留。
+     * 找不到返回 null（可能刚被超时或另一处答掉了）。
+     */
+    fun take(token: Long): ApprovalRequest? {
+        val e = queue.firstOrNull { it.req.token == token } ?: return null
+        e.timer?.cancel()
+        queue.remove(e)
+        return e.req
+    }
+
+    /** 当前队列快照：按入队顺序返回，剩余秒数按 [now] 反算。 */
+    fun pending(now: Long = System.currentTimeMillis()): List<Snap> = queue.map { e ->
+        val rem = ((e.expiresAt - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+        Snap(
+            token = e.req.token,
+            toolName = e.req.toolName,
+            risk = e.req.risk,
+            argsPreview = e.req.argsPreview,
+            sessionId = e.req.sessionId,
+            remainSec = rem,
+            canAlways = canAlways(e.req),
+        )
+    }
+
+    companion object {
+        /**
+         * 这条审批是否有「总是允许」粒度。
+         *
+         * 与 ApprovalDialog 同一套判据：命令前缀 → 逐字命令 → 工具级（高危 shell 不给工具级）。
+         * 抽到一处，弹窗和中枢卡片的按钮才不会一条显示一条不显示。
+         */
+        fun canAlways(req: ApprovalRequest): Boolean {
+            val prefix = req.cmdPrefix?.takeIf { it.isNotBlank() }
+            val exact = req.cmdExact?.takeIf { it.isNotBlank() }
+            return prefix != null || exact != null || ApprovalPolicy.allowToolLevelGrant(req.toolName, req.risk)
+        }
     }
 
     /**

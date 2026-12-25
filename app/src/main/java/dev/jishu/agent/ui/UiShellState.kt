@@ -22,6 +22,9 @@ class UiShellState {
     /** 能力页当前展开的分区 id */
     var toolsExpanded by mutableStateOf<String?>(null)
 
+    /** 中枢页「状态与自动化」旧卡片折叠区的展开态（切 tab 回来保持） */
+    var hubLegacyOpen by mutableStateOf(false)
+
     /** 切页请求：-1 表示无请求。分享进来时要跳到对话页。 */
     var tabRequest by mutableStateOf(-1)
 

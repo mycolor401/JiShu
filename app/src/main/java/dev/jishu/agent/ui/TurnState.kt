@@ -113,6 +113,17 @@ class TurnState(private val scope: CoroutineScope) {
     /** 每秒推进 [clockTick] 的协程；只在回合进行中活着，避免空转耗电 */
     private var clockJob: Job? = null
 
+    /** 本轮最后一次助手正文：通知摘要 / 中枢「最近完成」用；beginTurn / finishRound 清空 */
+    var lastReply by mutableStateOf("")
+        private set
+
+    /** 本轮是否出过错（AgentEvent.Error 或协程兜底 catch）：收尾时决定通知/完成卡的文案与颜色 */
+    var lastFailed by mutableStateOf(false)
+
+    fun noteReply(text: String) {
+        if (text.isNotBlank()) lastReply = text
+    }
+
     /* ---------------- 单步 / 截断标记 ---------------- */
 
     /** 单步模式下正在等用户点「继续」 */
@@ -201,6 +212,8 @@ class TurnState(private val scope: CoroutineScope) {
         lastTruncated = false
         streamBroken = false
         stepPaused = false
+        lastReply = ""
+        lastFailed = false
         startClock()
     }
 
@@ -224,6 +237,8 @@ class TurnState(private val scope: CoroutineScope) {
         progressStepLabel = ""
         stepPaused = false
         turnStartedAt = 0L
+        lastReply = ""
+        lastFailed = false
         stopClock()
     }
 
