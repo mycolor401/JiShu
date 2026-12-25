@@ -2,6 +2,8 @@ package dev.jishu.agent.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 
 /**
  * 极简配置层。离线环境没有 DataStore，用手写 SharedPreferences 分面替代，
@@ -11,10 +13,65 @@ import android.content.SharedPreferences
  * 老的单模型字段（base_url / api_key / model）保留为「当前档案的读写代理」，
  * 首次启动时若发现只有老字段没有 profiles，自动迁移成一条档案，不丢用户已填的密钥。
  */
-class Prefs(ctx: Context) {
+/**
+ * @param ctx 必须是属性而不是裸构造参数：`diagnoseWriteFailure` 等方法体里要用它拼
+ *   shared_prefs 路径。属性初始化器（如 githubStore 的 lazy）能捕获构造参数，
+ *   普通方法体捕获不到——写成裸参数会编译报 Unresolved reference。
+ *   本类对外从不暴露 ctx，故 private。
+ */
+class Prefs(private val ctx: Context) {
 
     /** 给同包的统计模块用的原始句柄（不含业务语义，只做读写）。 */
     internal val rawSp: SharedPreferences get() = sp
+
+    /** 当前是否有可用的、已验证可上网的网络：断线重试时给用户一句准确提示。 */
+    fun isOnline(): Boolean {
+        val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+            as? ConnectivityManager ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    /**
+     * 配置能否真正落盘的自检。
+     *
+     * 为什么必须有：SharedPreferences 的 apply() 返回 void，写入失败它只在 logcat 打一行
+     * `E SharedPreferencesImpl: Couldn't rename file ...`，App 侧完全感知不到。
+     * 实测踩过：jishu.xml 被外部进程改成 SELinux `unlabeled` 标签后，App 无权重命名/写入，
+     * 于是**所有设置改完都静默丢失**——界面显示正常、重启就还原，持续了十二小时没人发现，
+     * 用户以为是「模型配置被重置」的机枢 bug。
+     *
+     * 判定不能只看 commit() 返回值：rename 失败时它可能仍返回成功。
+     * 这里用「写探针 → 读回磁盘文件确认」：磁盘内容里看不到探针，就说明内存写了、盘上没落。
+     *
+     * @return null = 正常；非 null = 给用户看的原因
+     */
+    fun diagnoseWriteFailure(): String? {
+        val probeKey = "__jishu_write_probe"
+        val stamp = System.currentTimeMillis().toString()
+        return runCatching {
+            // 1) commit 是同步落盘，比 apply 更能反映真实结果
+            val committed = sp.edit().putString(probeKey, stamp).commit()
+            if (!committed) return "配置文件写入被拒绝（commit 失败）"
+
+            // 2) 读回磁盘上的真实内容：内存缓存会让 getString 读到值，必须看文件
+            val dir = java.io.File(ctx.applicationInfo.dataDir, "shared_prefs")
+            val f = java.io.File(dir, "jishu.xml")
+            val onDisk = runCatching { f.readText() }.getOrNull()
+            // 3) 清理探针，别把它留在用户配置里
+            sp.edit().remove(probeKey).commit()
+
+            when {
+                onDisk == null -> "配置文件读不出来：${f.absolutePath}"
+                !onDisk.contains(probeKey) ->
+                    "配置写不进磁盘（改动会在重启后丢失）。常见原因是本应用数据目录的" +
+                        "文件权限/SELinux 标签异常，可用 root 执行：restorecon -R ${dir.absolutePath}"
+                else -> null
+            }
+        }.getOrElse { "配置自检异常：${it.message ?: it.javaClass.simpleName}" }
+    }
 
     companion object {
         /**
@@ -22,29 +79,42 @@ class Prefs(ctx: Context) {
          * 所以锁必须是全局的，实例级锁挡不住另一边的覆盖。
          */
         private val LOCK = Any()
+
+        /**
+         * 模型档案的内存缓存（跨实例共享，理由见 [profiles] getter 的注释）。
+         *
+         * 为什么必须有：getter 原先每次都走 JSON 解析，而 fromJson 里每个档案的 apiKey
+         * 都要过 SecretStore.open（Keystore AES-GCM 解密，Cipher.getInstance 每次新建）。
+         * 读它的地方偏偏很热：ChatHeader 每秒因 clockTick 重组一次 → showBalance →
+         * balanceSupported() → effectiveProfile() → profiles。等于主线程上每秒一次 Keystore 解密，
+         * 一次几到十几毫秒——这是「对话页不流畅」最大的单一来源。
+         *
+         * 失效策略：所有写入点（setter、老字段迁移）写完同步置空，下次读重新解析。
+         * 写入频率极低（用户在设置页改档案），读取频率极高，缓存全是净赚。
+         *
+         * 不用 OnSharedPreferencesChangedListener：它是主线程异步投递，写完立刻读会读到旧缓存，
+         * 不如在写入点同步失效来得确定。返回的 List 当只读用；要改走 upsertProfile / deleteProfile，
+         * 它们内部都是 toMutableList / filterNot 出新列表再整体 set，不会就地改缓存对象。
+         */
+        @Volatile
+        private var profilesCache: List<ModelProfile>? = null
+
+        /**
+         * 阅读位置最多记多少个会话。
+         *
+         * 一个会话记的是「索引 + 偏移」两个整数，40 条约 1.5KB，写进 jishu.xml 不心疼；
+         * 再多的会话用户基本不会再翻回原位置，留着只是让这份 JSON 无限长。
+         */
+        private const val MAX_SCROLL_MEMO = 40
     }
 
     private val sp: SharedPreferences =
         ctx.applicationContext.getSharedPreferences("jishu", Context.MODE_PRIVATE)
 
     /**
-     * 群聊消息单独一个 prefs 文件。
-     *
-     * SharedPreferences 的 apply() 会异步把「整个文件」重新序列化落盘，不是只写改动的那个 key。
-     * 群聊每说一句话就要落一次盘（[AppState.speakOnce] 里每个角色各一次），如果和
-     * jishu.xml 共用一份，那么每句发言都要重写整份设置——实测 jishu.xml 里
-     * system_prompts(7.9KB) 等零碎配置加起来仍有数 KB，
-     * 一次群聊 5 个角色就是 5 次全量重写，属于纯浪费。
-     *
-     * 拆出来后：群聊只碰自己那个小文件，设置页改配置也不会连带重写聊天记录。
-     */
-    private val groupSp: SharedPreferences =
-        ctx.applicationContext.getSharedPreferences("jishu_group_msgs", Context.MODE_PRIVATE)
-
-    /**
      * 角色卡 JSON 单独一个 prefs 文件。
      *
-     * 理由同 [groupSp]：实测 characters_json 占 90962 字节，而整份 jishu.xml 才 94480 字节
+     * 理由：实测 characters_json 占 90962 字节，而整份 jishu.xml 才 94480 字节
      * （角色数据占 96%）。SharedPreferences 改任意一个键都要把整份文件重新序列化落盘，
      * 于是「改个思考等级」「切个主题」这种几十字节的改动也得写 94KB。
      *
@@ -84,23 +154,58 @@ class Prefs(ctx: Context) {
         }
     }
 
-    /* ---------------- 群聊消息（独立文件） ---------------- */
-
-    fun groupMsg(key: String, def: String = ""): String = groupSp.getString(key, def) ?: def
-    fun setGroupMsg(key: String, v: String) { groupSp.edit().putString(key, v).apply() }
-    fun removeGroupMsg(key: String) { groupSp.edit().remove(key).apply() }
-
     @Volatile
     private var migrated = false
 
+    /** 压缩阈值语义迁移是否已跑过（一辈子一次，见 [ensureCompactThresholdMigrated]）。 */
+    @Volatile
+    private var compactThrMigrated = false
+
+    /**
+     * 把旧版本写入的「手填压缩阈值」一次性清成自动（0）。
+     *
+     * 为什么必须清：旧版本的 compact_threshold 是个全局手填数，而设置页每次点保存都会
+     * 把它写成一个具体值（哪怕用户本意是自动）。升级到「窗口跟着模型走」之后，
+     * 这个历史值会一直压着自动推导——日志里表现为 `thr=54400(set=54400)`，
+     * 而 budget 已经是 `窗口*85%`，两者口径分裂，且换模型时阈值纹丝不动。
+     *
+     * 清掉的行为等价性：0 = 自动取当前窗口的 85%，对当前模型的效果不比旧值差，
+     * 而切模型后能真正跟着变。跑完置位，用户以后在设置页手填的值不会再被清掉。
+     */
+    private fun ensureCompactThresholdMigrated() {
+        if (compactThrMigrated) return
+        compactThrMigrated = true
+        if (sp.getBoolean("compact_thr_auto_migrated", false)) return
+        sp.edit()
+            .putInt("compact_threshold", 0)
+            .putBoolean("compact_thr_auto_migrated", true)
+            .apply()
+    }
+
     /* ---------------- 模型档案 ---------------- */
 
+    /*
+     * 缓存必须放在 companion（全局），不能是实例字段。
+     *
+     * 实测本项目有多个 Prefs 实例：AppState 一个，设置页 remember(ctx) 另建一个
+     * （SettingsScreen.kt:2007），RunnerService / ScheduleReceiver / EnvTool 各自还有。
+     * 而它们背后是同一份 jishu.xml（GetSharedPreferences 同名返回同实例）。
+     * 如果缓存挂在实例上：设置页 upsertProfile 只清它自己的缓存，AppState 那份仍留着旧列表 →
+     * 表现为「设置页改了模型，对话页还在用旧的」，要杀进程才恢复。
+     * 与同文件里 LOCK 的理由完全一致：跨实例共享的东西就必须全局。
+     */
     var profiles: List<ModelProfile>
         get() {
             migrateIfNeeded()
-            return ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
+            profilesCache?.let { return it }
+            val list = ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
+            profilesCache = list
+            return list
         }
-        set(v) = sp.edit().putString("profiles", ModelProfile.listToJson(v)).apply()
+        set(v) {
+            sp.edit().putString("profiles", ModelProfile.listToJson(v)).apply()
+            profilesCache = null
+        }
 
     var activeProfileId: String
         get() {
@@ -112,9 +217,9 @@ class Prefs(ctx: Context) {
     /** 当前生效的模型档案；一个都没有时返回空白档案，避免各处判空。 */
     val activeProfile: ModelProfile
         get() {
-            migrateIfNeeded()
-            val list = ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
-            val id = sp.getString("active_profile", "") ?: ""
+            // 走带缓存的 profiles，不再自己解析一遍 JSON
+            val list = profiles
+            val id = activeProfileId
             return list.firstOrNull { it.id == id } ?: list.firstOrNull() ?: ModelProfile()
         }
 
@@ -160,15 +265,57 @@ class Prefs(ctx: Context) {
         }
 
     /**
-     * 思考等级：off / low / medium / high。
+     * 思考等级：off / low / medium / high / xhigh / max。
      *
      * 不放进档案里，是因为它更像「这一轮想问多深」的会话级偏好：
      * 同一个模型写代码时要 high、闲聊时要 off，来回切档案太麻烦。
-     * 请求时由 OpenAiClient 翻译成各家的原生写法（见 thinkingPayload）。
+     * 请求时由 OpenAiClient 翻译成各家的原生写法（见 [Thinking]）。
      */
     var thinkingLevel: String
         get() = sp.getString("thinking_level", "off") ?: "off"
         set(v) = sp.edit().putString("thinking_level", v).apply()
+
+    /**
+     * 历史上因为思考参数被 400 拒绝过的档案指纹（见 [Thinking.profileKey]）。
+     *
+     * 为什么要记：把 off 从「不发字段」改成「显式发 none」之后，不认这个字段的端点
+     * 会回 400。虽然有「只摘思考字段重试」兜着，但每次请求都先撞一次 400 会白白
+     * 多一个往返和一段延迟。记住之后这个档案直接不发，一次代价换永久安静。
+     *
+     * 注意：这个黑名单只用于「端点压根不认思考参数」这一种情况。
+     * 「档位值非法」（端点只认到 high、我们发了 max）降一档就能继续，
+     * 「关档不被允许」（MiniMax 强制开思考）另有单独的记录——
+     * 这两类混在一起拉黑，就是「切回低档也没反应」的根源。
+     */
+    val thinkUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("think_unsupported", emptySet()) ?: emptySet()
+
+    fun markThinkUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = thinkUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("think_unsupported", cur + key).apply()
+    }
+
+    /**
+     * 「关」档不被允许的档案指纹。
+     *
+     * 与 [thinkUnsupportedProfiles] 分开记，因为两种 400 的补救完全不同：
+     *  - 不认思考参数 → 以后干脆不发思考字段；
+     *  - 不许关闭（MiniMax 强制开思考）→ 思考照发，只是「关」这一档降成最低档。
+     *
+     * 混在一起记的后果：用户被拒一次后切回 low/medium 也再也发不出思考参数，
+     * 界面显示档位已切换、请求体却毫无变化——「调档位毫无反应且无提示」。
+     */
+    val thinkOffUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("think_off_unsupported", emptySet()) ?: emptySet()
+
+    fun markThinkOffUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = thinkOffUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("think_off_unsupported", cur + key).apply()
+    }
 
     /* ---------------- MCP 服务器 ---------------- */
 
@@ -201,6 +348,89 @@ class Prefs(ctx: Context) {
     var systemPrompts: String
         get() = sp.getString("system_prompts", "") ?: ""
         set(v) = sp.edit().putString("system_prompts", v).apply()
+
+    /** 各会话的阅读位置，JSON：{"会话id":{"i":索引,"o":偏移}}。跨进程保留阅读位置用。 */
+    var scrollPositionsJson: String
+        get() = sp.getString("scroll_positions", "") ?: ""
+        set(v) = sp.edit().putString("scroll_positions", v).apply()
+
+    /**
+     * 读某个会话的阅读位置：返回「列表项索引 to 项内偏移」，没有记录或 JSON 坏掉都返回 null。
+     *
+     * 索引指聊天列表分组后（MsgGroup 展开）的 item 序号，不是消息条数。
+     * 之所以不存像素：字号、行距、图片高度一变像素就全错位，索引 + 项内偏移能自愈。
+     * 也之所以只存索引：往会话尾部追加消息只会在后面加 item，前面序号不变。
+     */
+    fun scrollPosOf(sessionId: Long): Pair<Int, Int>? {
+        if (sessionId <= 0L) return null
+        val raw = scrollPositionsJson
+        if (raw.isBlank()) return null
+        return runCatching {
+            val o = org.json.JSONObject(raw).optJSONObject(sessionId.toString()) ?: return null
+            o.getInt("i") to o.getInt("o")
+        }.getOrNull()
+    }
+
+    /**
+     * 记下某个会话的阅读位置。
+     *
+     * 这是整份 JSON 的读-改-写，所以调用方必须节流（滚动停下、切会话、退到后台时写），
+     * 不要在滚动回调里逐帧调——那会每帧重序列化一遍整份 xml。
+     */
+    fun putScrollPos(sessionId: Long, index: Int, offset: Int) {
+        if (sessionId <= 0L || index < 0) return
+        synchronized(LOCK) {
+            val o = runCatching {
+                org.json.JSONObject(scrollPositionsJson.ifBlank { "{}" })
+            }.getOrElse { org.json.JSONObject() }
+            val key = sessionId.toString()
+            // 先删再放：JSONObject 底层是 LinkedHashMap，这样刚写过的会话排到末尾，
+            // 超限时按插入顺序丢最老的，丢掉的确实是「最久没看」的那个。
+            o.remove(key)
+            o.put(key, org.json.JSONObject().put("i", index).put("o", offset))
+            if (o.length() > MAX_SCROLL_MEMO) {
+                val stale = o.keys().asSequence().toList()
+                stale.take(o.length() - MAX_SCROLL_MEMO).forEach { o.remove(it) }
+            }
+            sp.edit().putString("scroll_positions", o.toString()).apply()
+        }
+    }
+
+    /** 忘掉某个会话的阅读位置（删会话时调，避免这份 JSON 里堆死 id） */
+    fun forgetScrollPos(sessionId: Long) {
+        if (sessionId <= 0L) return
+        synchronized(LOCK) {
+            val o = runCatching { org.json.JSONObject(scrollPositionsJson.ifBlank { "{}" }) }
+                .getOrNull() ?: return
+            if (!o.has(sessionId.toString())) return
+            o.remove(sessionId.toString())
+            sp.edit().putString("scroll_positions", o.toString()).apply()
+        }
+    }
+
+    /**
+     * 最后打开的会话 id。
+     *
+     * 为什么需要：冷启动原来用 `latestSessionId()`（按 updated_at 取最新），
+     * 但用户最后看的不一定是最新更新的那个——切到旧会话后回桌面、进程被系统回收、
+     * 重开就会跳到别的会话，看起来像「强制回到某个会话」。
+     * 这里记住用户真实停留的会话，启动时优先恢复它。
+     */
+    var lastSessionId: Long
+        get() = sp.getLong("last_session_id", 0L)
+        set(v) = sp.edit().putLong("last_session_id", v).apply()
+
+    /**
+     * 破甲模式（无限制模式）总开关。
+     *
+     * 独立于「提示词预设」：提示词列表是用户自己写的可编辑条目，
+     * 而这是一条由代码保证内容、不可编辑的行为开关，语义不同。
+     * 混在列表里会出现「用户改坏/删掉了却以为还开着」的问题。
+     * 开启后由 AgentEngine 拼装系统提示时追加 Config.UNRESTRICTED_PROMPT。
+     */
+    var unrestrictedMode: Boolean
+        get() = sp.getBoolean("unrestricted_mode", false)
+        set(v) = sp.edit().putBoolean("unrestricted_mode", v).apply()
 
     /** 读取提示词预设列表；为空时把旧单条 systemExtra 迁移成一条，再没有就给默认几套 */
     fun promptItems(): List<PromptItem> {
@@ -241,6 +471,22 @@ class Prefs(ctx: Context) {
     }
 
     fun setEnvUrl(id: String, v: String) = sp.edit().putString("env_url_$id", v.trim()).apply()
+
+    /**
+     * 某环境包的「已核验过」指纹（TOFU：首次下载后记下）。
+     *
+     * 为什么需要：内置 5 个环境的 sha256 全是空串（上游 rootfs 会随版本更新，
+     * 硬编值会让老用户在上游发新版当天集体下载失败）。于是完整校验从没跑过 ——
+     * F-02 里那句「核对 sha256」只是代码里的一句话。
+     * 这里补上首次信任：第一次下载记下指纹，以后每次都必须一致 ——
+     * 中间人换包、镜像被改、地址填错都会被抓到；上游发了新版则由用户清掉该环境的复核值再下。
+     */
+    fun envSha(id: String): String = sp.getString("env_sha_$id", "") ?: ""
+    fun setEnvSha(id: String, v: String) =
+        sp.edit().putString("env_sha_$id", v.trim()).apply()
+
+    /** 清掉某环境的已记指纹（上游发新版、用户想重下时用）。 */
+    fun clearEnvSha(id: String) = sp.edit().remove("env_sha_$id").apply()
 
     /** 某发行版选中的 apt 换源镜像 id(按 distro 名存，如 DEBIAN/UBUNTU/KALI)。 */
     fun aptMirrorId(distro: String): String = sp.getString("apt_mirror_$distro", "") ?: ""
@@ -313,6 +559,26 @@ class Prefs(ctx: Context) {
         get() = sp.getFloat("theme_code_font_scale", 1f)
         set(v) = sp.edit().putFloat("theme_code_font_scale", v.coerceIn(0.8f, 1.5f)).apply()
 
+    /**
+     * 对话正文字号缩放（0.8~1.6）：只放大/缩小聊天消息的正文，不动其它界面。
+     *
+     * 为什么不复用 theme_font_scale：那个经 LocalDensity 全局缩放所有 sp，
+     * 连按钮、副标题、状态栏跟着一起变，想「正文舒服点、别的小字别变大」时有两难。
+     */
+    var themeChatFontScale: Float
+        get() = sp.getFloat("theme_chat_font_scale", 1f)
+        set(v) = sp.edit().putFloat("theme_chat_font_scale", v.coerceIn(0.8f, 1.6f)).apply()
+
+    /** 玻璃高光强度（0~0.4） */
+    var themeGlassAlpha: Float
+        get() = sp.getFloat("theme_glass_alpha", 0.14f)
+        set(v) = sp.edit().putFloat("theme_glass_alpha", v.coerceIn(0f, 0.4f)).apply()
+
+    /** 用户保存的自定义主题（序列化字符串，空串=未保存） */
+    var themeCustomPreset: String
+        get() = sp.getString("theme_custom_preset", "") ?: ""
+        set(v) = sp.edit().putString("theme_custom_preset", v).apply()
+
     /* ---------------- 角色卡（模块四） ---------------- */
 
     /**
@@ -351,46 +617,134 @@ class Prefs(ctx: Context) {
         get() = sp.getBoolean("auto_delegate", false)
         set(v) = sp.edit().putBoolean("auto_delegate", v).apply()
 
+    /**
+     * 记忆宫殿·自动沉淀：回合结束后自动提炼稳定事实入长期记忆。默认关——
+     * 自动写记忆是「替用户做主」的动作，必须显式开启；角色会话与敏感内容永不自动记。
+     */
+    var autoMemoryExtract: Boolean
+        get() = sp.getBoolean("auto_memory_extract", false)
+        set(v) = sp.edit().putBoolean("auto_memory_extract", v).apply()
+
     /** 预置专业角色库是否已灌入(只灌一次，用户删光也不重复灌) */
     var presetSeeded: Boolean
         get() = sp.getBoolean("preset_seeded", false)
         set(v) = sp.edit().putBoolean("preset_seeded", v).apply()
 
-    /** 群聊分组 JSON（模块五） */
-    var groupsJson: String
-        get() = sp.getString("groups_json", "[]") ?: "[]"
-        set(v) = sp.edit().putString("groups_json", v).apply()
-
-    /** 通用 KV：群聊消息等按 id 分键的临时持久化走这里 */
+    /** 通用 KV：按 key 的临时持久化走这里 */
     fun kv(key: String, def: String = ""): String = sp.getString(key, def) ?: def
     fun setKv(key: String, v: String) { sp.edit().putString(key, v).apply() }
-    /** 删主 prefs 里的 key；群聊记录迁移到独立文件后用它清理旧 key。 */
+    /** 删主 prefs 里的 key。 */
     fun removeKv(key: String) { sp.edit().remove(key).apply() }
 
     /**
      * 单个任务最多跑多少轮工具。
-     * 上限从 100 提到 200：编译/大规模改文件这类任务 100 轮经常不够，
-     * 但默认仍是 24（多数任务十几轮就结束，调高默认只会白白多烧 token）。
+     * 上限 200 → 500：真正的长任务（大规模改文件、整机排查）200 轮仍会被截断，
+     * 撞上限后只能手动点「继续」接着跑，体验很差。默认仍是 24（多数任务十几轮就结束，
+     * 调高默认只会白白多烧 token）。
      * setter 里也做一次范围收敛，避免别处直接赋值绕过界面校验写出离谱值。
      */
     var maxIterations: Int
-        get() = sp.getInt("max_iter", 24)
-        set(v) = sp.edit().putInt("max_iter", v.coerceIn(1, 200)).apply()
-
-    var compactThreshold: Int
-        get() = sp.getInt("compact_threshold", 60000)
-        set(v) = sp.edit().putInt("compact_threshold", v).apply()
+        get() {
+            migrateMaxIterationsUp()
+            return sp.getInt("max_iter", 24)
+        }
+        set(v) = sp.edit().putInt("max_iter", v.coerceIn(1, MAX_ITERATIONS_CAP)).apply()
 
     /**
-     * 模型上下文窗口（token）。用于发送前的预算兜底：估算接近上限就先压缩，
-     * 而不是让端点回一个 400 context_length_exceeded。
-     * 默认 32000。虽然主流国产模型给到 64k-128k，但 agent 循环每轮都重发全部历史，
-     * 窗口开得越大、每轮 prefill 越久，首字延迟和费用都跟着涨。宁可早压缩，
-     * 也不要让每一轮都背着 5 万 token 跑。需要长上下文时在设置里调高即可。
+     * 把「本来顶在旧上限 200」的用户抬到新上限 500。
+     *
+     * 为什么要在读的时候迁移一次：上限从 200 提到 500 对这类用户是空改动——
+     * 他填 200 就是想跑满上限，上限抬了他却还停在 200，等于没生效。
+     * 只做一次（置位后不再动），之后用户在设置页主动调到哪儿就是哪儿。
+     */
+    private fun migrateMaxIterationsUp() {
+        if (maxIterMigrated) return
+        maxIterMigrated = true
+        if (sp.getBoolean("max_iter_cap_migrated", false)) return
+        if (sp.getInt("max_iter", 24) == 200) {
+            sp.edit().putInt("max_iter", MAX_ITERATIONS_CAP).apply()
+        }
+        sp.edit().putBoolean("max_iter_cap_migrated", true).apply()
+    }
+
+    @Volatile
+    private var maxIterMigrated = false
+
+    /**
+     * 压缩触发阈值（token）。**0 = 自动**（取窗口的 85%）。
+     *
+     * 为什么改成自动：阈值和窗口是两个耦合的数，分开手填就会出现
+     * 「窗口 1M 但阈值还是 6 万」这种白白丢历史，或「阈值比窗口还大」永不压缩。
+     * 需要更早/更晚压缩的用户仍然可以填一个正数覆盖，但默认交给窗口推导。
+     */
+    var compactThreshold: Int
+        get() {
+            ensureCompactThresholdMigrated()
+            val v = sp.getInt("compact_threshold", 0)
+            if (v > 0) return v.coerceAtMost(contextLimit)
+            // 自动档不再是「窗口 × 85%」：85% 是保命线，不是舒适线。
+            // 标称 1M 的模型按 85% 算等于 85 万，实测上下文一路滚到 80 万都没触发过一次压缩，
+            // 每轮请求越来越慢越来越贵。自动值改为窗口 50%，并叠加「实测水位」
+            // （曾被端点以超窗 400 拒过的量级）再压低。
+            val p = activeProfile
+            return autoCompactThreshold(contextLimit, promptCeiling(Thinking.profileKey(p.baseUrl, p.model)))
+        }
+        set(v) = sp.edit().putInt("compact_threshold", if (v <= 0) 0 else v.coerceAtLeast(1_000)).apply()
+
+    /**
+     * 端点实测的 prompt 水位（token）：某次「上下文超窗」400 被确认时写入，只降不升。
+     *
+     * 为什么需要：档案里填的（或按模型名推断的）窗口可能虚高——标称 1M、实际 34 万就拒收。
+     * 这条一手证据记下来之后，自动压缩阈值就能提前收到水位下面，不必每次任务都等一次 400。
+     * 按 profile 指纹分开存，换模型互不影响。
+     */
+    fun promptCeiling(key: String): Int =
+        if (key.isBlank()) 0 else sp.getInt("prompt_ceiling_" + key, 0)
+
+    fun notePromptCeiling(key: String, tokens: Int) {
+        if (key.isBlank() || tokens <= 0) return
+        val cur = promptCeiling(key)
+        // 只降不升：首次观测到的失败水位就是最可靠的上界，后来的成功可能只是历史变短了
+        if (cur in 1..tokens) return
+        sp.edit().putInt("prompt_ceiling_" + key, tokens).apply()
+    }
+
+    /**
+     * 压缩预算（token）：和 [compactThreshold] 一套口径，取窗口 85% 与实测水位的较小者。
+     *
+     * planCompact 的 overBudget 分支会按它判定「已经顶到窗口」，所以它同样不能停在虚高的
+     * 窗口 85% 上——否则真实上限只有 34 万的模型永远走不到 overBudget。
+     */
+    fun compactBudget(): Int {
+        val window = contextLimit
+        val p = activeProfile
+        val ceiling = promptCeiling(Thinking.profileKey(p.baseUrl, p.model))
+        val byWindow = (window.toLong() * 85 / 100).toInt()
+        return if (ceiling > 0) minOf(byWindow, ceiling) else byWindow
+    }
+
+    /** 用户是否手填了阈值（界面用来区分「自动」与「自定义」）。 */
+    val compactThresholdIsAuto: Boolean
+        get() {
+            ensureCompactThresholdMigrated()
+            return sp.getInt("compact_threshold", 0) <= 0
+        }
+
+    /**
+     * 模型上下文窗口（token）。**跟着当前模型档案走**，不再是一个全局手填数。
+     *
+     * 窗口是模型属性：切到 1M 窗口的模型就该用满，切到 32k 的小模型就该压早一点。
+     * 以前只有一个全局输入框，切模型后忘了改就会两头出错——
+     * 大模型白丢历史（按 32k 压缩），小模型请求顶爆拿 400。
+     * 现在读 [ModelProfile.resolvedContextWindow]：档案里填了听档案，填 0 按模型名推断。
+     * setter 仍然保留，写回当前档案的 contextWindow，旧调用点不用改。
      */
     var contextLimit: Int
-        get() = sp.getInt("context_limit", 32000)
-        set(v) = sp.edit().putInt("context_limit", v.coerceIn(8000, 1_000_000)).apply()
+        get() = activeProfile.resolvedContextWindow.coerceIn(8_000, 2_000_000)
+        set(v) {
+            val p = activeProfile
+            upsertProfile(p.copy(contextWindow = v.coerceIn(0, 2_000_000)))
+        }
 
     var shellTimeout: Int
         get() = sp.getInt("shell_timeout", 120)
@@ -400,6 +754,18 @@ class Prefs(ctx: Context) {
     var useRootByDefault: Boolean
         get() = sp.getBoolean("root_default", false)
         set(v) = sp.edit().putBoolean("root_default", v).apply()
+
+    /**
+     * 允许网络工具访问本机 / 局域网地址（默认关）。
+     *
+     * 关着的时候 `web_fetch` / `http_request` / `web_search` 拒绝 127.*、10.*、
+     * 192.168.*、169.254.*、localhost、局域网短名等目标 —— 否则提示注入可以让模型
+     * 去抓本机的 DevTools / adb / 路由器管理页，那些服务默认信任本机请求。
+     * 自己确实要调本机接口时再打开。见 [UrlGuard]。
+     */
+    var allowLocalNet: Boolean
+        get() = sp.getBoolean("allow_local_net", false)
+        set(v) = sp.edit().putBoolean("allow_local_net", v).apply()
 
     /** proot 容器前缀命令，例如 "proot-distro login ubuntu --" ；空表示不用 */
     var prootPrefix: String
@@ -431,6 +797,57 @@ class Prefs(ctx: Context) {
         schedules = schedules.filterNot { it.id == id }
     }
 
+    /** 场景自动化规则（JSON 落 SharedPreferences，与 schedules 同一套取舍） */
+    var autoRules: List<AutoRule>
+        get() = AutoRule.listFromJson(sp.getString("auto_rules_json", "[]") ?: "[]")
+        set(v) = sp.edit().putString("auto_rules_json", AutoRule.listToJson(v)).apply()
+
+    fun upsertRule(r: AutoRule) = synchronized(LOCK) {
+        val list = autoRules.toMutableList()
+        val i = list.indexOfFirst { it.id == r.id }
+        if (i >= 0) list[i] = r else list.add(r)
+        autoRules = list
+    }
+
+    /** 只更新 lastRun（与 markScheduleRun 同理：避免整份覆盖冲掉并发编辑） */
+    fun markRuleRun(id: String, at: Long = System.currentTimeMillis()) = synchronized(LOCK) {
+        autoRules = autoRules.map { if (it.id == id) it.copy(lastRun = at) else it }
+    }
+
+    fun deleteRule(id: String) = synchronized(LOCK) {
+        autoRules = autoRules.filterNot { it.id == id }
+    }
+
+    /** 顶栏玻璃：能力/设置/总览的半透明顶栏+渐变带。默认开（1419 起的既有视觉）。 */
+    var glassTopBar: Boolean
+        get() = sp.getBoolean("glass_top_bar", true)
+        set(v) = sp.edit().putBoolean("glass_top_bar", v).apply()
+
+    /** 对话页顶栏玻璃：消息从顶栏下滚过。默认关（对话页首屏最贵，叠层布局单独开关）。 */
+    var glassChatBar: Boolean
+        get() = sp.getBoolean("glass_chat_bar", false)
+        set(v) = sp.edit().putBoolean("glass_chat_bar", v).apply()
+
+    /** 底栏玻璃：导航栏加半透明白面板+顶部渐变。默认关（保持「图标浮在灰底上」的原设计）。 */
+    var glassBottomBar: Boolean
+        get() = sp.getBoolean("glass_bottom_bar", false)
+        set(v) = sp.edit().putBoolean("glass_bottom_bar", v).apply()
+
+    /** 栏板玻璃不透明度（0.5~1.0，1=不透明）。顶栏底栏共用一个强度。 */
+    var glassBarAlpha: Float
+        get() = clampGlassAlpha(sp.getFloat("glass_bar_alpha", 0.88f))
+        set(v) = sp.edit().putFloat("glass_bar_alpha", clampGlassAlpha(v)).apply()
+
+    /** 每日简报：定时生成并推通知。默认关（主动推送必须显式开启）。 */
+    var briefingEnabled: Boolean
+        get() = sp.getBoolean("briefing_enabled", false)
+        set(v) = sp.edit().putBoolean("briefing_enabled", v).apply()
+
+    /** 每日简报的推送时刻（HH:mm） */
+    var briefingTime: String
+        get() = sp.getString("briefing_time", "08:00") ?: "08:00"
+        set(v) = sp.edit().putString("briefing_time", v).apply()
+
     /**
      * 永久放行清单：「工具名#风险级别」。
      * 用户在审批弹窗点「总是允许」后写入，之后同类操作不再弹窗。
@@ -442,7 +859,34 @@ class Prefs(ctx: Context) {
 
     fun addAlwaysAllow(key: String) {
         if (key.isBlank()) return
-        alwaysAllow = alwaysAllow + key
+        var next = alwaysAllow + key
+        /*
+         * 逐字命令（#full:）这一档要限个量。
+         *
+         * 它按命令原文哈希建 key —— 每授权一次新命令就多一条，没有任何去重。
+         * 1432~1434 期间因为 ShellTool 把 root 一律判 HIGH，每条命令都弹窗、
+         * 每条授权都单独占一行，「已授权」列表实测涨到 17 条以上还在涨（截图），
+         * 用户的原话是「这个记录不得撑爆」。
+         *
+         * 除了把误判的风险分级改对（见 ShellTool.riskFor），这里再加一道硬上限：
+         * full: 类条目最多留 MAX_FULL 条，超了丢最早的非当前条目 —— 丢了只是要重新点一次，
+         * 不会放宽任何权限。
+         */
+        val fulls = next.filter { it.contains("#full:") }
+        if (fulls.size > MAX_FULL_GRANTS) {
+            val keep = fulls.toList().takeLast(MAX_FULL_GRANTS).toSet() + key
+            next = next.filter { !it.contains("#full:") || it in keep }.toSet()
+        }
+        alwaysAllow = next
+    }
+
+    /** 逐字命令授权的上限（超出丢最旧的，只是要重新确认一次）。 */
+    private val MAX_FULL_GRANTS = 40
+
+    /** 删掉单条授权（设置页「已授权」列表逐行可删）。 */
+    fun removeAlwaysAllow(key: String) {
+        if (key.isBlank()) return
+        alwaysAllow = alwaysAllow - key
     }
 
     fun clearAlwaysAllow() {
@@ -491,6 +935,8 @@ class Prefs(ctx: Context) {
             .remove("api_key")
             .remove("model")
             .apply()
+        // 这里绕过了 setter 直写 sp：不手动失效的话，首次迁移那一轮读到的是空缓存
+        profilesCache = null
     }
 
     /* ---------------- 最近使用 ---------------- */
@@ -534,6 +980,27 @@ class Prefs(ctx: Context) {
         get() = sp.getString("last_crash_seen", "") ?: ""
         set(v) = sp.edit().putString("last_crash_seen", v).apply()
 
+    /**
+     * 已经看过更新公告的版本号（旧字段，保留仅为了兼容存量数据）。
+     *
+     * ⚠️ 不要再拿它做「该不该弹公告」的判定：versionName 长期停在 1.2.8，
+     * 看过一次之后这里就永远是 1.2.8，后面每个新包都不弹了。
+     * 判定改用 [lastSeenCode]（versionCode，每次出包自增）。
+     */
+    var lastSeenVersion: String
+        get() = sp.getString("last_seen_version", "") ?: ""
+        set(v) = sp.edit().putString("last_seen_version", v).apply()
+
+    /**
+     * 已经看过更新公告的构建号（versionCode）。
+     *
+     * 每次都自增，所以「当前 code > 上次看过的 code」天然等价于「这是个新包」。
+     * 0 表示从没看过（全新安装或升级自旧版），此时新包会弹一次公告。
+     */
+    var lastSeenCode: Int
+        get() = sp.getInt("last_seen_code", 0)
+        set(v) = sp.edit().putInt("last_seen_code", v).apply()
+
     /* ---------------- 项目绑定（git 分支隔离） ---------------- */
 
     /**
@@ -555,19 +1022,25 @@ class Prefs(ctx: Context) {
 
     /* ---------------- 多 Agent 团队（CodeForge 移植） ----------------
      * 一个项目内多个子 Agent 在独立 git 分支 + worktree 并行干活。
-     * 模型分三档按任务类型自动分配；档位留空 = 回退主对话当前模型。 */
+     * 模型分三档按任务类型自动分配；档位留空 = 回退主对话当前模型。
+     *
+     * 三档存的是**会话绑定串**（见 [encodeSessionBinding]），不是裸档案 id：
+     * 一个档案下常常挂着十几个模型（MiniMax 那条就有 10 个），分档只让选档案
+     * 等于把档位锁死在档案的默认模型上——想给写代码那档换个更强的子模型做不到。
+     * 绑定串既兼容旧的纯 id（= 用档案默认模型），又能带子模型名，
+     * 且引擎侧 [resolveSessionProfile] 早已支持解析，无需另开一条通路。 */
 
-    /** 强模型档案 id：写代码 / 重构 / 修 bug 类任务。空=主对话当前模型。 */
+    /** 强模型绑定串：写代码 / 重构 / 修 bug 类任务。空=主对话当前模型。 */
     var teamModelStrong: String
         get() = sp.getString("team_model_strong", "") ?: ""
         set(value) { sp.edit().putString("team_model_strong", value).apply() }
 
-    /** 中档模型档案 id：测试 / 调研 / 分析类任务。空=回退强模型档，再空回退当前模型。 */
+    /** 中档模型绑定串：测试 / 调研 / 分析类任务。空=回退强模型档，再空回退当前模型。 */
     var teamModelMedium: String
         get() = sp.getString("team_model_medium", "") ?: ""
         set(value) { sp.edit().putString("team_model_medium", value).apply() }
 
-    /** 轻量模型档案 id：文档 / 翻译 / 整理类任务。空=回退中档档，再空回退当前模型。 */
+    /** 轻量模型绑定串：文档 / 翻译 / 整理类任务。空=回退中档档，再空回退当前模型。 */
     var teamModelLight: String
         get() = sp.getString("team_model_light", "") ?: ""
         set(value) { sp.edit().putString("team_model_light", value).apply() }
@@ -630,4 +1103,96 @@ class Prefs(ctx: Context) {
 
     /** GitHub token 安全存储（独立 600 文件，不进 SP/日志/会话历史）。 */
     val githubStore by lazy { GitHubStore(ctx.applicationContext.filesDir) }
+
+    // ==================== 生图 / 生视频 ====================
+
+    /**
+     * 生图配置。
+     *
+     * 为什么不复用 [profiles]：档案是「对话端点」的描述，带 apiType / 上下文窗口 /
+     * 视觉开关这些对话专用字段；图、视频生成是另一套接口（提交任务→轮询→下载），
+     * key 常常也是另一家的。混进去会让「切对话模型」顺手把生图模型切掉。
+     *
+     * apiKey 走 SecretStore 加密，与模型档案同一套（明文老数据能读，下次写入自动转密文）。
+     */
+    var imageCfg: MediaCfg
+        get() = MediaCfg.fromJson(
+            sp.getString("media_image_json", "") ?: "",
+            defaultProvider = "zhipu",
+            defaultModel = "cogview-3-flash",
+        )
+        set(v) = sp.edit().putString("media_image_json", v.toJson().toString()).apply()
+
+    var videoCfg: MediaCfg
+        get() = MediaCfg.fromJson(
+            sp.getString("media_video_json", "") ?: "",
+            defaultProvider = "zhipu",
+            defaultModel = "cogvideox-flash",
+        )
+        set(v) = sp.edit().putString("media_video_json", v.toJson().toString()).apply()
+
+    /** 生成结果落盘的根目录（图片进 Pictures/JiShu，视频进 Movies/JiShu）。 */
+    var mediaSaveRoot: String
+        get() = sp.getString("media_save_root", "/sdcard") ?: "/sdcard"
+        set(v) = sp.edit().putString("media_save_root", v.trim().ifBlank { "/sdcard" }).apply()
+
+    /** 悬浮胶囊开关：机枢不在前台时是否显示「我正在干什么」。 */
+    var capsuleEnabled: Boolean
+        get() = sp.getBoolean("capsule_enabled", true)
+        set(v) = sp.edit().putBoolean("capsule_enabled", v).apply()
+
+    /**
+     * 自动返航：工具把界面带离机枢（启动别的 App、跳别的页面）后，
+     * 拿到结果就自动回到对话页；整轮结束还在外面也兜底回一次。
+     *
+     * 默认开。关掉后机枢离开就留在外面，只靠悬浮胶囊上的「回到机枢 ›」。
+     */
+    var autoReturnToChat: Boolean
+        get() = sp.getBoolean("auto_return_to_chat", true)
+        set(v) = sp.edit().putBoolean("auto_return_to_chat", v).apply()
+
+    /**
+     * 胶囊上次停在哪个形态：0 圆点 / 1 胶囊 / 2 卡片。
+     *
+     * 为什么持久化：用户把它拖到某个角落、缩成圆点，是「我就想让它待在那儿」的明确表达。
+     * 下次开任务又鼓成一颗胶囊，等于每次都无视他的摆放。
+     */
+    var capsuleForm: Int
+        get() = sp.getInt("capsule_form", 1)
+        set(v) = sp.edit().putInt("capsule_form", v).apply()
+
+    /** 胶囊左上角位置（px，屏幕坐标）。-1 表示还没拖过，走默认居中。 */
+    var capsuleX: Int
+        get() = sp.getInt("capsule_x", -1)
+        set(v) = sp.edit().putInt("capsule_x", v).apply()
+
+    var capsuleY: Int
+        get() = sp.getInt("capsule_y", -1)
+        set(v) = sp.edit().putInt("capsule_y", v).apply()
+
+    /** 对话页是否显示虚拟屏小窗预览。默认关：没开虚拟屏时不占对话空间。 */
+    var vdPreviewOnChat: Boolean
+        get() = sp.getBoolean("vd_preview_on_chat", false)
+        set(v) = sp.edit().putBoolean("vd_preview_on_chat", v).apply()
+
+    /** 悬浮预览距顶部的偏移（dp）。用户拖到哪儿就停哪儿，别每次进来都弹回原位。 */
+    var vdPreviewY: Int
+        get() = sp.getInt("vd_preview_y", 120)
+        set(v) = sp.edit().putInt("vd_preview_y", v).apply()
+
+    /** 悬浮预览距左边的偏移（dp）。曾固定 4dp 贴左边缘，现在可随意拖。 */
+    var vdPreviewX: Int
+        get() = sp.getInt("vd_preview_x", 4)
+        set(v) = sp.edit().putInt("vd_preview_x", v).apply()
+
+    /**
+     * 悬浮预览的宽度（dp）。高度不用存：按虚拟屏宽高比（3168/1440）算出来。
+     *
+     * 存宽不存高有原因：两个方向各自可调的话，用户很容易把窗拉成一个和虚拟屏
+     * 不匹配的扁长/瘦高条，画面 letterbox 越来越宽、可点区域越来越小。
+     * 只给一个「宽」自由度，比例始终对得上，点击坐标换算也永远正确。
+     */
+    var vdPreviewW: Int
+        get() = sp.getInt("vd_preview_w", 64)
+        set(v) = sp.edit().putInt("vd_preview_w", v).apply()
 }

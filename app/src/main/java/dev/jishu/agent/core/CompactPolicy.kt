@@ -21,6 +21,57 @@ package dev.jishu.agent.core
  */
 const val MIN_COMPACT_TARGET_CHARS = 24_000L
 
+/** 单个任务的最大工具轮次上限（设置页与 Prefs setter 共用这一份，避免两处硬编码分叉）。 */
+const val MAX_ITERATIONS_CAP = 500
+
+/** 自动压缩阈值占窗口的比例。85% 是保命线，50% 才是「别把每轮请求拖慢」的舒适线。 */
+private const val AUTO_THRESHOLD_PERCENT = 50
+
+/** 有实测水位时，阈值取水位下面这个比例：留足余量，避免下一次直接顶到被拒的量级。 */
+private const val CEILING_MARGIN_PERCENT = 80
+
+/**
+ * 自动压缩阈值（token）：窗口的 50%，并在有「实测被拒水位」时进一步压低。
+ *
+ * 为什么不再用窗口 85%：85% 的意思是「只有快到端点拒收才压」，那等于让上下文一路滚到
+ * 几十万 token。实测标称 1M 的模型按 85% 算成 85 万，日志里连续 433 次 `compact skip`、
+ * 一次 `FIRE` 都没有，prompt 从 40 万涨到 80 万，每轮请求越来越慢、越来越贵。
+ * 而 85% 原本想防的「端点 400」有另外两道防线（[planCompact] 的 overBudget 与 400 强压），
+ * 不需要靠把阈值抬高来躲。
+ *
+ * @param window          档案里（或按模型名推断的）上下文窗口
+ * @param measuredCeiling 曾经被端点以超窗拒收过的 prompt 量级；0 表示还没有实测数据
+ */
+fun autoCompactThreshold(window: Int, measuredCeiling: Int = 0): Int {
+    val base = (window.toLong() * AUTO_THRESHOLD_PERCENT / 100).toInt()
+    if (measuredCeiling <= 0) return base.coerceAtLeast(1_000)
+    val capped = (measuredCeiling.toLong() * CEILING_MARGIN_PERCENT / 100).toInt()
+    return minOf(base, capped).coerceAtLeast(1_000)
+}
+
+/**
+ * 400 错误体是不是在说「上下文超窗」。
+ *
+ * 为什么必须区分：旧实现只要收到 400 就走「历史降级 + 下一轮强制压缩」，
+ * 但 400 的原因五花八门——实测 `temperature` 不被 `auto` 模型支持也是 400，
+ * 那次被当成超窗强压了一次，白丢一段上下文；反过来真正超窗时又把水位记错。
+ * 只有错误体里出现 length/context/token 之类的词，才当成窗口被顶爆。
+ */
+fun isContextOverflowError(body: String): Boolean {
+    val b = body.lowercase()
+    // 只认「历史太长」这一类明确措辞。绝不能把 max_tokens / 参数类报错算进来：
+    // 实测 `auto does not support parameter(s): temperature` 也是一种 400，
+    // 旧逻辑把它当成超窗，白白强制压了一次上下文。
+    val keys = listOf(
+        "context_length_exceeded", "context_length", "context length",
+        "maximum context", "context window", "too many tokens",
+        "prompt is too long", "input is too long", "reduce the length",
+        "tokens exceed", "token limit",
+        "上下文长度", "上下文超出", "超过上下文", "上下文过长",
+    )
+    return keys.any { b.contains(it) }
+}
+
 /** 目标量 = 用户阈值 × 55%（留余量，避免每轮贴着上限反复压） */
 private const val TARGET_PERCENT_OF_THRESHOLD = 55L
 
@@ -56,6 +107,8 @@ data class CompactPlan(
     val charThreshold: Long,
     val targetChars: Long,
     val estTokens: Int,
+    /** 实际生效的 token 触发线（阈值与预算取小），日志用它核对口径 */
+    val tokenTrigger: Int,
     val overBudget: Boolean,
     val tooManyChars: Boolean,
 )
@@ -83,29 +136,77 @@ fun planCompact(
     realPromptTokens: Int = 0,
     fixedTokens: Int = 0,
     minTargetChars: Long = MIN_COMPACT_TARGET_CHARS,
+    /**
+     * 强制压缩的目标 token 数；>0 时**无视两条触发线**直接产出压缩计划。
+     *
+     * 唯一的真实用途是「端点已经明确拒收过」：400 降级证明历史超过了服务端真实窗口，
+     * 而此时阈值可能还高高在上（档案 contextWindow 填 1M 时 85% = 85 万，
+     * 真实可用只有约 34 万，阈值永远达不到）。这种情况下继续等阈值就是死等，
+     * 必须由调用方按「实际体积的一定比例」给出目标，强制压一次。
+     */
+    forceTargetTokens: Int = 0,
 ): CompactPlan? {
     val chars = historyChars(history).toLong()
-    val estTokens = if (realPromptTokens > 0) {
-        realPromptTokens
-    } else {
-        estimateHistoryTokens(history) + fixedTokens
-    }
+    // 体积基准取「真实回报」与「本地估算」的**较大者**，不能无条件相信真实值。
+    //
+    // 为什么：端点 400 后客户端会用 sanitizeHistoryStrict 重建请求（剥掉全部 TOOL 消息
+    // 与 tool_calls），那次请求成功后回报的 prompt_tokens 只有真实体积的零头
+    // （实测 34 万 → 3.4 万）。若拿这个缩水值当基准，判定就是「才 3.4 万，离阈值远」→
+    // 永不压缩 → 历史继续涨 → 下一轮照旧 400 → 再降级。压缩被降级数据锁死的死循环。
+    // 本地估算虽然粗，但它是在完整历史上算的，不受请求体重建影响，正好补上这个坑。
+    val localEstimate = estimateHistoryTokens(history) + fixedTokens
+    val estTokens = maxOf(realPromptTokens, localEstimate)
     val overBudget = tokenBudget > 0 && estTokens > tokenBudget
 
-    // 目标量统一换成字符，与触发量同一量纲。
-    val charsPerToken = if (estTokens > 0) chars.toDouble() / estTokens else 3.0
-    val targetByChars = compactThreshold.toLong() * TARGET_PERCENT_OF_THRESHOLD / 100
-    val targetByTokens = if (overBudget && tokenBudget > 0) {
-        (tokenBudget.toLong() * TARGET_PERCENT_OF_BUDGET / 100 * charsPerToken).toLong()
+    // 这段历史里「1 token 约等于多少字符」（中文 ≈1.5、英文 ≈4，由这份历史自己给出）。
+    // 只在最后把 token 目标量折回字符切点时才用，不参与触发判定。
+    val charsPerToken = if (estTokens > 0 && chars > 0) chars.toDouble() / estTokens else 3.0
+
+    // ── 触发判定一律在 token 口径上做 ──
+    // compactThreshold（设置页「压缩阈值」）、tokenBudget、estTokens 三者都是 token；
+    // chars 是字符数。旧代码把 token 阈值直接和字符数比大小，
+    // 64k 窗口的默认阈值 54400 实际等于约 12.5 万字符，
+    // 于是历史只有 5.4 万字符（占窗口 36%）就判超线 —— 每轮都压缩、每轮只挤掉几条。
+    val targetByThreshold = compactThreshold.toLong() * TARGET_PERCENT_OF_THRESHOLD / 100
+    val targetByBudget = if (overBudget && tokenBudget > 0) {
+        tokenBudget.toLong() * TARGET_PERCENT_OF_BUDGET / 100
     } else {
         Long.MAX_VALUE
     }
-    val targetChars = minOf(targetByChars, targetByTokens).coerceAtLeast(minTargetChars)
+    // 目标量下限沿用字符常量，按本次历史的字/词比折成 token（默认约 8k token）
+    val minTargetTokens = (minTargetChars / charsPerToken).toLong()
 
-    val charThreshold = effectiveCompactThreshold(compactThreshold, targetChars)
-    val tooManyChars = chars > charThreshold
-    if (!tooManyChars && !overBudget) return null
+    // ── 强制压缩：端点已经明确拒收过，不再看任何触发线 ──
+    // 走到这里说明上一轮请求 400 并降级成功，即「历史确实超过了服务端真实窗口」。
+    // 阈值（档案 contextWindow × 85%）可能远大于真实窗口，等它永远不会触发，
+    // 所以按调用方给出的目标量直接压，targetChars 由本次历史的字/词比折回字符切点。
+    if (forceTargetTokens > 0) {
+        val forcedTokens = forceTargetTokens.toLong().coerceIn(minTargetTokens, Int.MAX_VALUE.toLong())
+        val forcedChars = (forcedTokens * charsPerToken).toLong()
+        val forcedCut = pickCut(history, forcedChars)
+        if (forcedCut < 0) return null
+        return CompactPlan(
+            cut = forcedCut,
+            chars = chars,
+            charThreshold = forcedChars,
+            targetChars = forcedChars,
+            estTokens = estTokens,
+            tokenTrigger = forcedTokens.toInt(),
+            overBudget = true,
+            tooManyChars = chars > forcedChars,
+        )
+    }
+    val targetTokens = minOf(targetByThreshold, targetByBudget)
+        .coerceAtLeast(minTargetTokens)
+        .coerceAtMost(Int.MAX_VALUE.toLong())
 
+    // 触发线必须高于目标量两成，否则「压完仍越线」→ 下一轮又压
+    val tokenTrigger = effectiveCompactThreshold(compactThreshold, targetTokens).toInt()
+    val tooManyTokens = estTokens > tokenTrigger
+    if (!tooManyTokens && !overBudget) return null
+
+    val targetChars = (targetTokens * charsPerToken).toLong()
+    val charThreshold = (tokenTrigger * charsPerToken).toLong()
     val cut = pickCut(history, targetChars)
     if (cut < 0) return null
     return CompactPlan(
@@ -114,8 +215,9 @@ fun planCompact(
         charThreshold = charThreshold,
         targetChars = targetChars,
         estTokens = estTokens,
+        tokenTrigger = tokenTrigger,
         overBudget = overBudget,
-        tooManyChars = tooManyChars,
+        tooManyChars = chars > charThreshold,
     )
 }
 
@@ -155,5 +257,23 @@ fun pickCut(history: List<ChatMessage>, targetChars: Long): Int {
         snapped = fallback
     }
     if (snapped <= headCount || snapped >= history.size) return -1
+
+    // 硬约束二：**最近一条 USER 指令必须留在原文区**。
+    //
+    // 按体积累加是从尾部往前算的，尾部一长串 assistant/tool（读文件、构建、查日志）时，
+    // 切点会直接越过最近那句用户指令。模型侧上下文于是只剩工具结果，
+    // 它看得到「read 了哪个文件」，却看不到「用户到底要它干什么」——
+    // 表现为答非所问、把已经做完的事重做一遍，或者在上一轮的旧目标上继续加码。
+    // 摘要里虽然记着用户需求，但那只是每条 200 字的残片，语气、否定、范围限定全丢了。
+    //
+    // 让步条件：把最近 USER 保下来之后仍要能折掉至少 1/3 的历史。
+    // 用户只在会话开头说过一句话、之后 agent 连续干了几十轮时，最近 USER 早在 index 1 附近，
+    // 强保它等于放弃压缩，历史继续涨到端点 400——这种情况交给摘要顶部那句
+    // 「最新一条用户指令」兜底（见 AgentEngine.buildDigest），不在这里牺牲压缩能力。
+    val lastUser = roles.indexOfLast { it == Role.USER }
+    if (lastUser in 1 until history.size && snapped > lastUser) {
+        val floorIdx = maxOf(headCount + 1, history.size / 3)
+        if (lastUser >= floorIdx) snapped = lastUser
+    }
     return snapped
 }

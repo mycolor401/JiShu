@@ -5,20 +5,11 @@ import android.content.Context
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -217,16 +208,16 @@ internal fun FileCard(f: File) {
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    f.name, fontSize = 12.sp, color = TextMain,
+                    f.name, fontSize = 13.sp, color = TextMain,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${fmtSize(f.length())} · ${f.parent ?: ""}", fontSize = 10.sp, color = TextDim,
+                    "${fmtSize(f.length())} · ${f.parent ?: ""}", fontSize = 11.sp, color = TextDim,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             TextButton(onClick = { if (isApk) installApk(ctx, f) else openFile(ctx, f) }) {
-                Text(if (isApk) "安装" else "打开", fontSize = 12.sp, color = AccentDeep)
+                Text(if (isApk) "安装" else "打开", fontSize = 13.sp, color = AccentDeep)
             }
         }
     }

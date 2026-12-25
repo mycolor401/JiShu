@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -59,7 +60,7 @@ import kotlinx.coroutines.withContext
  * 如实说明：这不是 PTY。Android 本机 toybox 没有 script(1)，本 App 也没有内置 JNI PTY，
  * 所以 vim/top 这类全屏交互程序跑不了。日常的 ls/cat/grep/pm/am/脚本完全可用。
  */
-private class TerminalState(
+class TerminalState(
     private val runtimeFactory: () -> ToolRuntime,
     initialRoot: Boolean = false,
 ) {
@@ -67,6 +68,11 @@ private class TerminalState(
     var cwd by mutableStateOf("~")
     var running by mutableStateOf(false)
     var useRoot by mutableStateOf(initialRoot)
+    /**
+     * 已经自动跟随滚动到的行数。提升进 TerminalState 后随 AppState 存活，
+     * 用来区分"命令真的产生了新行"（要滚到底）和"切 tab 回来 effect 重跑"（不要滚）。
+     */
+    var lastScrolledSize = 0
     private val history = mutableListOf<String>()
 
     init {
@@ -79,7 +85,9 @@ private class TerminalState(
         if (cmd.isEmpty() || running) return
         lines.add("❯ $cmd")
         when {
-            cmd == "clear" -> { lines.clear(); return }
+            // clear 把行清空后必须把跟随水位一并归零，否则新命令的行数从 0 重新涨，
+            // 永远追不上旧水位，就再也不会自动滚到底了。
+            cmd == "clear" -> { lines.clear(); lastScrolledSize = 0; return }
             cmd == "help" -> {
                 lines.add("内置命令：clear 清屏 / help 帮助 / pwd 显示路径 / root 切换 root")
                 lines.add("其它命令走系统 sh，支持管道：ls -la | grep txt")
@@ -122,38 +130,57 @@ private class TerminalState(
 }
 
 @Composable
-fun TerminalScreen(app: AppState) {
+fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
-    val term = remember { TerminalState({ app.runtime() }, app.prefs.useRootByDefault) }
+    // TerminalState 与列表 state 都提升到 AppState：切 tab 组合销毁后不再重建，
+    // 历史与滚动位置都随 AppState 存活（原来用 remember，切回来历史清空、位置回顶）。
+    val term = app.terminal
     var rootOk by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(Unit) {
         rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRoot() }
     }
     var input by remember { mutableStateOf("") }
-    val listState = rememberLazyListState()
+    val listState = app.terminalList
 
     LaunchedEffect(term.lines.size) {
-        if (term.lines.isNotEmpty()) listState.animateScrollToItem(term.lines.size - 1)
+        // 只在行数真的"增长"时跟随到底。切 tab 回来 LaunchedEffect 会随组合重建再跑一次，
+        // 但此时 size == lastScrolledSize（都提升了、值保留）→ 不滚，位置原样停住。
+        // 这正是"终端页切来切去自己会动"的根因：旧代码无条件 animateScrollToItem。
+        if (term.lines.size > term.lastScrolledSize) {
+            term.lastScrolledSize = term.lines.size
+            // 空态（只有开头两行提示）时列表里还排着「常用/应用/进程」那些示例命令，
+            // 滚到 last 会把视口停在中间（用户反馈「首次打开滚动默认在中间」）。
+            // 空态就该停在顶部看提示；同时 item 下标要算上开头的状态条（index 0），
+            // 最后一行 = lines.size（旧代码 lines.size-1 少算一格，也会偏）。
+            if (term.lines.size > 2) {
+                listState.animateScrollToItem(term.lines.size)
+            } else {
+                listState.scrollToItem(0)
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
+        // 顶栏：root 状态做成可点的 chip，点一下就切换。
+        // 原来下面还有一整张 RootCard 讲同一件事（标题+开关+两行说明+警告），
+        // 占了 200dp 却只说「现在是不是 root」，而它本来一个 chip 就能表达。
+        // 顶栏只留标题：root 状态在下方状态条里已经有了，
+        // 原来顶栏 chip + 副标题 + 状态条 chip 三处说同一件事，重复得厉害。
+        // 终端从底栏 tab 降级成子页后补返回箭头（tab 时代不需要，子页要能逐级退）。
         JHeader(
             title = "终端",
-        ) {
-            JChip(
-                if (term.useRoot) "root 模式" else "app 模式",
-                if (term.useRoot) Danger else TextSub,
-                if (term.useRoot) DangerSoft else CardAlt,
-            )
-        }
-
-        RootCard(
-            useRoot = term.useRoot,
-            rootOk = rootOk,
-            onToggle = { term.useRoot = it },
+            leading = {
+                androidx.compose.material3.IconButton(onClick = onBack) {
+                    Icon(
+                        Icons.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        tint = TextMain,
+                    )
+                }
+            },
         )
 
-        Box(Modifier.height(12.dp))
+        Box(Modifier.height(10.dp))
 
         Surface(
             color = Card,
@@ -167,6 +194,31 @@ fun TerminalScreen(app: AppState) {
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                // 顶部状态条：当前 cwd 与执行模式。原来只有两行灰字说明，
+                // 用户不知道自己在哪个目录、以什么身份跑，这两条信息本该一直可见。
+                item(key = "term-status") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            term.cwd,
+                            color = AccentDeep,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // 可点：这里成了唯一的 root 切换入口（顶栏那个已删）
+                        JChip(
+                            if (rootOk == false) "无 root" else if (term.useRoot) "root" else "app",
+                            if (term.useRoot) Danger else TextDim,
+                            if (term.useRoot) DangerSoft else CardAlt,
+                            onClick = { if (rootOk != false) term.useRoot = !term.useRoot },
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                }
                 items(term.lines) { line ->
                     SelectionContainer {
                         Text(
@@ -191,15 +243,84 @@ fun TerminalScreen(app: AppState) {
                         Text("▍运行中…", color = TextDim, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
+                // 空态引导：原来只有两行说明，下面一片空白，用户不知道能干什么。
+                // 给几条可点的常用命令，比让人自己想去敲什么更有用。
+                // 空态：按用途分组的常用命令，点一条直接执行。
+                // 原来四行等距平铺，看着像文档目录；分组后像「工具箱」。
+                if (term.lines.size <= 2 && !term.running) {
+                    // 每条命令配一句人话说明：光给命令名，不熟 shell 的人不知道它干什么
+                    val groups = listOf(
+                        "常用" to listOf(
+                            "pwd" to "显示当前所在目录",
+                            "ls /sdcard" to "列出手机存储根目录",
+                            "df -h" to "看各分区剩余空间",
+                        ),
+                        "应用" to listOf(
+                            "pm list packages | head" to "列出已安装应用的包名",
+                            "dumpsys activity top | head -20" to "看当前前台应用的信息",
+                        ),
+                        "进程" to listOf(
+                            "ps -A | head -15" to "列出正在运行的进程",
+                            "dumpsys meminfo | head -20" to "看内存占用概况",
+                        ),
+                    )
+                    groups.forEach { (label, cmds) ->
+                        item(key = "grp-$label") {
+                            Text(
+                                label,
+                                color = TextSub,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                cmds.forEach { (cmd, note) ->
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { term.run(scope, cmd) }
+                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("❯", color = Accent, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                                            Text(
+                                                cmd,
+                                                color = AccentDeep,
+                                                fontSize = 11.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(start = 8.dp),
+                                            )
+                                        }
+                                        Text(
+                                            note,
+                                            color = TextDim,
+                                            fontSize = 10.5.sp,
+                                            modifier = Modifier.padding(start = 16.dp, top = 1.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
         Box(Modifier.size(12.dp))
 
-        Column(Modifier.fillMaxWidth().background(Card)) {
-            Box(Modifier.divider1())
+        // 输入区：与对话页一致的白胶囊，浮在灰底上。
+        // 原来是一条通栏白底 + 虚线分隔，和对话页的胶囊风格不统一。
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Card,
+                shadowElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+            ) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
                 OutlinedTextField(
@@ -215,9 +336,10 @@ fun TerminalScreen(app: AppState) {
                     // 执行命令请点右侧发送按钮
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = CardAlt,
-                        unfocusedContainerColor = CardAlt,
-                        focusedBorderColor = Line,
+                        // 融进外层白胶囊：输入框自身不要底色和边框
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent,
                         unfocusedBorderColor = Color.Transparent,
                         cursorColor = Accent,
                     ),
@@ -226,8 +348,8 @@ fun TerminalScreen(app: AppState) {
                 val enabled = !term.running && input.isNotBlank()
                 Surface(
                     shape = CircleShape,
-                    color = if (enabled) Accent else Color(0xFFE4E7EB),
-                    modifier = Modifier.size(46.dp).clickable(enabled = enabled) {
+                    color = if (enabled) Accent else Color.Transparent,
+                    modifier = Modifier.size(40.dp).clip(CircleShape).clickable(enabled = enabled) {
                         term.run(scope, input); input = ""
                     },
                 ) {
@@ -240,6 +362,7 @@ fun TerminalScreen(app: AppState) {
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -270,11 +393,11 @@ private fun RootCard(
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("以 root 身份执行", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text("以 root 身份执行", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         when (rootOk) {
                             null -> JChip("检测中…", TextDim, CardAlt)
-                            true -> JChip("su 可用", AccentDeep, Color(0xFFE3F4EC))
+                            true -> JChip("su 可用", AccentDeep, AccentLine)
                             false -> JChip("未检测到 su", Danger, DangerSoft)
                         }
                         Spacer8()
@@ -293,7 +416,7 @@ private fun RootCard(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Danger,
                         uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = Color(0xFFD6DAE0),
+                        uncheckedTrackColor = Track,
                     ),
                 )
             }

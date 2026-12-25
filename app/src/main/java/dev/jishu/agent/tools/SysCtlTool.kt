@@ -23,15 +23,13 @@ class SysCtlTool : Tool {
 
     override val spec = ToolSpec(
         name = "sys_ctl",
-        description = """执行一条系统操作命令，并读回核验是否生效。
-适合改系统设置/属性：settings put、setprop、svc、cmd、pm 等。执行后自动再跑一条读命令对比（可用 verify_cmd/expect 覆盖）。
-普通文件/构建操作用 sh；这是专门改系统状态用的，默认 root 执行。""",
+        description = """执行系统操作命令并读回核验生效（settings put / setprop / svc / cmd / pm 等）。""",
         schema = objectSchema(
             props = mapOf(
-                "cmd" to prop("string", "要执行的系统命令，如 settings put system screen_brightness 128"),
-                "verify_cmd" to prop("string", "可选，核验用的读命令；不给则按 cmd 智能推断（settings put→get、setprop→getprop）"),
-                "expect" to prop("string", "可选，期望核验输出包含的字串/值；给了就明确判定是否生效"),
-                "root" to prop("boolean", "是否 root 执行，默认 true"),
+                "cmd" to prop("string", "系统命令，如 settings put system screen_brightness 128"),
+                "verify_cmd" to prop("string", "核验读命令；不给则自动推断"),
+                "expect" to prop("string", "期望输出含此字串/值，给了就判定是否生效"),
+                "root" to prop("boolean", "root 执行，默认 true"),
                 "timeout" to prop("integer", "超时秒数，默认 30"),
             ),
             required = listOf("cmd"),

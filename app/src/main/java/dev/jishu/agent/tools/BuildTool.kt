@@ -24,9 +24,7 @@ class BuildTool(
 
     override val spec = ToolSpec(
         name = "build_apk",
-        description = """用机枢自带的 Linux 容器（proot + arm64 JDK21 + Gradle 8.5 + build-tools 34）在手机本地编译 Android 工程，全程离线。
-前置：设备已 root（构建以 su 身份执行），且容器环境已就绪（可用 build_env 查看）。
-返回：构建日志尾部 + APK 产物的字节数与容器内路径。""",
+        description = """用自带 proot 容器（JDK21+Gradle8.5+build-tools34）本地离线编译 Android 工程。""",
         schema = objectSchema(
             props = mapOf(
                 "project" to prop("string", "容器内项目根目录（含 settings.gradle）"),

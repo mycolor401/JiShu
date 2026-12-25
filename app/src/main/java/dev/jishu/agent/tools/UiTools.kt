@@ -24,10 +24,14 @@ import java.io.File
 class UiDumpTool : Tool {
     override val spec = ToolSpec(
         "ui_dump",
-        """读取当前屏幕的控件树（文本 / id / 类型 / 是否可点击 / 中心坐标）。
-这是"看屏幕"的主要手段：操作手机前先 ui_dump，再按坐标或文本操作。""",
+        """读取屏幕控件树，结构化输出：先列「能点什么」（带中心坐标），再列「屏上有哪些文字」。看屏幕的主要手段，操作前先 dump。
+读不到（自绘界面：微信/游戏/Flutter/图片，dump 只有 1 个节点或空）时改用 ui_ocr 识别文字坐标，或 screenshot 看画面。""",
         objectSchema(
-            mapOf("max_nodes" to prop("integer", "最多返回节点数，默认 150")),
+            mapOf(
+                "max_nodes" to prop("integer", "最多节点数，默认 150"),
+                "display_id" to prop("integer", "目标屏幕 id，默认主屏(0)。虚拟屏的 id 用 dumpsys display 查"),
+                "raw" to prop("boolean", "返回未结构化的原始控件树（缩进层级完整）。默认 false 走结构化摘要"),
+            ),
             emptyList(),
         ),
         Risk.LOW,
@@ -36,14 +40,28 @@ class UiDumpTool : Tool {
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val svc = A11yService.instance
             ?: throw ToolError("无障碍服务未开启。请让用户在系统设置 → 无障碍 中开启「机枢」，或点 App 内的「开启无障碍」按钮。")
-        return svc.dumpTree(args.optInt("max_nodes", 150).coerceIn(20, 800))
+        val maxNodes = args.optInt("max_nodes", 150).coerceIn(20, 800)
+        val dump = svc.dumpTreeOnDisplay(
+            args.optInt("display_id", android.view.Display.DEFAULT_DISPLAY),
+            maxNodes,
+        )
+        // raw=true 原样返回：排查「为什么没读到我以为在的控件」时，缩进层级本身是证据。
+        if (args.optBoolean("raw", false)) return dump
+
+        // 结构化：dumpTree 是「一行一节点 + 缩进」的线性文本，直接喂模型有两个问题——
+        // 噪声大（几十行里真正要操作的目标只有几个），且分不清哪是操作目标哪是纯展示文字。
+        // 注意这是纯文本重组，不额外读一次屏幕：parse 的是同一份 dump。
+        val screen = dev.jishu.agent.core.parseUiTree(dump)
+        // 解析不出节点（无障碍未连通 / 空屏 / 提示语）时原文更有诊断价值，别把提示语吞掉
+        if (screen.nodes.isEmpty()) return dump
+        return screen.digest(maxItems = 40) + "\n（要完整缩进层级的原始树，可传 raw=true）"
     }
 }
 
 class UiActionTool : Tool {
     override val spec = ToolSpec(
         "ui_action",
-        "在当前屏幕上执行界面动作（跨应用操作手机）。action 的取值见 enum。执行后会自动附上新界面快照（可用 auto_snapshot=false 关闭），一般无需再 ui_dump。",
+        "在当前屏幕执行界面动作（可跨应用）。",
         objectSchema(
             mapOf(
                 "action" to prop(
@@ -53,16 +71,17 @@ class UiActionTool : Tool {
                         "swipe", "input", "back", "home", "recents", "notifications", "lock", "open_app"
                     )
                 ),
-                "text" to prop("string", "click_text（点击文本含该值的可点击控件）/ input（输入到聚焦框，支持中文）使用"),
-                "view_id" to prop("string", "click_id 使用，资源 id 片段即可"),
-                "desc" to prop("string", "click_desc 使用"),
+                "text" to prop("string", "click_text / input（支持中文）的文本"),
+                "view_id" to prop("string", "click_id 用，id 片段即可"),
+                "desc" to prop("string", "click_desc 用"),
                 "x" to prop("integer", "坐标 x"),
                 "y" to prop("integer", "坐标 y"),
                 "x2" to prop("integer", "滑动终点 x"),
                 "y2" to prop("integer", "滑动终点 y"),
                 "duration_ms" to prop("integer", "手势时长，默认 300"),
                 "package" to prop("string", "open_app 的包名"),
-                "auto_snapshot" to prop("boolean", "执行后是否自动附上新界面快照，默认 true；批量滑动等场景可关掉省 token"),
+                "display_id" to prop("integer", "目标屏幕 id，默认主屏(0)。虚拟屏也能读控件树，click_text/click_id 直接可用"),
+                "auto_snapshot" to prop("boolean", "是否附新快照，默认 true；批量滑动可关"),
             ),
             listOf("action"),
         ),
@@ -70,6 +89,10 @@ class UiActionTool : Tool {
     )
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
+        val displayId = args.optInt("display_id", android.view.Display.DEFAULT_DISPLAY)
+        if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+            return runOnDisplay(displayId, args, rt)
+        }
         val svc = A11yService.instance
             ?: throw ToolError("无障碍服务未开启，无法操作界面。请先开启「机枢」无障碍服务。")
         val action = args.optString("action").trim()
@@ -104,6 +127,68 @@ class UiActionTool : Tool {
         if (snap.isNullOrBlank()) return result
         return result + "\n\n【操作后界面快照，已自动读取】\n" + snap
     }
+
+    /**
+     * 非主屏操作。
+     *
+     * 现在虚拟屏是 PUBLIC VirtualDisplay，无障碍认可它是「有效显示」，
+     * 所以 click_text / click_id / click_desc / input 这些**节点操作可以直接用**，
+     * 比坐标点稳得多。tap / swipe / 键事件仍走 `input -d <displayId>`。
+     */
+    private suspend fun runOnDisplay(displayId: Int, args: JSONObject, rt: ToolRuntime): String {
+        val svc = A11yService.instance
+            ?: throw ToolError("无障碍服务未开启，无法操作界面。请先开启「机枢」无障碍服务。")
+        val action = args.optString("action").trim()
+        val d = displayId.toString()
+        when (action) {
+            "click_text" -> return svc.clickByTextOn(displayId, args.optString("text").ifBlank { throw ToolError("需要 text") })
+            "click_id" -> return svc.clickByIdOn(displayId, args.optString("view_id").ifBlank { throw ToolError("需要 view_id") })
+            "click_desc" -> return svc.clickByDescOn(displayId, args.optString("desc").ifBlank { throw ToolError("需要 desc") })
+            "input" -> return svc.inputTextOn(displayId, args.optString("text"))
+            "open_app" -> {
+                val pkg = args.optString("package").trim().ifBlank { throw ToolError("需要 package") }
+                val err = dev.jishu.agent.gui.VirtualDisplayControl.launchOnDisplay(rt, displayId, pkg)
+                if (err != null) throw ToolError("在 displayId=$displayId 上启动 $pkg 失败：$err")
+                return "已在 displayId=$displayId 上启动 $pkg"
+            }
+            "lock", "notifications" -> throw ToolError("$action 只能作用于主屏")
+        }
+
+        val out = when (action) {
+            "tap" -> {
+                val x = args.optDouble("x", -1.0).toInt()
+                val y = args.optDouble("y", -1.0).toInt()
+                if (x < 0 || y < 0) throw ToolError("tap 需要 x / y")
+                rt.shell("input -d $d tap $x $y", true, 30, null)
+            }
+            "long_press" -> {
+                val x = args.optDouble("x", -1.0).toInt()
+                val y = args.optDouble("y", -1.0).toInt()
+                if (x < 0 || y < 0) throw ToolError("long_press 需要 x / y")
+                rt.shell("input -d $d swipe $x $y $x $y ${args.optLong("duration_ms", 800)}", true, 30, null)
+            }
+            "swipe" -> rt.shell(
+                "input -d $d swipe ${args.optDouble("x", 0.0).toInt()} ${args.optDouble("y", 0.0).toInt()} " +
+                    "${args.optDouble("x2", 0.0).toInt()} ${args.optDouble("y2", 0.0).toInt()} " +
+                    "${args.optLong("duration_ms", 300)}",
+                true, 30, null,
+            )
+            "back", "home", "recents" -> rt.shell(
+                "input -d $d keyevent " + when (action) {
+                    "back" -> "4"
+                    "home" -> "3"
+                    else -> "187"
+                },
+                true, 30, null,
+            )
+            else -> throw ToolError("未知 action：$action")
+        }
+        val err = out.stderr.trim()
+        if (out.code != 0 || err.isNotEmpty()) {
+            throw ToolError("在 displayId=$displayId 上执行 $action 失败：${err.ifBlank { out.stdout }}")
+        }
+        return "已在 displayId=$displayId 上执行 $action"
+    }
 }
 
 /**
@@ -116,13 +201,13 @@ class UiActionTool : Tool {
 class ScreenshotTool : Tool {
     override val spec = ToolSpec(
         "screenshot",
-        """截取当前屏幕，把画面作为图片交给模型。
-限制：当前模型必须支持图片输入（设置里给该模型打开「支持图片」），否则图片会被忽略，此时应改用 ui_dump。
-with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读到。""",
+        """截图交给模型。需该模型支持图片输入，否则图片被忽略、改用 ui_dump 或 ui_ocr。with_nodes=true 附控件树摘要。
+只能看不能点的场景（纯文本模型 / 要在自绘界面上按文字定位）用 ui_ocr，它返回文字 + 中心坐标。""",
         objectSchema(
             mapOf(
                 "with_nodes" to prop("boolean", "同时返回控件树摘要，默认 false"),
-                "grid" to prop("boolean", "在画面上叠加坐标网格（网格数字就是屏幕坐标，可直接喂给 click_xy），默认 true"),
+                "grid" to prop("boolean", "叠加坐标网格，默认 true"),
+                "display_id" to prop("integer", "目标屏幕 id，默认主屏(0)。虚拟屏的 id 用 dumpsys display 查"),
             ),
             emptyList(),
         ),
@@ -130,6 +215,7 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
     )
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+        val displayId = args.optInt("display_id", android.view.Display.DEFAULT_DISPLAY)
         val dir = File(rt.filesDir, "shots").apply { mkdirs() }
         // 只留最近 12 张，截图会很快把磁盘占满
         runCatching {
@@ -137,8 +223,66 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
         }.onFailure { Safe.warn("shot.cleanup", it) }
         val f = File(dir, "shot_${System.currentTimeMillis()}.png")
         var how = "无障碍截图"
-        var ok = safe("shot.a11y", false) { A11yService.instance?.captureScreen(f) == true }
+        var ok = false
 
+        /*
+         * 我们自己的虚拟屏：**先走 daemon 直出**。
+         *
+         * 原来的顺序是 a11y → screencap(SF token)，完全没用上 daemon。
+         * 而 daemon 已经在 ImageReader 上持有这块屏的帧，导出裸 RGBA 只要 30~46ms；
+         * a11y 的 takeScreenshot 在部分 ROM 上时灵时不灵，screencap 实测 ~350ms
+         * 还要额外跑 dumpsys。模型连着截几屏时这个差距是决定性的。
+         *
+         * 判「是不是我们的屏」用 peekDisplay（只读心跳文件，毫秒级），
+         * 不能用 list() —— 那个会顺带算 sfToken，缓存未命中时白付两次 dumpsys ~222ms，
+         * 而 daemon 直出这条路径根本不需要 token。
+         */
+        if (displayId != android.view.Display.DEFAULT_DISPLAY) {
+            val ours = safeOrNull("shot.peekDisplay") {
+                dev.jishu.agent.gui.VirtualDisplayControl.peekDisplay(rt, displayId)
+            }
+            if (ours != null) {
+                /*
+                 * scale 必须是 1（原尺寸），不能为了省流量降到 2。
+                 *
+                 * 下面的 withGrid 把网格数字标成「屏幕坐标」，供 click_xy 直接用；
+                 * 它按图片自身尺寸推比例。若图是半尺寸，标注的数字就全是真实坐标的一半，
+                 * 模型照着点会全部偏到左上角 —— 比慢 100ms 严重得多。
+                 */
+                val hit = safeOrNull("shot.daemon") {
+                    dev.jishu.agent.gui.VirtualDisplayControl.snapshotToPng(rt, f, scale = 1) != null
+                }
+                if (hit != null && f.length() > 0L) {
+                    how = "daemon 直出"
+                    ok = true
+                }
+            }
+        }
+
+        if (!ok) {
+            ok = safe("shot.a11y", false) { A11yService.instance?.captureScreen(f, displayId) == true }
+        }
+
+        // 虚拟屏：无障碍 takeScreenshot 时灵时不灵（部分 ROM 不经 a11y 通道取图），
+        // 回退到 screencap，但 -d 必须传 SurfaceFlinger display token，不是 Android displayId。
+        // 注：早期的注释写"系统没为该屏注册 observer"，那是 overlay 屏的事实，
+        // 现在的 PUBLIC VirtualDisplay 是被 a11y 认可的（"2 valid displays: 0, 69"）。
+        // token 走 VirtualDisplayControl 的 30 秒缓存：这里原先自己抄了一份 sfTokenOf，
+        // 两次 dumpsys（96KB + 389KB）每次截图白付 ~222ms。
+        if (!ok && displayId != android.view.Display.DEFAULT_DISPLAY) {
+            val token = safeOrNull("shot.sfToken") {
+                dev.jishu.agent.gui.VirtualDisplayControl.tokenFor(rt, displayId)
+            }
+                ?: throw ToolError(
+                    "截取 displayId=$displayId 失败：无障碍未返回图像，且没能从 dumpsys SurfaceFlinger " +
+                        "找到该屏的截图 token（先用 vdisplay list 确认屏还在）。"
+                )
+            how = "screencap(SF token)"
+            val out = safeOrNull("shot.screencapDisplay") {
+                rt.shell("screencap -d $token -p ${f.absolutePath} && chmod 666 ${f.absolutePath}", true, 30, null)
+            }
+            ok = out != null && out.code == 0 && f.length() > 0L
+        }
         if (!ok) {
             how = "screencap(root)"
             val out = safeOrNull("shot.screencapRoot") {
@@ -189,6 +333,10 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
 
     /** 网格步长（屏幕像素）。200 在 1080p 宽屏上大约 5 列，足够定位又不糊住内容。 */
     private val GRID_STEP = 200
+
+    // 早先这里复制了一份 sfTokenOf（dumpsys display + dumpsys SurfaceFlinger → 按名字配 token），
+    // 与 VirtualDisplayControl.sfTokenOf 逐字相同，且没有缓存。现在统一走
+    // VirtualDisplayControl.tokenFor(rt, displayId)（30 秒缓存），这里不再保留第二份实现。
 
     /**
      * 在截图副本上叠加坐标网格，返回新文件。
@@ -257,16 +405,15 @@ with_nodes=true 时同时附上控件树文字摘要，纯文本模型也能读�
 class UiFindTool : Tool {
     override val spec = ToolSpec(
         "ui_find",
-        """在当前屏幕按条件查找控件，返回匹配控件的文本 / id / 描述 / 中心坐标。
-比 ui_dump 便宜得多：找特定按钮、输入框、列表项时优先用这个；结果为空或不确定界面结构时再用 ui_dump。
-三个条件至少给一个，可以同时给（命中任意一个即算匹配）。""",
+        """按条件查控件，返回文本/id/描述/中心坐标。比 ui_dump 省，优先用；三条件至少给一个，命中任意即匹配。""",
         objectSchema(
             mapOf(
-                "text" to prop("string", "控件显示文本（包含匹配，忽略大小写）"),
-                "view_id" to prop("string", "控件资源 id 片段，如 btn_send"),
+                "text" to prop("string", "显示文本（包含匹配，忽略大小写）"),
+                "view_id" to prop("string", "资源 id 片段，如 btn_send"),
                 "desc" to prop("string", "contentDescription（包含匹配）"),
-                "all" to prop("boolean", "true 返回全部匹配（默认最多 10 个），false 只返回第一个"),
-                "limit" to prop("integer", "all=true 时的上限，默认 10"),
+                "all" to prop("boolean", "true 返回全部（最多 10 个），默认只返回第一个"),
+                "limit" to prop("integer", "all=true 时上限，默认 10"),
+                "display_id" to prop("integer", "目标屏幕 id，默认主屏(0)。查虚拟屏必须传它"),
             ),
             emptyList(),
         ),
@@ -284,17 +431,20 @@ class UiFindTool : Tool {
         }
         val all = args.optBoolean("all", false)
         val limit = if (all) args.optInt("limit", 10).coerceIn(1, 40) else 1
-        val hits = svc.findNodes(text, id, desc, limit)
+        // 之前这里固定走 findNodes()（只读 rootInActiveWindow=主屏），
+        // 于是查虚拟屏永远返回「未找到」——A11yService 早就加了 findNodesOn()，只是没接上。
+        val displayId = args.optInt("display_id", android.view.Display.DEFAULT_DISPLAY)
+        val hits = svc.findNodesOn(displayId, text, id, desc, limit)
         if (hits.isEmpty()) {
             val what = listOfNotNull(
                 text.takeIf { it.isNotEmpty() }?.let { "text「$it」" },
                 id.takeIf { it.isNotEmpty() }?.let { "id「$it」" },
                 desc.takeIf { it.isNotEmpty() }?.let { "desc「$it」" },
             ).joinToString(" / ")
-            return "未找到匹配 $what 的控件（当前包：${svc.currentWindowPackage()}）。" +
-                    "可以换关键词、或用 ui_dump 看完整结构。"
+            return "未找到匹配 $what 的控件（displayId=$displayId，当前包：${svc.currentWindowPackage()}）。" +
+                    "可以换关键词、或用 ui_dump display_id=$displayId 看完整结构。"
         }
-        val sb = StringBuilder("找到 ${hits.size} 个匹配（当前包：${svc.currentWindowPackage()}）：\n")
+        val sb = StringBuilder("找到 ${hits.size} 个匹配（displayId=$displayId）：\n")
         hits.forEachIndexed { i, h -> sb.append(i + 1).append(". ").append(h).append('\n') }
         return sb.toString().trimEnd()
     }
@@ -306,8 +456,7 @@ class UiFindTool : Tool {
 class UiStatusTool : Tool {
     override val spec = ToolSpec(
         "ui_status",
-        """检查无障碍服务状态：是否在系统里启用、是否已连接、当前窗口包名。
-操作界面前如果 ui_* 工具报错，先用它定位是无障碍没开还是别的原因；没开就调 ui_guide 引导用户开启。""",
+        """检查无障碍服务状态（启用/连接/当前窗口包名）。ui_* 报错先查这个；没开就用 ui_guide。""",
         objectSchema(emptyMap(), emptyList()),
         Risk.LOW,
     )
@@ -341,8 +490,7 @@ class UiStatusTool : Tool {
 class UiGuideTool : Tool {
     override val spec = ToolSpec(
         "ui_guide",
-        """跳转到系统的无障碍设置页面，引导用户开启「机枢」的无障碍服务。
-用于 ui_status 报告无障碍未开启时 —— 跳转后告诉用户在哪里点、点什么。""",
+        """跳到系统无障碍设置页，引导用户开启「机枢」无障碍。跳转后告诉用户点哪里。""",
         objectSchema(emptyMap(), emptyList()),
         Risk.LOW,
     )

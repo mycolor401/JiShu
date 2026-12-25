@@ -63,11 +63,39 @@ class TurnState(private val scope: CoroutineScope) {
     /** 当前工具开始时间（0 表示没有工具在跑）：执行中卡片算实时耗时用 */
     var toolStartedAt by mutableStateOf(0L)
 
+    /**
+     * 本回合已产出正文/思考的**估算 token 数**，悬浮胶囊底栏用它显示「8.3k tok」。
+     *
+     * 为什么不直接用引擎回来的 usage：那是整轮结束才有的真值，中途拿不到；
+     * 而胶囊要「实时进展」，中途一个数字都不给等于这一步没做。
+     * 这里按 [estimateTokens] 逐段累加：单段估算再求和，与整段估算结果只差取整误差，
+     * 不会越跑越漂（不像「按字符数乘系数」那种会随中英比例变化越漂越远）。
+     */
+    var estTokens by mutableStateOf(0)
+        private set
+
+    /** 累加产出。思考也算产出——模型在想就是在干活，胶囊上该看到数字在动。 */
+    fun addOutput(text: String) {
+        if (text.isNotEmpty()) estTokens += dev.jishu.agent.core.estimateTokens(text)
+    }
+
     /* ---------------- 轮次进度 ---------------- */
 
     /** 长任务进度：当前轮次 / 轮次上限（0 表示未在跑）。用于顶部细进度条与文案 */
     var progressIteration by mutableStateOf(0)
     var progressMax by mutableStateOf(0)
+
+    /**
+     * 本轮内的步级进度：已完成步数 / 本轮预计总步数。
+     *
+     * 轮次粒度太粗——一轮里跑 5 个工具，UI 的「第 3 轮」几秒不动，用户以为卡住了。
+     * 引擎在模型回复后与每个工具结束时都推一次（见 AgentEvent.Progress），这里存下来给副标题用。
+     * stepTotal=0 表示还没进入工具阶段（流式产出中），界面不显示步数。
+     */
+    var progressStep by mutableStateOf(0)
+    var progressStepTotal by mutableStateOf(0)
+    /** 最近一步在跑什么工具（空 = 模型回复阶段） */
+    var progressStepLabel by mutableStateOf("")
 
     /** 本回合开始时间（0 表示没有回合在跑）：等待条算「已用时」用 */
     var turnStartedAt by mutableStateOf(0L)
@@ -98,6 +126,9 @@ class TurnState(private val scope: CoroutineScope) {
 
     /** 上一轮是否被长度上限截断（显示「继续」入口用，下一轮开始时清掉）。 */
     var lastTruncated by mutableStateOf(false)
+
+    /** 上一轮是否因连接中断提前结束：对话区出「继续」按钮用，下一轮开始时清掉。 */
+    var streamBroken by mutableStateOf(false)
 
     /* ---------------- 流式缓冲 ---------------- */
 
@@ -157,22 +188,54 @@ class TurnState(private val scope: CoroutineScope) {
     /** 一轮开始时调用：重置全部轮内状态，避免上一轮的残留串到这一轮。 */
     fun beginTurn(now: Long) {
         resetStream()
+        estTokens = 0
         turnStartedAt = now
         runningToolCount = 0
         toolStartedAt = 0L
         progressIteration = 0
         progressMax = 0
+        progressStep = 0
+        progressStepTotal = 0
+        progressStepLabel = ""
         turnLimitHit = false
         lastTruncated = false
+        streamBroken = false
         stepPaused = false
         startClock()
+    }
+
+    /**
+     * 一个回合跑完了：清掉「正在进行的痕迹」，保留流式文本与「继续」入口用的标记。
+     *
+     * 与旧版 finally 里那十几行赋值等价，但作用在**本会话的** TurnState 上。
+     * 从前只对「当前正在看的会话」清，后台会话的 busy/runningTool 永远停在最后状态；
+     * 现在按会话分桶后，谁的回合结束就清谁自己那份。
+     */
+    fun finishRound() {
+        busy = false
+        runningTool = ""
+        runningToolArgs = ""
+        runningToolCount = 0
+        toolStartedAt = 0L
+        progressIteration = 0
+        progressMax = 0
+        progressStep = 0
+        progressStepTotal = 0
+        progressStepLabel = ""
+        stepPaused = false
+        turnStartedAt = 0L
+        stopClock()
     }
 
     /** 一轮结束时调用：把进度与时钟归零（保留 streamingText，由调用方决定何时 resetStream）。 */
     fun endTurn() {
         runningToolCount = 0
+        estTokens = 0
         progressIteration = 0
         progressMax = 0
+        progressStep = 0
+        progressStepTotal = 0
+        progressStepLabel = ""
         toolStartedAt = 0L
         turnStartedAt = 0L
         stopClock()

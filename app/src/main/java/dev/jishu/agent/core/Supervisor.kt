@@ -127,9 +127,9 @@ class Supervisor(private val cfg: Config = Config()) {
         contextWarned = false
     }
 
-    /** task_* / note 这类「落进度」工具。 */
+    /** task / note 这类「落进度」工具。 */
     private fun isProgressTool(name: String): Boolean =
-        name == "note" || name.startsWith("task_")
+        name == "note" || name == "task"
 
     companion object {
         /** 构建工具名（与 ToolRegistry 注册名保持一致；如改名只需改这里）。 */

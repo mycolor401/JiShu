@@ -71,6 +71,23 @@
     @androidx.compose.runtime.Composable <methods>;
 }
 
+# ---- 长按选区反射（SelectionBridge）----
+# 复制/全选/引用走反射读 SelectionRegistrar 的 subselections：
+# 按方法名/字段名找 getSubselections / getSelectables / getSelectableMap /
+# getSelectableId / getOffset / getStart / getEnd / getText / getSelectAllSelection /
+# get / set，以及 registrar 的 subselections 字段。R8 会把只被反射引用的成员裁掉或改名，
+# 那样 release 包会静默退回「整条复制」（debug 正常，最难查的那种 bug）。
+# androidx 官方 keep 规则不覆盖这些 internal 成员，这里显式保留。
+-keep class androidx.compose.foundation.text.selection.SelectionRegistrarKt { *; }
+-keep class androidx.compose.foundation.text.selection.SelectionRegistrar { *; }
+-keep class androidx.compose.foundation.text.selection.SelectionRegistrarImpl { *; }
+-keep class androidx.compose.foundation.text.selection.Selection { *; }
+-keep class androidx.compose.foundation.text.selection.Selection$AnchorInfo { *; }
+-keep class androidx.compose.foundation.text.selection.Selectable { *; }
+-keep class androidx.collection.LongObjectMap { *; }
+-keep class androidx.collection.MutableLongObjectMap { *; }
+-keep class androidx.collection.LongObjectMapKt { *; }
+
 # ---- 保留行号，混淆后的堆栈仍可定位 ----
 # 不开这个的话线上/真机报错全是 a.b.c(Native Method)，无法定位。
 # 代价只是 dex 里一张行号表，几百 KB 以内。

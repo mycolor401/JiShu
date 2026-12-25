@@ -10,7 +10,7 @@
         <item name="android:windowBackground">@color/jishu_bg</item>
         <item name="android:statusBarColor">@color/jishu_bg</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">@color/jishu_card</item>
+        <item name="android:navigationBarColor">@color/jishu_bg</item>
         <item name="android:colorAccent">@color/jishu_accent</item>
     </style>
 

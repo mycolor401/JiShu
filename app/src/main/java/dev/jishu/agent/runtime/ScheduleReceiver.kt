@@ -16,8 +16,34 @@ import dev.jishu.agent.core.Safe
 class ScheduleReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        val id = intent.getStringExtra(Scheduler.EXTRA_ID) ?: return
         val app = context.applicationContext
+        // 自动化规则与每日简报共用本 Receiver（闹钟骨架一套），action 区分
+        when (intent.action) {
+            RuleEngine.ACTION_RULE -> {
+                val rid = intent.getStringExtra(RuleEngine.EXTRA_RULE_ID) ?: return
+                val r = Prefs(app).autoRules.firstOrNull { it.id == rid } ?: return
+                if (!r.enabled || r.target.isBlank()) return
+                // 先排下一次：本次执行被系统杀掉也不断链
+                runCatching { RuleEngine.apply(app, r) }
+                RuleEngine.fireAsync(app, rid)
+                return
+            }
+            RuleEngine.ACTION_BRIEFING -> {
+                val prefs = Prefs(app)
+                if (!prefs.briefingEnabled) return
+                runCatching { RuleEngine.applyBriefing(app, prefs) }
+                val ok = runCatching { RunnerService.runBriefing(app) }.isSuccess
+                if (!ok) {
+                    val pending = goAsync()
+                    Thread {
+                        try { BriefingRunner.generate(app, notifyUser = true) }
+                        finally { runCatching { pending.finish() } }
+                    }.start()
+                }
+                return
+            }
+        }
+        val id = intent.getStringExtra(Scheduler.EXTRA_ID) ?: return
         val prefs = Prefs(app)
         val s = prefs.schedules.firstOrNull { it.id == id } ?: return
         if (!s.enabled || s.command.isBlank()) return
@@ -54,5 +80,7 @@ class BootReceiver : BroadcastReceiver() {
         ) return
         runCatching { Scheduler.rescheduleAll(context.applicationContext) }
             .onFailure { Safe.warn("schedule.bootReschedule", it) }
+        runCatching { RuleEngine.rescheduleAll(context.applicationContext) }
+            .onFailure { Safe.warn("rule.bootReschedule", it) }
     }
 }

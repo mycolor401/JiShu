@@ -7,6 +7,8 @@ import dev.jishu.agent.core.COMPACT_NO_SAFE_CUT
 import dev.jishu.agent.core.COMPACT_TOO_FEW
 import dev.jishu.agent.core.compactCutIndex
 import dev.jishu.agent.core.formatSpentMs
+import dev.jishu.agent.core.isInjectedImageNote
+import dev.jishu.agent.core.isMediaArtifactNote
 import dev.jishu.agent.core.isScreenSnapshot
 import dev.jishu.agent.core.toolRunRanges
 import dev.jishu.agent.core.userOrdinalBefore
@@ -93,6 +95,33 @@ class ChangeSetTest {
     fun `真实提问不会被误判为快照`() {
         assertFalse(isScreenSnapshot("帮我看看屏幕上显示什么"))
         assertFalse(isScreenSnapshot(""))
+    }
+
+    // ---------------- 引擎注入的看图消息 ----------------
+
+    @Test
+    fun `生图产物说明能被识别`() {
+        assertTrue(isMediaArtifactNote("（这是刚才生成的图片，请结合画面判断下一步。）"))
+        assertTrue(isInjectedImageNote("（这是刚才生成的图片，请结合画面判断下一步。）"))
+    }
+
+    /**
+     * 这条守的是现场事故：生成图后引擎把产物路径塞进 outImages，包成一条 Role.USER
+     * 写进会话；重启后重放，屏幕上就冒出一个绿色气泡配着那张图，用户以为自己发过。
+     * 界面靠 isInjectedImageNote 过滤掉它，判定漏掉任何一种注入文案都会复发。
+     */
+    @Test
+    fun `两类注入消息都算注入`() {
+        assertTrue(isInjectedImageNote("（这是刚才截取的屏幕画面，请结合画面判断下一步。）"))
+        assertTrue(isInjectedImageNote("（这是刚才生成的图片，请结合画面判断下一步。）"))
+    }
+
+    @Test
+    fun `用户真实提问不算注入`() {
+        assertFalse(isInjectedImageNote("测一下生图，生长真实风的小猫"))
+        assertFalse(isInjectedImageNote("这个不是我发的，我退出机枢再打开就自动这样"))
+        assertFalse(isInjectedImageNote(""))
+        assertFalse(isMediaArtifactNote("帮我生成一张小猫的图"))
     }
 
     // ---------------- 重新编辑的锚点口径 ----------------

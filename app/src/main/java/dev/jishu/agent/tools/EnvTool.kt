@@ -26,11 +26,7 @@ class EnvTool(
 
     override val spec = ToolSpec(
         name = "build_env",
-        description = """查看或安装机枢自带的构建容器（proot + arm64 rootfs，内置 JDK21 / Gradle 8.5 / Android SDK 34 / Maven 依赖）。
-status：只读检查 proot 二进制、rootfs 关键组件、环境版本与占用体积。
-prepare：把 APK 内置的环境包解压到 ${ProotEnv.ROOTFS}（需 root，约 1.2GB，1–4 分钟，在后台进行，立即返回）。
-apt_mirror：对当前选中的 Ubuntu/Debian/Kali 环境一键换源到国内镜像并 apt update（需 root；可选 mirror 参数指定镜像 id）。
-首次使用或换机后，先 status，未就绪再 prepare；prepare 后用 status 轮询进度。""",
+        description = """机枢自带构建容器（proot + arm64 rootfs：JDK21 / Gradle 8.5 / SDK 34 / Maven）。""",
         schema = objectSchema(
             props = mapOf(
                 "action" to prop("string", "status / prepare / apt_mirror", listOf("status", "prepare", "apt_mirror")),
@@ -159,7 +155,13 @@ apt_mirror：对当前选中的 Ubuntu/Debian/Kali 环境一键换源到国内�
             val url = prefs.envUrl(prefs.selectedEnvId)
             if (url.isNotBlank()) {
                 EnvInstallState.reset()
-                val began = EnvInstallState.start(rt.appCtx, downloadUrl = url)
+                val began = EnvInstallState.start(
+                    rt.appCtx,
+                    downloadUrl = url,
+                    stripComponents = env.stripComponents,
+                    expectedSha256 = env.sha256,
+                    envId = prefs.selectedEnvId,
+                )
                 if (!began) return "安装任务已在运行，请稍后查询 status。"
                 return buildString {
                     append("⏳ 已开始在线下载并安装「").append(env.name).append("」\n")

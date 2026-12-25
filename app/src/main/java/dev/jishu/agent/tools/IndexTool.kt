@@ -18,16 +18,12 @@ import java.io.File
 class ProjectIndexTool : Tool {
     override val spec = ToolSpec(
         "project_index",
-        """扫一个目录并返回结构化索引：限深的目录树 + 目录/文件数量与总体积 + 主要文件类型统计。
-接手陌生项目时先跑一次，比反复 ls 更快摸清结构。
-规模统计（目录数/文件数/体积/类型）始终覆盖整棵树，不受 depth 限制——depth 只截断树。
-自动跳过 .git / build / node_modules / __pycache__ 等无关目录（与构建产物），
-输出过长会自动落盘，可用 read 带上返回的路径回看。""",
+        """扫目录返回结构化索引：目录树 + 数量/体积/类型统计。接手陌生项目先跑一次。自动跳过 .git/build 等；超长自动落盘。""",
         objectSchema(
             mapOf(
                 "root" to prop("string", "项目根目录，默认 ~/"),
-                "depth" to prop("integer", "目录树展开深度，默认 3，范围 1..6（只影响树，不影响规模统计）"),
-                "max_entries" to prop("integer", "最多列出多少个目录项，默认 200，范围 20..2000"),
+                "depth" to prop("integer", "树展开深度，默认 3，范围 1..6（不影响规模统计）"),
+                "max_entries" to prop("integer", "最多列项数，默认 200，范围 20..2000"),
             ),
             emptyList(),
         ),

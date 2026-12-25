@@ -172,7 +172,10 @@ class McpClient(private val cfg: McpServerConfig) {
             r.header("Mcp-Session-Id")?.takeIf { it.isNotBlank() }?.let { sessionId = it }
             val body = r.body
             if (!r.isSuccessful) {
-                val errBody = runCatching { body?.string().orEmpty() }.getOrDefault("")
+                // 有上限地读（见 BodyLimit）：body?.string() 会把整份错误页吃进内存
+                val errBody = runCatching {
+                    dev.jishu.agent.core.BodyLimit.readResponse(r).text
+                }.getOrDefault("")
                 throw McpException("HTTP ${r.code}：${errBody.take(300)}")
             }
             if (wantId == null || body == null) {
@@ -185,7 +188,8 @@ class McpClient(private val cfg: McpServerConfig) {
                 if (ct.contains("text/event-stream", true)) {
                     readSseUntil(body, wantId)
                 } else {
-                    val raw = body.string()
+                    // 非 SSE：有上限地读（SSE 那条分支逐行读到目标响应就关流，本来就不受此限）
+                    val raw = dev.jishu.agent.core.BodyLimit.readResponse(r).text
                     body.close()
                     parseResponse(raw, wantId)
                 }

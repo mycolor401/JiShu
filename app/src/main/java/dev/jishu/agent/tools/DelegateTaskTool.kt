@@ -18,10 +18,7 @@ class DelegateTaskTool : Tool {
 
     override val spec = ToolSpec(
         name = "delegate_task",
-        description = """把一个独立的子任务派发给专业角色(专家)执行并回收结论。
-适合：需要特定专业能力(研发/设计/产品/测试/安全/项目管理)的子任务，或可拆分并行的部分。
-子任务描述必须自包含(写清背景、目标、约束、期望产出)，因为专家看不到当前对话上下文。
-返回该角色以专业身份执行后的结论。不要用来委派一句话就能答完的小事，那只会更慢。""",
+        description = """把独立子任务派给专业角色（专家）执行并回收结论。""",
         schema = objectSchema(
             props = mapOf(
                 "role" to prop("string", "专业角色名或 id(见可委派角色列表)"),

@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val cfg = state.themeConfig
             JiShuTheme(
-                colors = jiShuColors(cfg.dark, Color(cfg.accentArgb), cfg.radiusScale),
+                colors = jiShuColors(cfg.dark, Color(cfg.accentArgb), cfg.radiusScale, cfg.glassAlpha),
                 fontScale = cfg.fontScale,
             ) {
                 JiShuApp(state)
@@ -40,6 +40,14 @@ class MainActivity : ComponentActivity() {
         }
         // 覆盖安装会摘掉无障碍服务，有 root 就顺手补回来（失败静默）
         state.healA11yOnStart()
+
+        // 悬浮胶囊：机枢不在前台时用自绘胶囊告诉用户「它还在干活」。
+        // 这里只注册监听，真正弹不弹由 CapsuleBus 按「有任务 + 不在前台 + 开关打开」判断。
+        dev.jishu.agent.core.CapsuleBus.enabled = state.prefs.capsuleEnabled
+        // 浮窗「停止」按钮接回真实停止逻辑：胶囊在 WindowManager 上、
+        // 不持有 AppState（进程里 AppState 会重建，持有会成悬空引用），用注册回调解耦
+        dev.jishu.agent.core.CapsuleBus.onStopRequest { state.stop() }
+        dev.jishu.agent.runtime.CapsuleOverlay.install(applicationContext)
 
         // 可能是从别的 App「分享」进来的（首次启动即由分享触发）
         consumeShareIntent(intent)
@@ -127,6 +135,17 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         state.refreshA11y()
+        // 回到机枢时收起胶囊：用户在界面上已经能看到进度条，再叠一层浮窗是噪音
+        dev.jishu.agent.core.CapsuleBus.setForeground(true)
+    }
+
+    override fun onPause() {
+        // 只按 Activity 的 pause 判断会误判（下拉通知栏、弹权限框都会 pause），
+        // 所以这里等到「真的没有可见 Activity」再交给 isChangingConfigurations 兜底。
+        if (!isChangingConfigurations) {
+            dev.jishu.agent.core.CapsuleBus.setForeground(false)
+        }
+        super.onPause()
     }
 
     override fun onDestroy() {

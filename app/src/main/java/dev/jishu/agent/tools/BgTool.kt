@@ -22,9 +22,8 @@ class BgTool(private val prefs: Prefs) : Tool {
 
     override val spec = ToolSpec(
         "bg",
-        """后台进程管理：启动、查看、结束长驻命令（本地服务、轮询脚本、日志跟踪、批量任务）。
-start 返回 pid 与日志路径，命令经 /system/bin/sh 执行。任务随 App 进程存亡，需要跨重启请用「定时任务」。
-启动后建议先等 1-2 秒再 log，看有没有报错。""",
+        """后台进程管理：start 启长驻命令（返回 pid/日志路径，经 /system/bin/sh），list/log/kill 查看与结束。
+启动后等 1-2 秒再 log 看报错。任务随 App 进程存亡，跨重启用「定时任务」。""",
         objectSchema(
             mapOf(
                 "action" to prop("string", "动作", listOf("start", "list", "log", "kill")),
@@ -37,6 +36,19 @@ start 返回 pid 与日志路径，命令经 /system/bin/sh 执行。任务随 A
         ),
         Risk.MEDIUM,
     )
+
+    /**
+     * bg 也能跑任意 shell 命令（start 会把 command 写进脚本再 nohup 执行），
+     * 而它原来只声明了 Risk.MEDIUM、没有 riskFor ⇒ 在自动批准档位 >= 1 时
+     * **零弹窗**（自动放行 MEDIUM），root 默认又是 true ⇒ 等于一条免审批的 root 后门。
+     * 这里补上分级，口径与 ShellTool 一致：破坏性命令才 HIGH。
+     */
+    override fun riskFor(args: JSONObject): Risk {
+        if (args.optString("action").trim().lowercase() != "start") return Risk.MEDIUM
+        val cmd = args.optString("command")
+        if (cmd.isBlank()) return Risk.MEDIUM
+        return dev.jishu.agent.core.CommandRiskPolicy.riskFor(cmd)
+    }
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val dir = File(rt.filesDir, "bg").apply { mkdirs() }

@@ -114,7 +114,7 @@ fun InPlaceSelect(
         Row(
             Modifier
                 .offset { IntOffset(tx.roundToInt(), ty.roundToInt()) }
-                .background(Color(0xFF2A2E35), RoundedCornerShape(12.dp))
+                .background(CardAlt, RoundedCornerShape(12.dp))
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
             ToolItem("复制") {

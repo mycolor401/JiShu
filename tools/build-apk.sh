@@ -55,8 +55,11 @@ cd "$PROJECT_DIR" || fail "无法进入项目目录"
 "$GRADLE_BIN" "$TASK" $GRADLE_ARGS || fail "Gradle 构建失败"
 
 # ---------- 产物验证 ----------
-APK=$(find "$PROJECT_DIR/app/build/outputs/apk" -type f -name '*.apk' ! -name '*unaligned*' -exec ls -t {} + 2>/dev/null | head -n 1)
-test -n "$APK" || fail "构建结束但未找到 APK"
+# 产物目录已重定向（1429）：app/build 搬到容器内 /root/build-cache/app（/sdcard 是 FUSE，写它慢）。
+# JISHU_BUILD_DIR 与 app/build.gradle 里同一个环境变量，两处必须一致才能找到产物。
+BUILD_DIR="${JISHU_BUILD_DIR:-/root/build-cache}/app"
+APK=$(find "$BUILD_DIR/outputs/apk" -type f -name '*.apk' ! -name '*unaligned*' -exec ls -t {} + 2>/dev/null | head -n 1)
+test -n "$APK" || fail "构建结束但未找到 APK（找的是 $BUILD_DIR/outputs/apk）"
 test -s "$APK" || fail "APK 为空: $APK"
 
 # 1) 必须包含 classes.dex 与 AndroidManifest.xml

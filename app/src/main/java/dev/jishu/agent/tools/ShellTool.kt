@@ -17,16 +17,13 @@ class ShellTool(private val prefs: Prefs) : Tool {
 
     override val spec = ToolSpec(
         name = "sh",
-        description = """在 Android 设备的 Linux shell 中执行命令。
-适用：查看系统状态、操作文件、跑脚本、调用 toybox/pm/am/settings 等系统命令、装依赖。
-默认非 root 身份，只能访问本 App 私有目录与已授权共享存储；需要其他应用/系统目录、改系统设置、pm/am 操作时传 root=true。
-输出超过 ${TOOL_OUTPUT_SOFT_LIMIT} 字会截断落盘并在返回里给路径，可用 read 分段查看；交互式命令（vim/top）会挂到超时，不要用。""",
+        description = """在 Android 的 Linux shell 执行命令（文件/系统状态/脚本/toybox/pm/am/settings）。""",
         schema = objectSchema(
             props = mapOf(
-                "command" to prop("string", "要执行的 shell 命令，可多行；支持管道与 &&"),
-                "root" to prop("boolean", "是否以 root 执行（su -c）。默认 false"),
+                "command" to prop("string", "shell 命令，可多行，支持管道与 &&"),
+                "root" to prop("boolean", "以 root 执行（su -c），默认 false"),
                 "timeout" to prop("integer", "超时秒数，1–900，默认 ${prefs.shellTimeout}"),
-                "workdir" to prop("string", "工作目录，默认 App 的 files 目录"),
+                "workdir" to prop("string", "工作目录，默认 App files 目录"),
             ),
             required = listOf("command"),
         ),
@@ -39,12 +36,21 @@ class ShellTool(private val prefs: Prefs) : Tool {
         "fastboot", "flash", "mount -o rw,remount", "am force-stop",
     )
 
-    override fun riskFor(args: JSONObject): Risk {
-        val cmd = args.optString("command")
-        val root = args.optBoolean("root", prefs.useRootByDefault)
-        return if (root || destructive.any { cmd.contains(it, ignoreCase = true) }) Risk.HIGH
-        else Risk.MEDIUM
-    }
+    /**
+     * 风险分级只看**命令本身**，不看 root 开关。
+     *
+     * 旧口径是「root=true 就判 HIGH」，后果是灾难性的：本机 root_default=true，
+     * 于是每条命令（`ls`、`cd && sed -n`、`cat`）都是 HIGH → 每条都弹窗 →
+     * 用户只能一条一条点「总是允许这条命令」，设置页「已授权」列表被几十条
+     * `sh·高危·逐字命令 <hash>` 塞满（实测 17 条还在涨）。这不叫安全，叫噪音：
+     * 用户被训练成闭眼点允许，真正的危险命令也就混过去了。
+     *
+     * 现在：只有**破坏性命令**才是 HIGH（提示词里那些 + LeastPrivilege 的高危模式），
+     * 其余一律 MEDIUM。MEDIUM 在自动批准档位 >= 1 时直接放行，不再打扰；
+     * HIGH 仍然每次人工确认，且只有「命令前缀 / 逐字命令」粒度可授权。
+     */
+    override fun riskFor(args: JSONObject): Risk =
+        dev.jishu.agent.core.CommandRiskPolicy.riskFor(args.optString("command"))
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val cmd = args.optString("command").trim()

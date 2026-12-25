@@ -31,6 +31,46 @@ class RunnerService : Service() {
     @Volatile
     private var keepAlive = false
 
+    /**
+     * 通知栏同步「机枢正在干什么」。
+     *
+     * 为什么让前台服务也监听：悬浮胶囊要「悬浮窗」权限，没授权的用户就彻底看不到进度了。
+     * 通知本来就在（前台服务必须有），把最新状态刷到它上面是零成本的兜底：
+     * 下拉通知栏能看到当前工具、第几轮、生成到第几秒。
+     */
+    private val notifier = object : dev.jishu.agent.core.CapsuleBus.Listener {
+        // 上一次真正发出去的标题/正文：notify() 是跨进程调用，
+        // 文案没变还每秒调一次纯属浪费（状态回调一秒可能来好几次）。
+        private var lastHead = ""
+        private var lastBody = ""
+
+        override fun onState(s: dev.jishu.agent.core.CapsuleBus.State) {
+            if (!active) return
+            if (!s.active) {
+                // 回合结束：没有定时任务在跑就回到「保持运行」的静态文案
+                if (pendingSchedules.get() <= 0) {
+                    val h = "机枢正在执行任务"
+                    val b = "长任务期间保持运行，锁屏或切后台都不会被中断"
+                    if (h != lastHead || b != lastBody) {
+                        lastHead = h
+                        lastBody = b
+                        updateNotification(h, b)
+                    }
+                }
+                return
+            }
+            val sec = ((System.currentTimeMillis() - s.startedAt) / 1000).coerceAtLeast(0)
+            val head = if (s.progress in 0f..1f) {
+                "${s.title} · ${(s.progress * 100).toInt()}%"
+            } else s.title
+            val body = "${s.detail}${if (s.detail.isBlank()) "" else " · "}已用 ${sec}s"
+            if (head == lastHead && body == lastBody) return
+            lastHead = head
+            lastBody = body
+            updateNotification(head, body)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -40,6 +80,8 @@ class RunnerService : Service() {
         ensureChannel()
         val text = "长任务期间保持运行，锁屏或切后台都不会被系统中断"
         runCatching { startForeground(NOTI_ID, buildNotification("机枢正在执行任务", text)) }
+        // 通知栏同步进度：没给悬浮窗权限的用户，靠这条也能看到当前在哪一步
+        dev.jishu.agent.core.CapsuleBus.addListener(notifier)
         runCatching {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jishu:run")?.apply {
@@ -60,6 +102,14 @@ class RunnerService : Service() {
                 pendingSchedules.incrementAndGet()
                 runScheduleAsync(it)
             }
+        } else if (intent?.action == ACTION_RUN_RULE) {
+            intent.getStringExtra(RuleEngine.EXTRA_RULE_ID)?.let {
+                pendingSchedules.incrementAndGet()
+                runGenericAsync("自动化规则") { RuleEngine.fire(applicationContext, it) }
+            }
+        } else if (intent?.action == ACTION_BRIEFING) {
+            pendingSchedules.incrementAndGet()
+            runGenericAsync("每日简报") { BriefingRunner.generate(applicationContext, notifyUser = true) }
         } else {
             // 没有 action 的启动 = 外部要求保活（智能体正在跑长任务）
             keepAlive = true
@@ -100,10 +150,32 @@ class RunnerService : Service() {
         }.apply { isDaemon = true }.start()
     }
 
+    /**
+     * 规则/简报的通用执行壳：与 runScheduleAsync 同一套计数与收尾，
+     * 只是执行体换成传入的 block。计数复用 pendingSchedules——
+     * 它语义是「服务里还有活在跑」，规则/简报同样需要前台保护。
+     */
+    private fun runGenericAsync(label: String, block: () -> Unit) {
+        Thread {
+            try {
+                updateNotification(label, "正在执行…")
+                block()
+            } catch (t: Throwable) {
+                dev.jishu.agent.core.Safe.warn("runner.generic:$label", t)
+            } finally {
+                if (pendingSchedules.decrementAndGet() <= 0 && !keepAlive) {
+                    runCatching { stopSelf() }
+                }
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     override fun onDestroy() {
         active = false
         instance = null
         keepAlive = false
+        // 摘掉通知监听，否则服务重启后会挂两份
+        runCatching { dev.jishu.agent.core.CapsuleBus.removeListener(notifier) }
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
         wakeLock = null
         runCatching { stopForeground(true) }
@@ -144,6 +216,8 @@ class RunnerService : Service() {
 
     companion object {
         const val ACTION_RUN_SCHEDULE = "dev.jishu.agent.RUN_SCHEDULE"
+        const val ACTION_RUN_RULE = "dev.jishu.agent.RUN_RULE"
+        const val ACTION_BRIEFING = "dev.jishu.agent.RUN_BRIEFING"
         const val EXTRA_SCHEDULE_ID = "schedule_id"
         private const val CHANNEL = "jishu_run"
         private const val NOTI_ID = 1001
@@ -171,6 +245,22 @@ class RunnerService : Service() {
             val i = Intent(ctx, RunnerService::class.java)
                 .setAction(ACTION_RUN_SCHEDULE)
                 .putExtra(EXTRA_SCHEDULE_ID, id)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+            else ctx.startService(i)
+        }
+
+        /** 前台服务执行一条自动化规则。 */
+        fun runRule(ctx: Context, id: String) {
+            val i = Intent(ctx, RunnerService::class.java)
+                .setAction(ACTION_RUN_RULE)
+                .putExtra(RuleEngine.EXTRA_RULE_ID, id)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+            else ctx.startService(i)
+        }
+
+        /** 前台服务生成每日简报。 */
+        fun runBriefing(ctx: Context) {
+            val i = Intent(ctx, RunnerService::class.java).setAction(ACTION_BRIEFING)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
             else ctx.startService(i)
         }

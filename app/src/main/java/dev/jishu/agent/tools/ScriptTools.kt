@@ -15,7 +15,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 把脚本仓库挂在 files 目录下：所有 script_* 工具共用同一份存储 */
+/** 把脚本仓库挂在 files 目录下：脚本工具共用同一份存储 */
 internal fun scriptStoreOf(rt: ToolRuntime): ScriptStore = ScriptStore(rt.filesDir)
 
 private val DSL_DOC = """
@@ -31,30 +31,56 @@ private val DSL_DOC = """
 """
 
 /**
- * 脚本库：把「每次都要重新摸索的一套点击流程」固化成可复用的脚本。
+ * 脚本库单入口：save / list / read / run / delete。
  *
  * 价值在于 token：一段 20 行的脚本，等价于模型几十次 ui_dump + ui_action，
  * 而且第二次执行是确定性的，不会因为界面上多个相同按钮就点错。
  */
-class ScriptSaveTool : Tool {
-    override val spec = ToolSpec(
-        "script_save",
-        """把一段界面自动化脚本存进脚本库（同名会覆盖更新）。
-以后用 script_run 一句话就能重跑，不用再一步步摸界面。
+class ScriptTool : Tool {
 
+    override val spec = ToolSpec(
+        "script",
+        """界面脚本库，一次摸索、长期复用。action：
+save 存脚本（name+body 必填，同名覆盖，存前校验语法）
+list 列出全部脚本（行数/运行次数/上次结果）
+read 读完整正文（name）
+run 运行脚本（name；dry_run=true 只做语法检查），返回逐步日志
+delete 删除脚本（name）
 $DSL_DOC""",
         objectSchema(
             mapOf(
-                "name" to prop("string", "脚本名字，后续用它来运行（如「微信发消息」「每日签到」）"),
-                "body" to prop("string", "脚本正文，多行用 \\n 分隔"),
-                "description" to prop("string", "一句话说明这个脚本是干什么的"),
+                "action" to prop("string", "操作", listOf("save", "list", "read", "run", "delete")),
+                "name" to prop("string", "脚本名或 id（除 list 外都要）"),
+                "body" to prop("string", "脚本正文，多行用 \\n 分隔（save 用）"),
+                "description" to prop("string", "一句话说明用途（save 用）"),
+                "dry_run" to prop("boolean", "只做语法检查，不执行（run 用）"),
             ),
-            listOf("name", "body"),
+            listOf("action"),
         ),
-        Risk.LOW,
+        Risk.MEDIUM,
     )
 
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+    /** run / delete 会动界面或删数据，按 action 定级；save/list/read 是 LOW。 */
+    override fun riskFor(args: JSONObject): Risk = when (args.optString("action").trim().lowercase()) {
+        "save", "list", "read" -> Risk.LOW
+        else -> Risk.MEDIUM
+    }
+
+    override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
+        val action = args.optString("action").trim().lowercase()
+        return withContext(Dispatchers.IO) {
+            when (action) {
+                "save" -> save(args, rt)
+                "list" -> list(rt)
+                "read" -> read(args, rt)
+                "run" -> runScript(args, rt)
+                "delete" -> delete(args, rt)
+                else -> throw ToolError("action 只支持 save/list/read/run/delete，收到「$action」")
+            }
+        }
+    }
+
+    private fun save(args: JSONObject, rt: ToolRuntime): String {
         val name = args.optString("name").trim()
         val body = args.optString("body")
         if (name.isEmpty()) throw ToolError("name 不能为空")
@@ -68,23 +94,17 @@ $DSL_DOC""",
             body = body,
             description = args.optString("description"),
         )
-        "已保存脚本「${s.name}」（${body.lines().count { it.isNotBlank() }} 行）。用 script_run(name=\"${s.name}\") 运行。"
+        return "已保存脚本「${s.name}」（${body.lines().count { it.isNotBlank() }} 行）。" +
+            "用 script(action=\"run\", name=\"${s.name}\") 运行。"
     }
-}
 
-class ScriptListTool : Tool {
-    override val spec = ToolSpec(
-        "script_list",
-        "列出脚本库里的所有脚本：名字、说明、行数、运行次数、最近一次结果。",
-        objectSchema(emptyMap(), emptyList()),
-        Risk.LOW,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+    private fun list(rt: ToolRuntime): String {
         val all = scriptStoreOf(rt).list()
-        if (all.isEmpty()) return@withContext "脚本库是空的。可以用 script_save 存一个当前摸索出来的流程。"
+        if (all.isEmpty()) {
+            return "脚本库是空的。可以用 script(action=\"save\") 存一个当前摸索出来的流程。"
+        }
         val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-        buildString {
+        return buildString {
             appendLine("共 ${all.size} 个脚本：")
             all.forEach { s ->
                 append("• ").append(s.name)
@@ -98,72 +118,37 @@ class ScriptListTool : Tool {
             }
         }.trimEnd()
     }
-}
 
-class ScriptReadTool : Tool {
-    override val spec = ToolSpec(
-        "script_read",
-        "读取一个脚本的完整内容（想看它到底怎么写的、或者要改一行再存回去时用）。",
-        objectSchema(
-            mapOf("name" to prop("string", "脚本名字或 id")),
-            listOf("name"),
-        ),
-        Risk.LOW,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+    private fun read(args: JSONObject, rt: ToolRuntime): String {
         val q = args.optString("name").trim()
-        val s = scriptStoreOf(rt).find(q) ?: throw ToolError("没有找到脚本「$q」，可以先 script_list 看看有哪些")
-        buildString {
+        if (q.isEmpty()) throw ToolError("要读哪个脚本？传 name")
+        val s = scriptStoreOf(rt).find(q)
+            ?: throw ToolError("没有找到脚本「$q」，可以先 script(action=\"list\") 看看有哪些")
+        return buildString {
             appendLine("# ${s.name}" + if (s.description.isNotBlank()) " — ${s.description}" else "")
             appendLine("id: ${s.id}")
             appendLine("----")
             append(s.body)
         }
     }
-}
 
-class ScriptDeleteTool : Tool {
-    override val spec = ToolSpec(
-        "script_delete",
-        "删除一个脚本。删之前确认名字对不对（script_list 能看全）。",
-        objectSchema(
-            mapOf("name" to prop("string", "脚本名字或 id")),
-            listOf("name"),
-        ),
-        Risk.MEDIUM,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+    private fun delete(args: JSONObject, rt: ToolRuntime): String {
         val q = args.optString("name").trim()
-        val s = scriptStoreOf(rt).find(q) ?: throw ToolError("没有找到脚本「$q」")
-        if (scriptStoreOf(rt).delete(s.id)) "已删除脚本「${s.name}」" else throw ToolError("删除失败：${s.name}")
-    }
-}
-
-class ScriptRunTool : Tool {
-    override val spec = ToolSpec(
-        "script_run",
-        """运行脚本库里的脚本，返回逐步执行日志和结果。
-这是「一次摸索、长期复用」的关键：脚本跑起来是确定性的，不像现场 ui_dump 那样依赖模型每次的判断。
-
-失败时日志会指出第几行、哪个动作、界面返回了什么，按提示改脚本或先手工把界面弄到正确状态再跑。""",
-        objectSchema(
-            mapOf(
-                "name" to prop("string", "脚本名字或 id"),
-                "dry_run" to prop("boolean", "只做语法检查，不真的执行（默认 false）"),
-            ),
-            listOf("name"),
-        ),
-        Risk.MEDIUM,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
-        val q = args.optString("name").trim()
+        if (q.isEmpty()) throw ToolError("要删哪个脚本？传 name")
         val store = scriptStoreOf(rt)
-        val s = store.find(q) ?: throw ToolError("没有找到脚本「$q」，可以先 script_list")
+        val s = store.find(q) ?: throw ToolError("没有找到脚本「$q」")
+        if (!store.delete(s.id)) throw ToolError("删除失败：${s.name}")
+        return "已删除脚本「${s.name}」"
+    }
+
+    private suspend fun runScript(args: JSONObject, rt: ToolRuntime): String {
+        val q = args.optString("name").trim()
+        if (q.isEmpty()) throw ToolError("要运行哪个脚本？传 name")
+        val store = scriptStoreOf(rt)
+        val s = store.find(q) ?: throw ToolError("没有找到脚本「$q」，可以先 script(action=\"list\")")
+
         if (args.optBoolean("dry_run", false)) {
-            return@withContext runCatching { dev.jishu.agent.script.ScriptParser.parse(s.body) }
+            return runCatching { dev.jishu.agent.script.ScriptParser.parse(s.body) }
                 .fold(
                     onSuccess = { "✓ 语法检查通过：${s.name}（${s.body.lines().count { it.isNotBlank() }} 行）" },
                     onFailure = { "✗ 语法错误：${it.message}" },
@@ -171,18 +156,14 @@ class ScriptRunTool : Tool {
         }
 
         val svc = A11yService.instance
-        if (svc == null) {
-            throw ToolError("无障碍服务未连接，脚本无法操作界面。请先在系统设置里启用机枢的无障碍服务。")
-        }
+            ?: throw ToolError("无障碍服务未连接，脚本无法操作界面。请先在系统设置里启用机枢的无障碍服务。")
 
-        val shots = File(rt.cacheDir, "script-shots")
         val runner = ScriptRunner(
             actions = A11yScriptActions(svc),
-            shotDir = shots,
+            shotDir = File(rt.cacheDir, "script-shots"),
         )
         val result = runner.run(s.body)
-        val ok = result.startsWith("✓")
-        store.recordRun(s.id, ok, result.lines().firstOrNull() ?: "", log = result)
-        result
+        store.recordRun(s.id, result.startsWith("✓"), result.lines().firstOrNull() ?: "", log = result)
+        return result
     }
 }

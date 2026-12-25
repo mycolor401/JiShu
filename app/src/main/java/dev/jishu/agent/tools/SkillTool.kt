@@ -56,14 +56,28 @@ object Skills {
     fun indexForPrompt(rt: ToolRuntime): String {
         val items = list(rt)
         if (items.isEmpty()) return ""
-        return items.joinToString("\n") { (name, desc, _) -> "- $name：${desc.take(100)}" }
+        return items.joinToString("\n") { (name, desc, _) -> "- $name：${oneLine(desc)}" }
+    }
+
+    /**
+     * 索引里只留一句。
+     *
+     * 技能描述写的是「做什么。何时用：具体场景…」，整段塞进提示词占 90 字上下，
+     * 25 个技能就是 1.2k token 常驻。但索引的唯一作用是「让模型知道有这个能力、该不该
+     * skill_read」，首句说的「做什么」已经够判断；触发场景在手册正文里，用到时才读。
+     * 所以截到第一个句号，40 字兜底（没有句号的超长描述不至于失控）。
+     */
+    private fun oneLine(desc: String): String {
+        val s = desc.trim()
+        val first = s.substringBefore("。").ifBlank { s }
+        return if (first.length > 40) first.take(39) + "…" else first
     }
 }
 
 class SkillListTool : Tool {
     override val spec = ToolSpec(
         "skill_list",
-        "列出可用技能（本地 SKILL.md 技能包）。技能是预先写好的操作手册，遇到对应场景先读它。",
+        "列出可用技能（本地 SKILL.md 操作手册），对应场景先读它。",
         objectSchema(emptyMap(), emptyList()),
         Risk.LOW,
     )
@@ -80,9 +94,9 @@ class SkillListTool : Tool {
 class SkillReadTool : Tool {
     override val spec = ToolSpec(
         "skill_read",
-        "读取技能全文（SKILL.md）。按里面的步骤执行，不要凭记忆猜。",
+        "读取技能全文（SKILL.md），按步骤执行，不要凭记忆猜。",
         objectSchema(
-            mapOf("name" to prop("string", "技能名（skill_list 返回的名字）")),
+            mapOf("name" to prop("string", "技能名（见 skill_list）")),
             listOf("name"),
         ),
         Risk.LOW,
@@ -101,12 +115,11 @@ class SkillReadTool : Tool {
 class NoteTool : Tool {
     override val spec = ToolSpec(
         "note",
-        """会话便签（草稿纸）。长任务里先把计划 / 中间结论 / 待办写下来，避免上下文被压缩后遗忘。
-mode: append（追加，默认）/ replace（覆盖）/ get（读取）""",
+        """会话便签（草稿纸）。长任务里记计划/中间结论/待办，防上下文压缩后遗忘。""",
         objectSchema(
             mapOf(
-                "mode" to prop("string", "append / replace / get", listOf("append", "replace", "get")),
-                "content" to prop("string", "要写入的内容（get 时可省略）"),
+                "mode" to prop("string", "append（默认）/ replace / get", listOf("append", "replace", "get")),
+                "content" to prop("string", "写入内容（get 可省）"),
             ),
             listOf("mode"),
         ),

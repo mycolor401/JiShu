@@ -23,8 +23,7 @@ class CalendarTool(private val ctx: Context) : Tool {
 
     override val spec = ToolSpec(
         name = "context_calendar",
-        description = """查询本机日历：未来若干天的日程（标题、起止时间、地点、是否全天）。
-用途：回答"我今天/接下来有什么安排"、安排提醒、避开冲突时段。需已授予日历读取权限。""",
+        description = """查本机日历未来几天日程（标题/起止时间/地点/是否全天）。""",
         schema = objectSchema(
             props = mapOf(
                 "days" to prop("integer", "查未来几天，默认 7，最大 30"),
@@ -96,8 +95,7 @@ class UsageStatsTool(private val ctx: Context) : Tool {
 
     override val spec = ToolSpec(
         name = "context_usage",
-        description = """查询本机应用使用统计：最近几天各应用前台使用时长排行。
-用途：回答"我今天刷了多久手机""哪个应用用得最多"、做数字健康回顾。需已授予「有权查看使用情况」。""",
+        description = """查应用前台使用时长排行。""",
         schema = objectSchema(
             props = mapOf(
                 "days" to prop("integer", "统计最近几天，默认 1（今天），最大 7"),

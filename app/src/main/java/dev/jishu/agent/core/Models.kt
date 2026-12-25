@@ -38,6 +38,13 @@ data class ChatMessage(
      */
     val reasoningMs: Long = 0,
     /**
+     * 这条助手回复是哪个模型写的（短名，如 deepseek-chat）。
+     * 空串 = 老数据 / 非助手消息。时间戳行里显示它，方便回头核对「当时用的是哪个模型」。
+     */
+    val model: String = "",
+    /** 落库时间（毫秒）。0 = 还没落库（流式中的临时对象）或老数据没有这列 */
+    val createdAt: Long = 0L,
+    /**
      * messages 表主键。0 表示这条消息没有落库（运行时注入的摘要头、临时拼的续写指令）。
      *
      * 为什么需要：上下文压缩改成「按水位线归档」之后，需要一个跨轮次稳定、且不受
@@ -169,7 +176,18 @@ sealed class AgentEvent {
     data class AssistantDelta(val text: String) : AgentEvent()
     data class ReasoningDelta(val text: String) : AgentEvent()
     data class AssistantDone(val message: ChatMessage) : AgentEvent()
-    data class ToolStarted(val name: String, val argsPreview: String) : AgentEvent()
+    /**
+     * 工具开始执行。
+     *
+     * [argsPreview] 是给界面看的参数摘要（会丢字段、只留一个键）；
+     * [argsJson] 是原始参数，给「这个调用会不会把界面带离机枢」这类判断用——
+     * 只看摘要会把 `{"action":"launch","package":"com.x"}` 压成包名，action 就没了。
+     */
+    data class ToolStarted(
+        val name: String,
+        val argsPreview: String,
+        val argsJson: String = "",
+    ) : AgentEvent()
     data class ToolFinished(val result: ToolResult) : AgentEvent()
     data class ApprovalNeeded(val request: ApprovalRequest) : AgentEvent()
     data class Notice(val text: String) : AgentEvent()
@@ -184,9 +202,41 @@ sealed class AgentEvent {
         val iteration: Int,
         val maxIterations: Int,
         val label: String = "",
+        /**
+         * 本轮内已完成的步数（模型回复 + 每个工具执行各算一步）。
+         *
+         * 为什么需要：原先进度只在循环头报一次，一轮里跑 5 个工具 UI 都显示「第 3 轮」不动，
+         * 用户看到的就是「重复好几步才推进」——实际引擎在干活，只是没把步级进度告诉界面。
+         * UI 用 step / stepTotal 画「第 3 轮 · 步骤 2/5」，让每一小步都有反馈。
+         */
+        val step: Int = 0,
+        /** 本轮预计总步数（工具批次数）；0 = 未知（流式产出中） */
+        val stepTotal: Int = 0,
+    ) : AgentEvent()
+    /**
+     * 用户的「插话」已被引擎接收，并作为一条正式用户消息注入当前任务。
+     *
+     * UI 收到这条后要做两件事：
+     *  1. 把消息流里那条半透明的待发气泡转成正常的用户气泡（或直接移除待发项）；
+     *  2. 从待发队列里删掉对应条目，避免回合结束时 drainPending 又发一遍。
+     *
+     * 为什么要有这个事件：插话原来只在 AppState 的 finally 里 drain，
+     * 而 run() 是个几十轮的大循环，任务不结束就永远不会 drain ——
+     * 用户看到的就是「下一步生效」根本没生效。现在引擎在每轮边界主动取并注入，
+     * 必须回报一声，否则 UI 不知道那条气泡该撤了。
+     */
+    data class UserInjected(
+        val text: String,
+        val images: List<String> = emptyList(),
     ) : AgentEvent()
     /** 单步模式下：一批工具执行完，等用户点「继续」再请求下一轮模型 */
     data object StepPaused : AgentEvent()
+    /**
+     * 流式连接在完成前断开（网络断 / 服务端提前关流 / 首字节看门狗掐断假活）。
+     * 用专用事件而不是靠 Notice 文本猜「点「继续」」四个字：文本一改入口就失效，
+     * 事件能直接驱动 UI 在对话区显示带颜色的「继续」小字。断线前已产出的内容引擎已落盘。
+     */
+    data class StreamBroken(val reason: String) : AgentEvent()
     data object LoopEnd : AgentEvent()
 }
 
@@ -203,6 +253,29 @@ data class ApprovalRequest(
      * UI 层再读一次文件既可能读到已经被改过的内容，也会把 IO 带到主线程。
      */
     val diff: String = "",
+    /**
+     * 这条审批属于哪个会话。
+     *
+     * 用途：用户按「停止」只该撤回**当前会话**的待审批；不带这个字段的话
+     * AppState 只能 clear() 清掉整条队列，把并行会话正在等的审批一起抹掉，
+     * 那边引擎将永远卡在 await() 上（看着就是任务突然不动了）。
+     * 默认 0 表示「来源未标注」，clear 时不按会话过滤。
+     */
+    val sessionId: Long = 0L,
+    /**
+     * 本次调用的命令前缀（仅 sh 工具、且命令是单条不含元字符时非空）。
+     * UI 用它把「总是允许」显示成「总是允许「npm install」」，
+     * 并决定授权记在命令前缀白名单上（比整个 sh 窄一档）。
+     */
+    val cmdPrefix: String? = null,
+    /**
+     * 取不到命令前缀时的**整条命令原文**（复合命令 / 危险命令）。
+     *
+     * 非空表示这次授权粒度是「这一条命令，逐字相同才命中」——
+     * UI 据此把按钮显示成「总是允许这条命令」，而不是不给授权入口。
+     * 为空且 [cmdPrefix] 也为空时，说明只能逐次确认（高危 shell 的工具级授权已禁用）。
+     */
+    val cmdExact: String? = null,
 )
 
 enum class ApprovalDecision { ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALWAYS, DENY }
@@ -314,6 +387,42 @@ fun sanitizeHistoryStrict(msgs: List<ChatMessage>): List<ChatMessage> {
             else -> out.add(m)
         }
     }
+    return out
+}
+
+/**
+ * 降级重试专用历史：在 [sanitizeHistoryStrict] 的基础上，**明确告诉模型工具结果被剥离了**。
+ *
+ * 为什么必须补这一句：降级是静默的——请求体里的 TOOL 消息和 tool_calls 被整体剥掉，
+ * 但模型看不到「被剥离」这件事。它只看到自己上一条说「我先把相关代码读全」，
+ * 后面一个字的结果都没有，于是判断「没读成」，再说一遍同样的话、再调一次同样的工具。
+ * 实测表现就是同一句「问题定位到一个点：drainPending 在回合结束时没有被调用」反复出现，
+ * 越跑越久、越跑越贵，而任务原地不动。
+ *
+ * 说明直接并入已有的 SYSTEM 消息：不新增条目、不改变角色序列。
+ * 不用「插一条 USER 提示」的写法——降级时历史里紧随 SYSTEM 后往往就是用户提问，
+ * 再插一条 USER 会形成连续 USER，部分网关正因此拒收，那这次补救就白做了。
+ */
+fun degradedHistory(msgs: List<ChatMessage>): List<ChatMessage> {
+    val out = sanitizeHistoryStrict(msgs).toMutableList()
+    if (msgs.none { it.role == Role.TOOL }) return out // 本来就没工具结果，不必插话
+    val strippedCalls = msgs.sumOf { if (it.role == Role.ASSISTANT) it.toolCalls.size else 0 }
+    val strippedResults = msgs.count { it.role == Role.TOOL }
+    val notice = "\n\n【系统提示·不是用户指令】上一批 $strippedCalls 次工具调用与 $strippedResults 条工具结果" +
+        "因接口限制没能发送，已被临时省略。**不要因此重做已经做过的调查**：" +
+        "你先前回复里已经写下的路径、行号、结论都仍然有效，只是对应的原始输出这次没带上。" +
+        "请直接基于已有结论往下推进；只有在确实缺关键信息时才重新调工具，且要换工具或换参数，" +
+        "别原样重复上一次调用。"
+    // 合并进已有的 SYSTEM，而不是新增一条 USER 消息：
+    // 降级本身就是「请求已被拒收」的补救，此刻绝不能改变角色序列。若插一条 USER，
+    // 紧随其后的可能就是原历史的 USER 提问，形成连续 USER —— 部分网关正是因此拒收，
+    // 那这次降级就白做了，还多烧一次请求。追加进 SYSTEM 不动条数、不动序列，零风险。
+    val sysIdx = out.indexOfFirst { it.role == Role.SYSTEM }
+    if (sysIdx < 0) {
+        // 没有 SYSTEM（理论上不会发生，引擎每轮都放一条）时退化为在最前面插一条
+        return (mutableListOf(ChatMessage(Role.SYSTEM, notice.trim())) + out).toMutableList()
+    }
+    out[sysIdx] = out[sysIdx].copy(content = out[sysIdx].content + notice)
     return out
 }
 

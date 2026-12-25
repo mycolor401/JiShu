@@ -27,17 +27,15 @@ class GitTool(
 
     override val spec = ToolSpec(
         name = "git_remote",
-        description = """GitHub 远程协作（默认关闭，需在设置开启并配置 token）。
-action=push 推送当前对话分支到 GitHub；action=pull 拉取远程更新；action=clone 克隆仓库到容器；action=pr 基于当前分支开 Pull Request。
-全程在手机本地容器执行，token 不落日志、不出现在返回里。push/pr 需人工审批。""",
+        description = """GitHub 远程协作（需设置开启并配 token）。""",
         schema = objectSchema(
             props = mapOf(
                 "action" to prop("string", "push / pull / clone / pr"),
-                "repo" to prop("string", "GitHub 仓库 owner/repo（clone 必填；push/pr 在无 origin 时用来设置远程）"),
-                "branch" to prop("string", "分支名，默认当前对话所在分支"),
+                "repo" to prop("string", "仓库 owner/repo（clone 必填）"),
+                "branch" to prop("string", "分支名，默认当前分支"),
                 "base" to prop("string", "PR 目标分支，默认 main"),
                 "title" to prop("string", "PR 标题，默认用分支名"),
-                "dir" to prop("string", "clone 目标目录（容器内绝对路径）"),
+                "dir" to prop("string", "clone 目标目录（容器内路径）"),
             ),
             required = listOf("action"),
         ),

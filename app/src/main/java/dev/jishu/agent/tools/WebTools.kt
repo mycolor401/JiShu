@@ -31,18 +31,12 @@ class WebFetchTool : Tool {
 
     override val spec = ToolSpec(
         name = "web_fetch",
-        description = """抓取一个网址，返回去掉标签的正文。
-限制：只能 GET；抓不到 JS 动态渲染的内容；需要 POST 或带登录态时改用 http_request。
-参数 format：text（默认，HTML 转纯文本）、html（原始 HTML）、json（接口原文）。""",
+        description = """抓取网址返回正文（去标签）。""",
         schema = objectSchema(
             props = mapOf(
-                "url" to prop("string", "完整网址，必须以 http:// 或 https:// 开头"),
-                "max_chars" to prop("integer", "正文最多返回多少字，默认 12000，上限 40000"),
-                "format" to prop(
-                    "string",
-                    "text=正文纯文本（默认）；html=原始 HTML；json=接口原文",
-                    listOf("text", "html", "json"),
-                ),
+                "url" to prop("string", "完整网址，http(s) 开头"),
+                "max_chars" to prop("integer", "返回字数上限，默认 12000，最大 40000"),
+                "format" to prop("string", "输出格式", listOf("text", "html", "json")),
             ),
             required = listOf("url"),
         ),
@@ -54,6 +48,9 @@ class WebFetchTool : Tool {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw ToolError("url 必须以 http:// 或 https:// 开头，收到的是：$url")
         }
+        // 本机/局域网地址默认拒绝（提示注入可以让模型去抓本机 DevTools / adb / 路由器页面）
+        val allowLocal = dev.jishu.agent.core.Prefs(rt.appCtx).allowLocalNet
+        UrlGuard.checkOrThrow(url, allowLocal)
         val maxChars = args.optInt("max_chars", 12000).coerceIn(500, 40000)
         val format = args.optString("format", "text").ifBlank { "text" }.lowercase()
 
@@ -64,8 +61,18 @@ class WebFetchTool : Tool {
             .get()
             .build()
 
-        http.newCall(req).execute().use { resp ->
-            val body = resp.body?.string().orEmpty()
+        // 重定向后的每一跳也要过地址守卫（入口检查只管初始 URL）
+        UrlGuard.guardedClient(http, allowLocal).newCall(req).execute().use { resp ->
+            /*
+             * 响应体读取必须有硬上限。
+             *
+             * 旧实现 `resp.body?.string()` 先把**整份**响应读进内存再截断：
+             * 对方返回 500MB（或 chunked 无限流）就是一次 OOM 闪退，而且
+             * 「让模型去抓这个 URL」本身就能被提示注入利用。
+             * BodyLimit 读到 4MB 就停，多读的 1 字节只为判断有没有更多。
+             */
+            val limit = limitBody(resp)
+            val body = limit.text
             val ctype = resp.header("Content-Type").orEmpty()
             val status = resp.code
             if (status >= 400) {
@@ -79,7 +86,9 @@ class WebFetchTool : Tool {
             sb.append("URL: ").append(url).append('\n')
             sb.append("HTTP ").append(status).append(" · ")
                 .append(ctype.ifBlank { "未知类型" })
-                .append(" · ").append(body.length).append(" 字节\n")
+                .append(" · ").append(limit.bytesRead).append(" 字节")
+                .append(if (limit.truncated) "（响应过大，已按 ${limit.bytesRead} 字节上限截断）" else "")
+                .append('\n')
             if (asRaw) {
                 sb.append('\n').append(truncate(body, maxChars))
             } else {
@@ -89,6 +98,12 @@ class WebFetchTool : Tool {
             }
             sb.toString()
         }
+    }
+
+    /** 读响应体，硬上限 4MB（见 [dev.jishu.agent.core.BodyLimit]）。 */
+    private fun limitBody(resp: okhttp3.Response): dev.jishu.agent.core.BodyLimit.Result {
+        val src = resp.body?.byteStream() ?: return dev.jishu.agent.core.BodyLimit.Result("", false, 0)
+        return src.use { dev.jishu.agent.core.BodyLimit.read(it) }
     }
 
     private fun truncate(s: String, max: Int): String =
@@ -166,16 +181,14 @@ class HttpRequestTool : Tool {
 
     override val spec = ToolSpec(
         name = "http_request",
-        description = """发起一次 HTTP 请求，返回状态码、关键响应头和响应体。
-headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求体原文。
-限制：不保存 cookie 会话；需要登录态的流程要多次调用并手动传 token。""",
+        description = """发起 HTTP 请求，返回状态码、响应头和响应体。""",
         objectSchema(
             mapOf(
-                "url" to prop("string", "完整网址，必须是 http:// 或 https:// 开头"),
+                "url" to prop("string", "完整网址，http(s) 开头"),
                 "method" to prop("string", "请求方法", listOf("GET", "POST", "PUT", "DELETE", "PATCH")),
-                "headers" to prop("object", "请求头，JSON 对象"),
-                "body" to prop("string", "请求体原文（POST/PUT/PATCH 使用）"),
-                "max_chars" to prop("integer", "响应体最多返回多少字，默认 8000"),
+                "headers" to prop("object", "请求头 JSON 对象"),
+                "body" to prop("string", "请求体原文（POST/PUT/PATCH）"),
+                "max_chars" to prop("integer", "响应体字数上限，默认 8000"),
                 "timeout_sec" to prop("integer", "超时秒数，默认 45"),
             ),
             listOf("url"),
@@ -197,6 +210,9 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw ToolError("url 必须以 http:// 或 https:// 开头，收到的是：$url")
         }
+        // 本机/局域网地址默认拒绝，理由见 UrlGuard（提示注入可借 GET 探测本机管理端口）
+        val allowLocal = dev.jishu.agent.core.Prefs(rt.appCtx).allowLocalNet
+        UrlGuard.checkOrThrow(url, allowLocal)
         val method = args.optString("method", "GET").trim().uppercase()
         val maxChars = args.optInt("max_chars", 8000).coerceIn(200, 60000)
         val timeout = args.optInt("timeout_sec", 45).coerceIn(5, 120)
@@ -247,10 +263,14 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
             builder.header("User-Agent", "JiShu/0.7 (Android)")
         }
 
-        val client = http.newBuilder()
-            .readTimeout(timeout.toLong(), TimeUnit.SECONDS)
-            .callTimeout((timeout + 15).toLong(), TimeUnit.SECONDS)
-            .build()
+        // 重定向后的每一跳也要过地址守卫（入口检查只管初始 URL）
+        val client = UrlGuard.guardedClient(
+            http.newBuilder()
+                .readTimeout(timeout.toLong(), TimeUnit.SECONDS)
+                .callTimeout((timeout + 15).toLong(), TimeUnit.SECONDS)
+                .build(),
+            allowLocal,
+        )
 
         val t0 = System.currentTimeMillis()
         val resp = runCatching { client.newCall(builder.build()).execute() }
@@ -258,10 +278,20 @@ headers 传 JSON 对象（如 {"Authorization":"Bearer xxx"}），body 传请求
         val ms = System.currentTimeMillis() - t0
 
         resp.use { r ->
-            val raw = safe("http.body", "") { r.body?.string().orEmpty() }
+            // 有上限地读（4MB 硬顶）：旧实现 `r.body?.string()` 会把整份响应当内存读进来，
+            // 对方给一个超大响应就是一次 OOM。见 BodyLimit。
+            val limited = safe("http.body", dev.jishu.agent.core.BodyLimit.Result("", false, 0)) {
+                val src = r.body?.byteStream()
+                    ?: return@safe dev.jishu.agent.core.BodyLimit.Result("", false, 0)
+                src.use { dev.jishu.agent.core.BodyLimit.read(it) }
+            }
+            val raw = limited.text
             val sb = StringBuilder()
             sb.append(method).append(' ').append(url).append('\n')
             sb.append("状态：HTTP ").append(r.code).append(' ').append(r.message).append("（${ms}ms）\n")
+            if (limited.truncated) {
+                sb.append("（响应体超过 ${limited.bytesRead} 字节上限，只读了前 ${limited.bytesRead} 字节）\n")
+            }
 
             val interesting = listOf("content-type", "content-length", "location", "set-cookie", "date", "server")
             val picked = interesting.mapNotNull { k ->
@@ -294,14 +324,12 @@ class WebSearchTool : Tool {
 
     override val spec = ToolSpec(
         name = "web_search",
-        description = """网页搜索：输入关键词，返回一组搜索结果（标题、链接、摘要）。
-需要查最新资料、文档、报错含义、某个概念时先用它找到网址，再按需 web_fetch 抓详情。
-默认 DuckDuckGo（无需密钥）；也可传 endpoint 自定义。摘要由搜索引擎生成，关键结论建议 web_fetch 核实原文。""",
+        description = """网页搜索，返回标题/链接/摘要。""",
         schema = objectSchema(
             props = mapOf(
                 "query" to prop("string", "搜索关键词"),
-                "max_results" to prop("integer", "最多返回几条，默认 8，上限 20"),
-                "endpoint" to prop("string", "可选，自定义搜索端点模板，用 {q} 占位"),
+                "max_results" to prop("integer", "返回条数，默认 8，最大 20"),
+                "endpoint" to prop("string", "自定义搜索端点模板，{q} 占位"),
             ),
             required = listOf("query"),
         ),
@@ -314,6 +342,9 @@ class WebSearchTool : Tool {
         val maxResults = args.optInt("max_results", 8).coerceIn(1, 20)
         val endpoint = args.optString("endpoint").ifBlank { DEFAULT_ENDPOINT }
         val url = endpoint.replace("{q}", java.net.URLEncoder.encode(query, "UTF-8"))
+        // endpoint 是模型可传的参数，同样要过地址守卫（否则能拿它当任意 GET 的跳板）
+        val allowLocal = dev.jishu.agent.core.Prefs(rt.appCtx).allowLocalNet
+        UrlGuard.checkOrThrow(url, allowLocal)
 
         val req = Request.Builder()
             .url(url)
@@ -324,11 +355,15 @@ class WebSearchTool : Tool {
             .build()
 
         val body: String = try {
-            http.newCall(req).execute().use { resp ->
+            // 重定向后的每一跳也要过地址守卫（入口检查只管初始 URL）
+            UrlGuard.guardedClient(http, allowLocal).newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext "搜索失败：HTTP ${resp.code} ${resp.message}。可换 endpoint 或用 http_request 自查。"
                 }
-                resp.body?.string().orEmpty()
+                // 同样设硬上限：搜索结果页几 MB 已经很大了，再多基本都是异常
+                resp.body?.byteStream()?.use {
+                    dev.jishu.agent.core.BodyLimit.read(it, 2 * 1024 * 1024).text
+                }.orEmpty()
             }
         } catch (e: Exception) {
             return@withContext "搜索请求失败：${e.message ?: "网络错误"}。可换 endpoint、用 http_request，或稍后重试。"

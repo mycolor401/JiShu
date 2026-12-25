@@ -19,7 +19,11 @@ import dev.jishu.agent.core.ApprovalRequest
 import dev.jishu.agent.core.CrashGuard
 import dev.jishu.agent.core.AskBus
 import dev.jishu.agent.core.ChatMessage
+import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.decodeSessionBinding
+import dev.jishu.agent.core.encodeSessionBinding
+import dev.jishu.agent.core.resolveSessionProfile
 import dev.jishu.agent.core.COMPACT_NO_SAFE_CUT
 import dev.jishu.agent.core.COMPACT_TOO_FEW
 import dev.jishu.agent.runtime.Scheduler
@@ -36,6 +40,7 @@ import dev.jishu.agent.mcp.McpStatus
 import dev.jishu.agent.runtime.AndroidToolRuntime
 import dev.jishu.agent.store.SessionMeta
 import dev.jishu.agent.store.SessionRepo
+import dev.jishu.agent.store.SessionUsage
 import dev.jishu.agent.store.TeamRepo
 import dev.jishu.agent.store.TeamTask
 import dev.jishu.agent.tools.DispatchTeamTool
@@ -85,6 +90,10 @@ data class UiMessage(
     val toolArgs: String = "",
     /** 助手消息的思考耗时（毫秒）：思考块折叠时显示「想了 3.2 秒」 */
     val reasoningMs: Long = 0,
+    /** 落库时间（毫秒）；0 = 未落库（流式中）或老数据。轻点气泡展开的那行时间用它 */
+    val createdAt: Long = 0L,
+    /** 助手回复是哪个模型写的（短名）；空串 = 非助手消息或老数据 */
+    val model: String = "",
     /**
      * 本地系统提示行（不落库，只在当前进程内可见）。
      *
@@ -121,6 +130,9 @@ data class UiMessage(
 private var uiKeySeq = 0L
 private fun nextUiKey(): Long = ++uiKeySeq
 
+/** 插话（待发）气泡的 key 发号器：同样只在主线程取号。 */
+private var pendingKeySeq = 0L
+
 /**
  * 持久化消息 → 界面消息。返回 null 表示这条不该显示。
  *
@@ -128,10 +140,33 @@ private fun nextUiKey(): Long = ++uiKeySeq
  * 渲染出来就是一个空白气泡。
  */
 private fun ChatMessage.toUiMessage(): UiMessage? = when (role) {
-    Role.USER -> UiMessage(Role.USER, content, images = images, files = files, dbId = id)
-    Role.ASSISTANT -> if (content.isBlank()) null
-    else UiMessage(Role.ASSISTANT, content, reasoning = reasoning, reasoningMs = reasoningMs, dbId = id)
-    Role.TOOL -> UiMessage(Role.TOOL, content, toolName = toolName, toolOk = toolOk, ms = ms, dbId = id)
+    /*
+     * 引擎注入的「看图」消息（截图 / 生图产物）不渲染成用户气泡。
+     *
+     * 这类消息是引擎为了把画面交给视觉模型而自动写进库里的一条 Role.USER：
+     * 它没有用户真正说过的话，但重启后 reload → toUiMessage 会把库里每一行都重放，
+     * 于是屏幕上冒出一个绿色气泡说「这是刚才截取的屏幕画面」——用户看着就像自己发的。
+     * 现场反馈「退出再打开就自动出现一条不是我发的消息」正是这个。
+     *
+     * 直接丢弃：模型侧的那条消息仍在库里、仍会进上下文，只是不在界面上冒充用户发言。
+     * 图本身由工具结果卡里的 MediaArtifact 展示，用户在正好需要的位置还能看到。
+     */
+    Role.USER -> if (dev.jishu.agent.core.isInjectedImageNote(content)) null
+    else UiMessage(Role.USER, content, images = images, files = files, dbId = id, createdAt = createdAt)
+    /*
+     * 助手消息的取舍：**正文或思考任一非空就留下**。
+     *
+     * 旧条件是「正文为空就丢」，可调工具的中间轮几乎都是「只有思考 + tool_calls、
+     * 正文为空」（库里 2997 条助手消息中 1539 条如此）。它们被整条丢弃后，
+     * 重进会话就再也看不到那一轮的思考——用户看到的「有时候没有思考记录」就是它。
+     * 两者都空的才算空占位（纯工具轮次），仍然丢掉，否则会渲染成空白行。
+     */
+    Role.ASSISTANT -> if (content.isBlank() && reasoning.isBlank()) null
+    else UiMessage(
+        Role.ASSISTANT, content, reasoning = reasoning, reasoningMs = reasoningMs,
+        dbId = id, createdAt = createdAt, model = model,
+    )
+    Role.TOOL -> UiMessage(Role.TOOL, content, toolName = toolName, toolOk = toolOk, ms = ms, dbId = id, createdAt = createdAt)
     // 库里可能残留旧版本压缩写入的 SYSTEM 摘要行（v13 及以前是插进消息流的）。
     // 新版本摘要存在 sessions.compact_digest 上、不进消息流，但旧数据不能被当成
     // 「看不见的空白」吞掉——照常渲染成摘要卡片，用户至少知道这里曾经压过一次。
@@ -150,6 +185,8 @@ private data class Loaded(
     val upto: Long,
     val digest: String,
     val archived: Int,
+    /** 多版回答位置：userOrdinal → (当前第几版, 总版数)。单版的提问不在表里 */
+    val variantPos: Map<Int, Pair<Int, Int>> = emptyMap(),
 )
 
 /**
@@ -173,7 +210,9 @@ class AppState(val ctx: Context) {
      * 转发写法调用点完全一样（state.balance / state.refreshBalance()），
      * 且 State 对象本身可以在别处独立构造、单测。
      */
-    val balanceState = BalanceState(prefs, scope)
+    // lambda 延迟求值：构造到这里时 sessionModelId 还没赋初值，
+    // 传值会固化成「全局档案」；传 lambda 则每次查余额都现取本会话生效档案
+    val balanceState = BalanceState(prefs, scope, profileProvider = { effectiveProfile() })
 
 
     // 冷启动懒加载：ProotEnv/EngineLog/角色 seed 全是重活(解压 busybox、翻 assets、
@@ -212,19 +251,58 @@ class AppState(val ctx: Context) {
                         prefs.charactersJson = CharacterCard.listToJson(existing + missing)
                     }
                 }
+                // 内置写作角色卡（砚青 / 江照）：按 id 差集补齐，老用户升级也能拿到。
+                // 与专家库分开一次 runCatching：写卡灌失败不该连累专家库与技能预设。
+                runCatching {
+                    val existing = CharacterCard.listFromJson(prefs.charactersJson)
+                    val haveIds = existing.map { it.id }.toSet()
+                    val missingW = WriterPresets.loadAll(ctx).filter { it.id !in haveIds }
+                    if (missingW.isNotEmpty()) {
+                        prefs.charactersJson = CharacterCard.listToJson(existing + missingW)
+                    }
+                }
                 // 旧内置预设合并：早期 6 个硬编码预设与专家库正文重复，
                 // 现在正文只留专家库一份，老条目在这里迁走（必须在专家入库之后跑）
                 runCatching { migrateLegacyPresets() }
                 // 技能预设库：每次启动都按名补齐（assets 有、设备缺的写入；已有的不覆盖）。
                 // 不再挂在 presetSeeded 门闩后面 —— 那样后续版本新增的内置技能老用户永远拿不到。
                 SkillPresets.seed(ctx)
-                // seed 落盘后刷新内存态，否则角色页/群聊成员看到的是空库
+                // seed 落盘后刷新内存态，否则角色页看到的是空库
                 scope.launch(Dispatchers.Main) {
                     chars.replaceCharacters(CharacterCard.listFromJson(prefs.charactersJson))
                 }
             }
             // 上次脚本运行日志：扫 scripts/ 逐个解析，属于纯磁盘活，放 IO 协程补加载
             runCatching { loadLastScriptLog() }
+
+            // 配置能否真正落盘：启动时自检一次。
+            //
+            // 为什么必须查：SharedPreferences 写入失败是**静默**的（只在 logcat 打一行
+            // `E SharedPreferencesImpl: Couldn't rename file ...`，apply() 返回 void）。
+            // 实测踩过：jishu.xml 被外部进程改成 SELinux `unlabeled` 标签后，所有设置改完都丢，
+            // 界面一切正常、重启就还原，持续十二小时没人发现——用户以为是机枢自己的 bug。
+            // 这类故障必须显式告诉用户，否则「改了没生效」会被误判成功能坏了。
+            //
+            // 用 Toast 而不是 shell.notice：全项目没有任何地方渲染 notice（只赋值不展示），
+            // 写进去等于石沉大海。Toast 与设置页备份提示的做法一致。
+            runCatching {
+                val bad = prefs.diagnoseWriteFailure()
+                if (bad != null) {
+                    dev.jishu.agent.core.EngineLog.log("config", "WRITE_FAIL $bad")
+                    withContext(Dispatchers.Main) {
+                        android.widget.Toast.makeText(
+                            ctx,
+                            "配置保存失败：$bad",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+            }
+
+            // 配置快照：把当前 jishu.xml 存一份按日期的副本（保留最近 7 份）。
+            // 下次再遇到这类「配置被清空/标签损坏」的事故，至少有一份可回退的现场，
+            // 而不是像这次只能翻到十天前外人留下的 .bak。
+            runCatching { dev.jishu.agent.core.ConfigSnapshot.rotate(ctx) }
         }
     }
 
@@ -238,7 +316,8 @@ class AppState(val ctx: Context) {
     var themeConfig by mutableStateOf(
         ThemeConfig(
             prefs.themeDark, prefs.themeAccentArgb, prefs.themeRadiusScale, prefs.themeFontScale,
-            prefs.themeLineHeightScale, prefs.themeCodeFontScale,
+            prefs.themeLineHeightScale, prefs.themeCodeFontScale, prefs.themeGlassAlpha,
+            prefs.themeChatFontScale,
         )
     )
         private set
@@ -251,6 +330,41 @@ class AppState(val ctx: Context) {
         prefs.themeFontScale = cfg.fontScale
         prefs.themeLineHeightScale = cfg.lineHeightScale
         prefs.themeCodeFontScale = cfg.codeFontScale
+        prefs.themeGlassAlpha = cfg.glassAlpha
+        prefs.themeChatFontScale = cfg.chatFontScale
+    }
+
+    /**
+     * 栏板玻璃设置（镜像 prefs，Compose 可观察）。
+     * prefs 本身不触发重组，照 themeConfig 同款模式：state 镜像 + apply 写回。
+     */
+    var glassCfg by mutableStateOf(
+        dev.jishu.agent.core.GlassCfg(
+            top = prefs.glassTopBar,
+            chat = prefs.glassChatBar,
+            bottom = prefs.glassBottomBar,
+            alpha = prefs.glassBarAlpha,
+        )
+    )
+        private set
+
+    fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg) {
+        val c = cfg.copy(alpha = dev.jishu.agent.core.clampGlassAlpha(cfg.alpha))
+        glassCfg = c
+        prefs.glassTopBar = c.top
+        prefs.glassChatBar = c.chat
+        prefs.glassBottomBar = c.bottom
+        prefs.glassBarAlpha = c.alpha
+    }
+
+    /** 用户保存的自定义主题（序列化字符串，空串=未保存） */
+    var customThemePreset by mutableStateOf(prefs.themeCustomPreset)
+        private set
+
+    fun saveCustomThemePreset() {
+        val encoded = encodeThemeConfig(themeConfig)
+        customThemePreset = encoded
+        prefs.themeCustomPreset = encoded
     }
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
@@ -510,7 +624,7 @@ class AppState(val ctx: Context) {
 
     /* ---------------- 角色卡（模块四） ---------------- */
 
-    /** 角色与群聊领域（重构第 10 块，见 CharacterState.kt）。 */
+    /** 角色领域（重构第 10 块，见 CharacterState.kt）。 */
     val chars = CharacterState(prefs)
     fun importCharacters(json: String): Pair<Int, Int> = chars.importCharacters(json)
     fun exportCharacters(): String = chars.exportCharacters()
@@ -519,7 +633,7 @@ class AppState(val ctx: Context) {
     /**
      * 旧内置预设合并迁移：把早期 6 个硬编码预设换成对应的专家条目。
      *
-     * 为什么不能直接删：老用户可能已经把它设成会话角色、加进群聊、或调过启用/委派开关。
+     * 为什么不能直接删：老用户可能已经把它设成会话角色、或调过启用/委派开关。
      * 所以先把开关与绑定关系搬到新 id 上，再删旧条目；新条目不存在（用户自己删过专家）
      * 就整体跳过，绝不凭空删掉用户还在用的角色。
      *
@@ -541,24 +655,16 @@ class AppState(val ctx: Context) {
             val merged = expert.copy(
                 enabled = expert.enabled || legacy.enabled,
                 delegatable = expert.delegatable || legacy.delegatable,
-                // 会话/群聊绑定稍后统一改指向新 id，这里只搬开关
+                // 会话绑定稍后统一改指向新 id，这里只搬开关
             )
             val idx = list.indexOfFirst { it.id == expertId }
             list[idx] = merged
             list.removeAll { it.id == legacyId }
             changed = true
 
-            // 绑定关系改指向新 id：全局选用、会话、群聊成员、群聊消息发送者
+            // 绑定关系改指向新 id：全局选用、会话
             if (prefs.activeCharacterId == legacyId) prefs.activeCharacterId = expertId
             runCatching { repo.rebindCharacter(legacyId, expertId) }
-            runCatching {
-                val gs = GroupChat.listFromJson(prefs.groupsJson).map { g ->
-                    if (legacyId in g.characterIds) {
-                        g.copy(characterIds = g.characterIds.map { if (it == legacyId) expertId else it }.distinct())
-                    } else g
-                }
-                prefs.groupsJson = GroupChat.listToJson(gs)
-            }
         }
 
         if (changed) {
@@ -629,7 +735,13 @@ class AppState(val ctx: Context) {
                     }
                     when {
                         coreReady && missingBuild.isEmpty() -> buildEnvReady = true
-                        !coreReady && dev.jishu.agent.core.EnvInstallState.start(ctx, downloadUrl = prefs.envUrl(prefs.selectedEnvId).ifBlank { null }, stripComponents = linuxEnvById(prefs.selectedEnvId).stripComponents) -> buildEnv = true
+                        !coreReady && dev.jishu.agent.core.EnvInstallState.start(
+                            ctx,
+                            downloadUrl = prefs.envUrl(prefs.selectedEnvId).ifBlank { null },
+                            stripComponents = linuxEnvById(prefs.selectedEnvId).stripComponents,
+                            expectedSha256 = linuxEnvById(prefs.selectedEnvId).sha256,
+                            envId = prefs.selectedEnvId,
+                        ) -> buildEnv = true
                         coreReady && missingBuild.isNotEmpty() -> { setupBuildEnv(); buildEnvSetup = true }
                         else -> buildEnvMissing = missingBuild.ifEmpty { dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS }
                     }
@@ -662,192 +774,57 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /* ---------------- 群聊（模块五） ---------------- */
-
-    /** 群聊最近一次发言失败的提示；不写进 chars.groupMessages，避免污染下一轮 history。 */
-
-    private fun persistGroupMessages(groupId: String) = chars.persistGroupMessages(groupId)
-    fun activeGroup(): GroupChat? = chars.activeGroup()
-    fun createGroup(name: String, characterIds: List<String>, mode: String = "round", scenario: String = "") =
-        chars.createGroup(name, characterIds, mode, scenario)
 
     /**
-     * 群聊发言：用户说一句，多个角色依次接话（连发言）。
+     * 只切**本会话**的模型，不动全局默认。
      *
-     * 之前一次只回一个角色，"群聊"名不副实——没有互相接话的讨论感。
-     * 现在按调度模式生成本轮发言队列，逐位生成；后发言者的上下文里
-     * 包含前面角色本轮刚说的话，于是形成"你一句我一句"的群聊效果。
-     * 每条消息生成后立即落 UI + 持久化，下一位的 history 才能看到它。
-     */
-    fun groupSpeak(userText: String) {
-        val g = activeGroup() ?: return
-        if (chars.groupSpeaking || userText.isBlank()) return
-        val members = g.characterIds.mapNotNull { cid -> chars.characters.firstOrNull { it.id == cid } }
-        if (members.isEmpty()) return
-        chars.updateGroupMessages(chars.groupMessages + GroupMsg(true, "我", "🧑", userText))
-        persistGroupMessages(g.id)
-        chars.updateGroupSpeaking(true)
-        chars.updateGroupError(null)
-        scope.launch(Dispatchers.IO) {
-            // 选人失败也不能静默：直接告诉用户这一轮为什么没人说话
-            var queueErr: String? = null
-            val queue = runCatching { buildSpeakQueue(g, members, userText) }.getOrElse { e ->
-                Log.e("GroupChat", "buildSpeakQueue failed", e)
-                dev.jishu.agent.core.Safe.warn("group-queue", e)
-                queueErr = "选人失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim()
-                emptyList()
-            }
-            if (queue.isEmpty()) {
-                scope.launch(Dispatchers.Main) {
-                    chars.updateGroupError(queueErr ?: "本轮没有角色接话（可尝试 @某位角色，或换个说法）")
-                    chars.updateGroupSpeaking(false)
-                }
-                return@launch
-            }
-            Log.i("GroupChat", "speak start, queue=" + queue.map { it.name })
-            var lastErr: String? = null
-            for (speaker in queue) {
-                speakOnce(g, members, speaker)?.let { lastErr = it }
-            }
-            scope.launch(Dispatchers.Main) {
-                chars.updateGroupError(lastErr)
-                chars.updateGroupSpeaking(false)
-            }
-        }
-    }
-
-    /**
-     * 长按插话：只问某一个角色。用户消息也进历史(标注"追问")，
-     * 然后该角色单独回一条——不触发群聊连发，不打断群里的节奏。
-     */
-    fun groupAsk(characterId: String, userText: String) {
-        val g = activeGroup() ?: return
-        if (chars.groupSpeaking || userText.isBlank()) return
-        val speaker = chars.characters.firstOrNull { it.id == characterId } ?: return
-        val members = g.characterIds.mapNotNull { cid -> chars.characters.firstOrNull { it.id == cid } }
-        chars.updateGroupMessages(chars.groupMessages + GroupMsg(true, "我", "🧑", "追问 ${speaker.name}：$userText"))
-        persistGroupMessages(g.id)
-        chars.updateGroupSpeaking(true)
-        chars.updateGroupError(null)
-        scope.launch(Dispatchers.IO) {
-            val err = speakOnce(g, members, speaker)
-            scope.launch(Dispatchers.Main) {
-                chars.updateGroupError(err)
-                chars.updateGroupSpeaking(false)
-            }
-        }
-    }
-
-    /** 单次发言：一个角色基于当前群历史生成一条，落 UI + 持久化。speakOnce 之间串行调用。 */
-    private suspend fun speakOnce(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard): String? {
-        val sys = buildGroupSystem(g, chars, speaker)
-        val history = this.chars.groupMessages.filter { it.content.isNotBlank() }.map { m ->
-            if (m.isUser) ChatMessage(Role.USER, m.content)
-            else ChatMessage(Role.ASSISTANT, "${m.name}：${m.content}")
-        }
-        val msgs = listOf(ChatMessage(Role.SYSTEM, sys)) + history
-        val sb = StringBuilder()
-        // 失败不再静默：返回一句话给调用方落到群聊里，同时写 engine.log 留痕
-        var fail: String? = null
-        try {
-            dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
-                if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
-            }
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            Log.e("GroupChat", "stream failed for " + speaker.name, e)
-            dev.jishu.agent.core.Safe.warn("group-speak:${speaker.name}", e)
-            fail = "${speaker.name} 发言失败：${e.javaClass.simpleName} ${e.message ?: ""}".trim()
-        }
-        val reply = sb.toString().trim()
-        if (reply.isNotBlank()) {
-            val msg = GroupMsg(false, speaker.name, speaker.avatar, reply, speaker.id)
-            // join() 等主线程把消息落地，下一位的 history 才能读到这句
-            scope.launch(Dispatchers.Main) {
-                this@AppState.chars.updateGroupMessages(this@AppState.chars.groupMessages + msg)
-                persistGroupMessages(g.id)
-            }.join()
-        } else if (fail == null) {
-            // 流结束但一个字都没吐出来：同样是失败，别让用户以为角色「已读不回」
-            dev.jishu.agent.core.EngineLog.log("safe", "group-speak:${speaker.name} EMPTY_REPLY")
-            fail = "${speaker.name} 没有返回内容（回复为空）"
-        }
-        return fail
-    }
-
-    /** 本轮发言队列：谁先说、几个人接。smart 模式会先问模型"该谁接话"。 */
-    private suspend fun buildSpeakQueue(g: GroupChat, chars: List<CharacterCard>, userText: String): List<CharacterCard> {
-        return when (g.mode) {
-            "mention" -> GroupChatLogic.mentionPick(chars, userText)
-            "summary" -> chars // 圆桌：全员各一句
-            "smart" -> {
-                // 智能选人：先让模型判断这个话题跟谁最相关(只回角色名)，
-                // 命中则该角色+轮替下一位共 2 人；解析失败/调用失败静默回退轮替。
-                val picked = runCatching { pickSmartSpeaker(chars, userText) }.getOrNull()
-                if (picked != null) {
-                    val idx = chars.indexOfFirst { it.id == picked.id }
-                    listOf(picked, chars[(idx + 1) % chars.size]).distinctBy { it.id }
-                } else {
-                    roundQueue(chars)
-                }
-            }
-            else -> roundQueue(chars)
-        }.distinctBy { it.id }
-    }
-
-    /** 轮替队列：从上次最后发言者的下一位起，连发 2 人(成员只有 1 人时就 1 人)。 */
-    private fun roundQueue(chars: List<CharacterCard>): List<CharacterCard> =
-        GroupChatLogic.roundPick(chars, this.chars.groupMessages.lastOrNull { !it.isUser }?.characterId ?: "")
-
-    /** 问模型"这个话题谁接话最合适"，只回一个角色名；解析不出返回 null(调用方回退轮替)。 */
-    private suspend fun pickSmartSpeaker(chars: List<CharacterCard>, userText: String): CharacterCard? {
-        if (chars.isEmpty()) return null
-        val msgs = GroupChatLogic.smartPickerMessages(chars, userText)
-        val sb = StringBuilder()
-        try {
-            dev.jishu.agent.llm.OpenAiClient(prefs).stream(msgs, emptyList<dev.jishu.agent.core.ToolSpec>()).collect { ev ->
-                if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
-            }
-        } catch (_: Throwable) { return null }
-        return GroupChatLogic.matchSpeaker(chars, sb.toString())
-    }
-
-    /**
-     * 导出群聊为 Markdown，落 /sdcard/Download/JiShu-group-{群名}-{时间}.md。
-     * 返回文件路径(失败返回 null，由调用方 toast)。
-     */
-    fun exportGroupMarkdown(): String? {
-        val g = activeGroup() ?: return null
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
-        val md = GroupChatLogic.toMarkdown(g, chars.characters, chars.groupMessages)
-        return try {
-            val f = java.io.File("/sdcard/Download", "JiShu-group-${g.name}-$stamp.md")
-            f.parentFile?.mkdirs()
-            f.writeText(md)
-            f.absolutePath
-        } catch (e: Throwable) {
-            android.util.Log.e("GroupChat", "export failed", e)
-            null
-        }
-    }
-
-    private fun buildGroupSystem(g: GroupChat, chars: List<CharacterCard>, speaker: CharacterCard): String =
-        GroupChatLogic.buildSystem(g, chars, speaker)
-
-    /**
-     * 切到某个已保存的模型档案（对话页顶部直接切，不必跑设置页）。
+     * 对话页顶栏 chip 走这条：用户在某个会话里换模型，本意是「这个会话换个脑子」，
+     * 不是「以后所有会话都换成它」。旧实现顺手改了全局档案，导致切换一个会话
+     * 会把所有跟随全局的会话一起换掉——每会话独立模型就名存实亡了。
      *
-     * 两件事同时做：
-     *  1) 改全局当前档案 —— 新建的会话从这里继承默认模型；
-     *  2) 把这个选择绑到当前会话 —— 回头翻旧会话时，它仍用当时那个模型，不会被你后来换的模型改掉口径。
-     * 也就是「全局是默认值，会话是就近覆盖」。
+     * @param id    档案 id；传空串表示解绑，回到「跟随全局」
+     * @param model 这个档案下要用的模型名；空 = 用档案自己的默认模型。
+     *              编码成 `id|model` 存进绑定列（见 [encodeSessionBinding]），老数据纯 id 照常解析
      */
-    fun switchModel(id: String) {
+    fun switchSessionModel(id: String, model: String = "") {
+        val target = if (id.isBlank()) "" else encodeSessionBinding(id, model)
+        if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, target) }
+        sessionModelId = target
+        if (id.isNotBlank()) prefs.touchRecentProfile(id)
+        shell.bumpConfigVersion()
+        refreshSessions()
+    }
+
+    /**
+     * 改全局默认档案：影响所有「跟随全局」的会话，以及之后新建的会话。
+     *
+     * 与 [switchSessionModel] 分开之后，两条语义各自的入口都直白：
+     * 对话页 = 只改这个会话；设置页 / 弹窗里的「设为默认」= 改全局。
+     */
+    fun switchGlobalModel(id: String) {
+        if (id.isBlank()) return
         prefs.selectProfile(id)
         prefs.touchRecentProfile(id)
-        if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, id) }
-        sessionModelId = id
         shell.bumpConfigVersion()
+    }
+
+    /**
+     * 档案被删后清理所有指向它的会话绑定，并把当前会话的内存态一起纠正。
+     *
+     * 只改库不纠正 [sessionModelId] 会留下更隐蔽的问题：库里的绑定已经清空，
+     * 但当前会话的 chip 仍显示被删掉的模型名，直到重启或切会话才恢复——
+     * 这期间用户看到的模型名和实际发请求用的模型不是同一个。
+     *
+     * @return 受影响的会话数
+     */
+    fun clearProfileBindings(profileId: String): Int {
+        if (profileId.isBlank()) return 0
+        // 绑定列现在可能是 `id|model`：LIKE 'id|%' 把带子模型的一并清掉
+        val n = runCatching { repo.clearModelBinding(profileId) }.getOrDefault(0)
+        if (decodeSessionBinding(sessionModelId).first == profileId) sessionModelId = ""
+        shell.bumpConfigVersion()
+        refreshSessions()
+        return n
     }
 
     /**
@@ -861,15 +838,85 @@ class AppState(val ctx: Context) {
 
     private fun refreshSessionModel() {
         sessionModelId = runCatching { repo.sessionBindings(session.sessionId).modelProfile }.getOrDefault("")
+        refreshSessionUsage()
     }
 
-    /** 当前会话实际生效的模型名：优先会话绑定，绑定失效则回落到全局。 */
+    /**
+     * 本会话累计用量（token / 请求数）。
+     *
+     * 与全局账本的分工：全局那份回答「今天总共花了多少」，这份回答「**这个**会话花了多少」。
+     * 长任务烧几十万 token 时，全局数字分不清是哪个会话烧的，尤其团队子任务并行时更是如此。
+     *
+     * 缓存成状态字段而不是每次重组查库：副标题行在每次重组都要读它。
+     */
+    var sessionUsage by mutableStateOf(SessionUsage())
+        private set
+
+    /**
+     * 重读本会话用量。
+     *
+     * 调用时机：切会话/新建会话/冷启动恢复，以及每轮模型请求结束后。
+     * 查库是单行主键定位，代价可忽略；不必为此做防抖。
+     */
+    fun refreshSessionUsage() {
+        val sid = session.sessionId
+        sessionUsage = runCatching {
+            if (sid > 0) repo.sessionUsage(sid) else SessionUsage()
+        }.getOrDefault(SessionUsage())
+    }
+
+    /**
+     * 本会话的估算成本（元）；档案没填单价时返回 null。
+     *
+     * 返回 null 而不是 0.0：0 会被显示成「¥0.00」，用户会以为这一轮真的没花钱；
+     * null 让界面直接不显示成本，语义才是「算不出来」。
+     */
+    fun sessionCost(): Double? {
+        val prof = effectiveProfile()
+        if (!prof.hasPricing) return null
+        val u = sessionUsage
+        if (u.isEmpty) return null
+        return prof.estimateCost(u.promptTokens, u.completionTokens)
+    }
+
+    /**
+     * 当前会话**实际生效**的模型档案：会话绑定优先，空或档案已失效则回落全局。
+     *
+     * 与 [dev.jishu.agent.agent.AgentEngine.profileFor] 严格同口径——两处若不一致，
+     * 就会重现「界面按 A 判断能力、引擎实际用 B 发请求」这类鬼故事
+     * （图片开关误报、思考档位提示反了、余额查的是另一家）。
+     */
+    fun effectiveProfile(): ModelProfile {
+        return resolveSessionProfile(sessionModelId, prefs.profiles, prefs.activeProfile)
+    }
+
+    /**
+     * 当前会话实际生效的**模型名**（输入框那枚 chip 用）。
+     *
+     * 只给模型名，不带档案名。原先是 `档案名 · 模型名`（如 `MiniMax · MiniMax-M4`），
+     * 但模型名本身通常已经带着厂商信息，前面再挂一个档案名只是把同一件事说两遍，
+     * 还把 chip 挤掉一半宽度——`MiniMax · MiniMax-…` 后面真正有用的部分被省略号吃掉了。
+     * 「这个模型是哪家的」在点开的模型选择弹窗里一目了然（每行都有档案名与子模型清单），
+     * 不必在输入框里重复。
+     *
+     * 绑定串可能是 `id` 或 `id|model`（见 [encodeSessionBinding]）：先解出档案 id 再查，
+     * 绑了子模型时用子模型名，否则用档案的默认模型名；绑定失效则回落全局档案。
+     *
+     * 显示走 [dev.jishu.agent.core.ModelName.short]：去掉中转前缀、超长中间截断。
+     * **发请求用的仍是 `prof.model` 原值**，这里只影响文案。
+     */
     fun currentModelName(): String {
-        val id = sessionModelId
-        if (id.isNotBlank()) {
-            prefs.profiles.firstOrNull { it.id == id }?.let { return it.name }
-        }
-        return prefs.activeProfile.name
+        val p = if (sessionModelId.isNotBlank()) {
+            val (pid, m) = decodeSessionBinding(sessionModelId)
+            prefs.profiles.firstOrNull { it.id == pid }?.let { prof ->
+                // 绑了清单里的子模型就用它，否则用档案默认模型
+                return dev.jishu.agent.core.ModelName.short(
+                    if (m.isNotBlank() && m != prof.model) m else prof.model
+                )
+            }
+            null
+        } else null
+        return dev.jishu.agent.core.ModelName.short((p ?: prefs.activeProfile).model)
     }
 
     /** 设置思考等级：off / low / medium / high */
@@ -901,25 +948,27 @@ class AppState(val ctx: Context) {
             ReadTool(), WriteTool(), EditTool(), LsTool(), GlobTool(), GrepTool(), ProjectIndexTool(),
             DirectoryTreeTool(), ReadMultipleTool(), AskUserTool(),
             UiDumpTool(), UiActionTool(), ScreenshotTool(), BgTool(prefs),
-            UiFindTool(), UiStatusTool(), UiGuideTool(),
-            ClipGetTool(ctx), ClipSetTool(ctx),
-            MemoryTool(memory, MemoryTool.Mode.SAVE), MemoryTool(memory, MemoryTool.Mode.QUERY),
-            MemoryTool(memory, MemoryTool.Mode.LIST), MemoryTool(memory, MemoryTool.Mode.DELETE),
+            UiFindTool(), UiStatusTool(), UiGuideTool(), UiOcrTool(), VirtualDisplayTool(),
+            ClipTool(ctx), MemoryTool(memory),
             NotifyListTool(ctx), NotifyClearTool(),
             WebFetchTool(), HttpRequestTool(), WebSearchTool(),
             CalendarTool(ctx), UsageStatsTool(ctx),
             // 脚本库：一套点击流程存下来，以后一条命令重跑
-            ScriptListTool(), ScriptReadTool(), ScriptSaveTool(), ScriptRunTool(), ScriptDeleteTool(),
-            AppListTool(ctx), AppLaunchTool(ctx), AppStopTool(ctx), AppClearTool(ctx),
+            ScriptTool(),
+            AppTool(ctx),
             SkillListTool(), SkillReadTool(), NoteTool(),
             // 会话任务：多步骤指令的执行进度，落 DB，压缩/重启都不丢
-            TaskPlanTool(repo), TaskUpdateTool(repo), TaskListTool(repo),
+            TaskTool(repo),
+            // 会话历史检索：压缩后原文仍可查回（摘要没有的细节在这里）
+            HistoryTool(repo),
             // 自带构建管道：proot 二进制随 APK 打包，rootfs 在 /data/local/tmp
             EnvTool(ctx.applicationInfo.nativeLibraryDir),
             BuildTool(ctx.applicationInfo.nativeLibraryDir, repo, prefs.projectDir),
             // GitHub 远程辅：默认关，设置里开并配 token 才生效；push/pr 走人工审批
             GitTool(ctx.applicationInfo.nativeLibraryDir, prefs.githubStore, { prefs.githubEnabled }, repo),
             SysCtlTool(),
+            // 生图 / 生视频：走独立的媒体模型配置（设置 → 生图与生视频）
+            ImageGenTool(ctx, prefs), VideoGenTool(ctx, prefs),
         )
     )
 
@@ -984,21 +1033,39 @@ class AppState(val ctx: Context) {
      * 模型分档解析：CODE→强模型；TEST→中档；DOCS/RESEARCH→轻量。
      * 逐级回退：轻空→中、中空→强、强空→空串（引擎回退主对话当前模型）。
      * spec.model 非空（派遣确认里手动指定）时优先，仅本次生效。
+     *
+     * 返回的是**会话绑定串**（`id` 或 `id|子模型名`，见 [encodeSessionBinding]），
+     * 直接喂给 [dev.jishu.agent.store.SessionRepo.setSessionModel]，
+     * 引擎侧 [resolveSessionProfile] 负责解析——与主对话的会话绑定走同一条通路，
+     * 不必为团队模式另写一套模型选择逻辑。
      */
     private fun resolveTeamModel(type: String, manual: String = ""): String {
         if (manual.isNotBlank()) {
-            // 手动指定允许写模型名或档案 id：匹配到档案归一成 id；匹配不到（手打错名字）回退分档解析，
-            // 避免把非档案 id 写进会话导致引擎 profileFor 找不到又静默回退当前模型
-            val hit = prefs.profiles.firstOrNull { it.id == manual || it.model == manual || it.name == manual }
-            return hit?.id ?: ""
+            val raw = manual.trim()
+            // 1) 档案 id：直接用
+            prefs.profiles.firstOrNull { it.id == raw }?.let { return it.id }
+            // 2) 模型名（默认模型或清单里的子模型）：绑到那个档案并带上模型名，
+            //    这样同一个档案下换子模型也生效（以前只认档案默认模型）
+            prefs.profiles.firstOrNull { it.model == raw || raw in it.models }?.let { p ->
+                return encodeSessionBinding(p.id, if (raw == p.model) "" else raw)
+            }
+            // 3) 档案名：按默认模型用
+            prefs.profiles.firstOrNull { it.name == raw }?.let { return it.id }
+            // 4) 全都匹配不到（手打错名字）：回退分档解析。
+            //    绝不能把一个非档案 id 写进会话——引擎 profileFor 找不到会静默回退当前模型，
+            //    用户以为指定成功了，实际跑的是别的模型。
+            return tierModel(type)
         }
-        return when (type) {
-            TeamTask.TYPE_CODE -> prefs.teamModelStrong
-            TeamTask.TYPE_TEST -> prefs.teamModelMedium.ifBlank { prefs.teamModelStrong }
-            else -> prefs.teamModelLight
-                .ifBlank { prefs.teamModelMedium }
-                .ifBlank { prefs.teamModelStrong }
-        }
+        return tierModel(type)
+    }
+
+    /** 按任务类型取分档绑定串，逐级回退；全空返回空串（引擎回退主对话当前模型）。 */
+    private fun tierModel(type: String): String = when (type) {
+        TeamTask.TYPE_CODE -> prefs.teamModelStrong
+        TeamTask.TYPE_TEST -> prefs.teamModelMedium.ifBlank { prefs.teamModelStrong }
+        else -> prefs.teamModelLight
+            .ifBlank { prefs.teamModelMedium }
+            .ifBlank { prefs.teamModelStrong }
     }
 
     /**
@@ -1081,18 +1148,53 @@ class AppState(val ctx: Context) {
         val rt = runtime()
         val project = task.projectDir
         val workdir = worktreePathFor(project, task.branch)
-        val wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir)
-        // 分支已存在（打回重做的第二次及以后）：清掉旧 worktree 挂载再挂新的
-        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===") && task.retries > 0) {
+        /*
+         * 挂工作副本：首轮建分支，重试复用已有分支。
+         *
+         * 重试时分支一定还在（`git worktree remove` 只摘挂载、不删分支），
+         * 若还用 `-b` 会 `fatal: a branch named 'team/x' already exists`（实测 RC=255），
+         * 子 Agent 就会在不存在、或残留上一轮内容的目录里干活。
+         */
+        var wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir, createBranch = task.retries == 0)
+        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===")) {
+            // 老分支残留了挂载记录：先摘掉再挂（仍不新建分支）
             gitRepo.worktreeRemove(rt, project, workdir)
-            gitRepo.worktreeAdd(rt, project, task.branch, workdir)
+            wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir, createBranch = false)
+        }
+        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===")) {
+            // 挂不上就别让子 Agent 裸跑：没有隔离工作区的改动会落到主仓库，破坏前提
+            teamRepo.update(id) {
+                it.copy(
+                    status = TeamTask.STATUS_FAILED,
+                    result = "工作副本创建失败：${wr.stdout.take(300)}",
+                )
+            }
+            refreshTeamTasks()
+            return
         }
         teamRepo.update(id) { it.copy(workdir = workdir) }
 
         val outcome = teamRunner.runTask(task, task.modelId, task.branch, workdir)
         val brief = outcome.summary.take(2000)
         if (outcome.ok) {
-            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_REVIEWED, result = brief) }
+            /*
+             * 必须把 worktree 里的改动提交到任务分支，否则「合并」是空操作。
+             *
+             * 实测：worktree 里改了文件但没 commit，`git merge --no-ff team/x` 返回
+             * "Already up to date." 且 RC=0 —— 调用方据此判定成功、标记 MERGED、
+             * 然后 worktree remove --force 把改动连副本一起丢掉。用户看到「已合并」，
+             * 主分支一个字节都没变。这是静默的数据丢失。
+             */
+            val committed = withContext(Dispatchers.IO) {
+                runCatching { gitRepo.commitAllIfDirty(rt, workdir, "team(${task.id}): ${task.title}") }
+                    .getOrDefault(false)
+            }
+            teamRepo.update(id) {
+                it.copy(
+                    status = TeamTask.STATUS_REVIEWED,
+                    result = if (committed) brief else "$brief\n[提示] 工作副本提交失败，合并前请检查 git 状态",
+                )
+            }
         } else if (task.retries < prefs.teamMaxRetries) {
             // 回退重排：retries+1 重新排队（换不换模型由用户在看板决定，这里原样重试）
             teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1, result = "第 ${it.retries + 1} 次失败：${brief.take(300)}") }
@@ -1111,39 +1213,91 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /** 无损清理：删已终结（MERGED/FAILED/STOPPED）任务残留的 worktree + 分支，返回清理数。 */
+    /**
+     * 无损清理：删已终结（MERGED/FAILED/STOPPED）任务残留的 worktree + 分支，返回**真正清掉的分支数**。
+     *
+     * 计数只在分支确实删掉（含「本来就不存在」）时才加一：
+     * 原来的 `n++` 无条件执行，即使 worktreeRemove/deleteBranch 都失败也报「已清理 N 个」，
+     * 额度检查随后仍然拒绝派遣，用户看到的提示与实际状态自相矛盾。
+     */
     private fun teamCleanupStaleBranches(project: String): Int {
         val rt = runtime()
         var n = 0
         teamRepo.listByProject(project)
             .filter { it.status in setOf(TeamTask.STATUS_MERGED, TeamTask.STATUS_FAILED, TeamTask.STATUS_STOPPED) }
             .forEach { t ->
-                if (t.branch.isBlank()) return@forEach
-                if (t.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, project, t.workdir) }
-                runCatching { gitRepo.deleteBranch(rt, project, t.branch) }
-                n++
+                if (t.workdir.isNotBlank()) {
+                    runCatching { gitRepo.worktreeRemove(rt, project, t.workdir) }
+                }
+                if (t.branch.isNotBlank()) {
+                    val r = runCatching { gitRepo.deleteBranch(rt, project, t.branch) }.getOrNull()
+                    val gone = r != null && (r.code == 0 || r.stdout.contains("===GIT_RC=0==="))
+                    if (gone) n++
+                }
             }
         return n
     }
 
-    /** 审查合并：把任务分支合并进主工作区（--no-ff 保留任务轨迹），成功后释放分支。 */
+    /**
+     * 审查合并：把任务分支合并进主工作区（--no-ff 保留任务轨迹），成功后释放分支。
+     *
+     * 和 [mergeCurrentToMain] 保持同一套保护，三件事：
+     *  1. `gitBusy` 防重入——两个任务同时点合并会互相踩主仓库索引；
+     *  2. 先跑 [GitRepo.mergeCheck] 只读预检——有冲突就根本不碰 main，
+     *     否则会把用户的主仓库留在冲突中间态（MERGE_HEAD 存在、文件带冲突标记），
+     *     下一次任何 git 操作都会莫名其妙失败；
+     *  3. 合并前先把工作副本的未提交改动提交到任务分支（见 [GitRepo.commitAllIfDirty]），
+     *     否则 merge 是空操作、改动被丢弃。
+     */
     fun mergeTeamTask(id: String) {
+        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
+        git.gitBusy = true
         scope.launch {
-            val task = teamRepo.get(id) ?: return@launch
-            val rt = runtime()
-            val m = withContext(Dispatchers.IO) { gitRepo.merge(rt, task.projectDir, task.branch, "merge: ${task.title}") }
-            if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
-                teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
-                if (task.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
-                runCatching { gitRepo.deleteBranch(rt, task.projectDir, task.branch) }
-                shell.notice = "已合并「${task.title}」到主对话"
-            } else {
-                shell.notice = "合并「${task.title}」失败/有冲突：${(m.stderr.ifBlank { m.stdout }).take(200)}"
-                // 把冲突文件列表捞出来，看板才能给"用我的/用它的"辅助解决
-                loadTeamConflicts(task.id, task.projectDir, task.branch)
+            try {
+                val task = withContext(Dispatchers.IO) { teamRepo.get(id) } ?: return@launch
+                val rt = runtime()
+                val project = task.projectDir
+
+                // 1) 先提交工作副本里还没提交的改动
+                if (task.workdir.isNotBlank()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { gitRepo.commitAllIfDirty(rt, task.workdir, "team(${task.id}): ${task.title}") }
+                    }
+                }
+
+                // 2) 只读预检
+                val chk = withContext(Dispatchers.IO) { gitRepo.mergeCheck(rt, project, task.branch) }
+                when (chk.code) {
+                    0 -> {
+                        // 3) 真正合并
+                        val m = withContext(Dispatchers.IO) {
+                            gitRepo.merge(rt, project, task.branch, "merge: ${task.title}")
+                        }
+                        if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
+                            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
+                            if (task.workdir.isNotBlank()) {
+                                runCatching { gitRepo.worktreeRemove(rt, project, task.workdir) }
+                            }
+                            runCatching { gitRepo.deleteBranch(rt, project, task.branch) }
+                            shell.notice = "已合并「${task.title}」到主对话"
+                        } else {
+                            shell.notice = "合并「${task.title}」失败：${m.stdout.substringBefore("===GIT_RC=").take(200)}"
+                        }
+                    }
+                    1 -> {
+                        // 有冲突：预检已 abort，主仓库干净。把冲突清单捞出来给看板
+                        shell.notice = "「${task.title}」与主对话有冲突，未改动主仓库"
+                        withContext(Dispatchers.IO) { loadTeamConflictsNow(task.id, project, task.branch) }
+                    }
+                    else -> shell.notice = "合并预检失败：${chk.stdout.substringBefore("===GIT_RC=").take(200)}"
+                }
+            } catch (e: Exception) {
+                shell.notice = "合并出错：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                git.gitBusy = false
+                refreshTeamTasks()
+                refreshGitStatus()
             }
-            refreshTeamTasks()
-            refreshGitStatus()
         }
     }
 
@@ -1184,15 +1338,24 @@ class AppState(val ctx: Context) {
 
     /** 读当前冲突文件列表(git diff --name-only --diff-filter=U)，有冲突则落 teamConflict。 */
     fun loadTeamConflicts(taskId: String, projectDir: String, branch: String) {
-        scope.launch {
-            val files = withContext(Dispatchers.IO) {
-                val rt = runtime()
-                val out = runCatching { gitRepo.conflictFiles(rt, projectDir) }.getOrNull()
-                out?.stdout?.substringBefore("===GIT_RC=")?.lines()?.map { it.trim() }
-                    ?.filter { it.isNotEmpty() }.orEmpty()
-            }
-            teamConflict = if (files.isEmpty()) null else TeamConflict(taskId, projectDir, branch, files)
+        scope.launch { loadTeamConflictsNow(taskId, projectDir, branch) }
+    }
+
+    /**
+     * [loadTeamConflicts] 的挂起版：已在 IO/协程里时直接 await，不用再套一层 launch。
+     *
+     * 为什么需要：mergeTeamTask 现在全程持 gitBusy，如果在里面调 `loadTeamConflicts`
+     * （内部再 launch 一个协程），外层 finally 会先把 gitBusy 放开、刷新列表，
+     * 内层才把 teamConflict 写进去——看板会出现「提示有冲突但冲突面板空一拍」的闪。
+     */
+    private suspend fun loadTeamConflictsNow(taskId: String, projectDir: String, branch: String) {
+        val files = withContext(Dispatchers.IO) {
+            val rt = runtime()
+            val out = runCatching { gitRepo.conflictFiles(rt, projectDir) }.getOrNull()
+            out?.stdout?.substringBefore("===GIT_RC=")?.lines()?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }.orEmpty()
         }
+        teamConflict = if (files.isEmpty()) null else TeamConflict(taskId, projectDir, branch, files)
     }
 
     /** 某个冲突文件的三方内容：base(:1) / ours(:2) / theirs(:3)，回调用 (base, ours, theirs)。 */
@@ -1240,9 +1403,31 @@ class AppState(val ctx: Context) {
     }
 
     /** 停单个任务：取消协程（排队中的也能停），状态落 STOPPED，分支留给看板清理。 */
+    /**
+     * 停单个任务：取消协程（排队中的也能停），状态落 STOPPED。
+     *
+     * 同时把工作副本提交并卸载，只留分支。
+     *
+     * 为什么不能只改状态就完事：`activeBranchCount` 只算 PENDING/RUNNING/REVIEWED，
+     * 所以 STOPPED 任务不占分支额度——但也因此永远不会被派遣前的自动清理碰到，
+     * 它的 worktree（一整份项目副本，几十到几百 MB）会一直躺在磁盘上，
+     * 直到用户某次派遣超额才被顺手清掉。停得越多，占得越多。
+     *
+     * 保留分支、删掉副本：分支只是一个 ref（几十字节），且里面可能有子 Agent
+     * 已经跑出来的部分成果，用户还想看/想合的话仍在；而 worktree 才是吃盘的。
+     * 提交一次再做，是为了让「停之前已经改好的东西」不随副本一起消失。
+     */
     fun stopTeamTask(id: String) {
         teamJobs.remove(id)?.cancel()
         teamRepo.update(id) { it.copy(status = TeamTask.STATUS_STOPPED) }
+        val task = teamRepo.get(id)
+        if (task != null && task.workdir.isNotBlank()) {
+            val rt = runtime()
+            runCatching { gitRepo.commitAllIfDirty(rt, task.workdir, "team(${task.id}): 停止前快照") }
+            runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
+            // 副本没了，把 workdir 字段清掉：否则后续清理会对着一个不存在的路径再摘一次
+            teamRepo.update(id) { it.copy(workdir = "") }
+        }
         refreshTeamTasks()
     }
 
@@ -1281,13 +1466,19 @@ class AppState(val ctx: Context) {
      */
     /** 输入区领域（重构第 5 块，见 ComposerState.kt）：草稿、附件、分享。 */
     val composer = ComposerState()
+    // 终端：TerminalState 与列表滚动 state 都提升到 AppState。
+    // 之前在 TerminalScreen 里用 remember，切 tab 组合销毁就重建：历史清空、位置回顶；
+    // 而 LaunchedEffect(lines.size) 在重新进入组合时必跑一次，把列表 animate 到底部 ——
+    // 表现就是「终端页切来切去自己会动」。提升后历史与位置都随 AppState 存活。
+    val terminal = TerminalState({ runtime() }, prefs.useRootByDefault)
+    val terminalList = LazyListState()
     // 各页主滚动 state：提升到 AppState，切 tab / 页内返回(如角色详情返回列表)时
     // 页 Composable 销毁重建，用同一个 state 实例就能恢复滚动位置，不再回顶/跳一下
     // (原来 remember 在页内，销毁即丢)。只放"页面主滚动"；对话框/思考块/限高块内的
     // 子滚动是临时态，不提。对话页 listState 按需求不动(随停看历史不被拉)。
     val charsList = LazyListState()
     val settingsScroll = ScrollState(0)
-    // 能力/脚本/对话页主滚动 state 同理提升(终端/群聊消息流有 auto-scroll，按需求不碰)。
+    // 能力/脚本/对话页主滚动 state 同理提升(终端消息流有 auto-scroll，按需求不碰)。
     // 对话页 listState 用法全部是"读/操作同一实例"，换成 AppState 实例后逻辑一行不改，
     // 只是跨 tab 保持位置，正好修"回对话页跳一下"，不破坏随停不被拉。
     val toolsList = LazyListState()
@@ -1306,10 +1497,20 @@ class AppState(val ctx: Context) {
     /**
      * 回合执行领域（重构第 2 步，见 TurnState.kt）。17 个字段整体迁出。
      *
-     * 调用点改成 `state.turn.xxx`：不写转发是为了避免 50 行 get/set 样板，
-     * 也避免 AppState 里出现两处真相。
+     * **按会话各存一份**：从前是全局一份，切到 B 会话时还在跑的 A 的
+     * runningTool / 轮次进度 / 起始时间要么被清掉（切回来就「长命令丢了、
+     * 副标题不显示第几轮和时长」），要么原样挂在 B 的界面上（串台）。
+     * 两种错法来自同一个根因——「一轮的状态属于哪个会话」这件事只有一个答案：
+     * 它属于跑它的那个会话。所以这里用 sessionId 分桶，`turn` 永远指向
+     * 当前会话那一份，切会话等于换一份看。
      */
-    val turn = TurnState(scope)
+    private val turnBySession = java.util.concurrent.ConcurrentHashMap<Long, TurnState>()
+
+    /** 取某个会话的回合状态（没有就建一个空的） */
+    fun turnFor(sid: Long): TurnState = turnBySession.getOrPut(sid) { TurnState(scope) }
+
+    /** 当前会话的回合状态 */
+    val turn: TurnState get() = turnFor(session.sessionId)
 
     /**
      * 会话内容正在加载（冷启动 / 切会话）。
@@ -1530,70 +1731,247 @@ class AppState(val ctx: Context) {
     /** 当前会话的回合协程 */
     private val job: Job? get() = runningJobs[session.sessionId]
 
-    /** busy 由「当前会话是否有活跃回合」推导，切会话后界面状态自动跟着变 */
-    private fun syncBusy() {
-        turn.busy = runningJobs[session.sessionId]?.isActive == true
+    /**
+     * 正在跑回合的会话 id 列表（总览页用）。
+     * runningJobs 是 mutableStateMapOf，读 keys 会被 Compose 订阅，回合起止自动重组。
+     */
+    fun busySessions(): List<Long> = runningJobs.keys.toList()
+
+    /* ---------------- 自动返航（回合结束时，被工具带离机枢就回对话页） ---------------- */
+
+    /**
+     * 本回合里机枢被工具带离过前台、且还没回来。
+     *
+     * 只在回合结束（或弹审批/提问）时用它决定要不要返航，中途一律不动：
+     * 连续操作同一个 App（点开微信→找联系人→发消息）中途被拉回来，
+     * 后续点击就全落在机枢自己界面上，那一轮白跑。
+     */
+    private val leftThisTurn = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
+
+    /**
+     * 这个工具调用会不会把界面带离机枢。
+     *
+     * 只认「机枢自己把别的 App / 页面拉到前台」的动作，而且必须在参数里看得见；
+     * 用户自己切走、或跑一条根本不碰界面的长命令，都不算——
+     * 否则用户正在别处看东西会被硬抢回来。
+     */
+    private fun leavesForeground(name: String, argsPreview: String): Boolean = when (name) {
+        "app" -> argsPreview.contains("launch")
+        "ui_action" -> listOf("open_app", "home", "recents", "notifications", "lock")
+            .any { argsPreview.contains(it) }
+        "sh", "sys_ctl" -> argsPreview.contains("am start") || argsPreview.contains("monkey ")
+        // 脚本正文 previewOf 看不到（它只给 action=run），run 干的就是界面自动化，按会离开处理
+        "script" -> argsPreview.contains("run")
+        "ui_guide" -> true
+        "vdisplay" -> argsPreview.contains("launch")
+        else -> false
+    }
+
+    /** 上一次发起返航的时间戳：审批、提问、回合结束连着来时只回一次，别叠着抢前台。 */
+    private var lastReturnAt = 0L
+
+    /**
+     * 回到对话页：机枢不在前台时把它拉回前台，并把 App 内的页面切回对话页。
+     *
+     * 机枢已经在前台就什么都不做：用户此刻正在看界面，不该被强行切页。
+     */
+    private fun returnToChat(reason: String) {
+        if (!prefs.autoReturnToChat) return
+        if (dev.jishu.agent.core.CapsuleBus.isForeground()) return
+        val now = System.currentTimeMillis()
+        if (now - lastReturnAt < 800) return
+        lastReturnAt = now
+        shell.tabRequest = 0
+        dev.jishu.agent.core.EngineLog.log("return", "auto return to chat: $reason")
+        scope.launch {
+            // 先用 App 自己的 startActivity：有悬浮窗权限时后台启动是豁免的，不需要 root。
+            runCatching {
+                ctx.startActivity(
+                    android.content.Intent(ctx, dev.jishu.agent.MainActivity::class.java)
+                        .addFlags(
+                            android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        )
+                )
+            }
+            delay(500)
+            if (dev.jishu.agent.core.CapsuleBus.isForeground()) return@launch
+            // 还拉不回来就走 root 的 am start：实测 App 自身 uid 会被后台启动限制拦掉，root 不会。
+            val o = withContext(Dispatchers.IO) {
+                runCatching {
+                    runtime().shell("am start -n ${ctx.packageName}/.MainActivity", true, 10, null)
+                }.getOrNull()
+            }
+            if (o == null || o.code != 0) {
+                dev.jishu.agent.core.EngineLog.log(
+                    "return",
+                    "bring to front failed: " +
+                        (o?.let { (it.stdout + it.stderr).trim().take(200) } ?: "shell 异常")
+                )
+            }
+        }
+    }
+
+    /** 清掉某个会话的返航记账（回合开始 / 手动停止时调）。 */
+    private fun clearReturnState(sid: Long) {
+        leftThisTurn.remove(sid)
     }
 
     /**
-     * 忙时排队队列。
+     * 忙时排队队列，**按会话分开**。
      *
      * 背景：旧版 send() 在 busy 时直接 return，用户消息被静默丢弃——
      *  Agent 跑一个 5 分钟命令期间发的任何话都凭空消失，连提示都没有。
+     * 现在 busy 时入队，当前回合跑完自动取下一条接着跑。
      *
-     * 现在改成：busy 时消息进这个队列，当前回合结束后自动取下一条接着跑。
-     * 用 ConcurrentLinkedQueue 是因为 finally 续跑逻辑在 IO 线程读、
-     * send() 在主线程写，两边会并发碰这个队列。
+     * 为什么必须按会话：旧版是一条全局队列，A 会话里插的话在切到 B 会话之后
+     * 仍挂在 B 的气泡区最底下（用户实测的「切了会话还显示在运行会话的内容」），
+     * 而且 A 回合结束时 finally 里那句 drainPending 会把队列抽进**当时正在看的**会话。
+     * 每个会话各一条队列之后：谁的话回谁那儿、由谁自己的回合续跑。
      */
-    private val pendingMessages = java.util.concurrent.ConcurrentLinkedQueue<PendingMsg>()
+    private val pendingBySession =
+        java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ConcurrentLinkedQueue<PendingMsg>>()
+
+    private fun pendingQueue(sid: Long): java.util.concurrent.ConcurrentLinkedQueue<PendingMsg> =
+        pendingBySession.getOrPut(sid) { java.util.concurrent.ConcurrentLinkedQueue() }
 
     /**
-     * pendingMessages 的 UI 镜像（Compose 可观察）。
-     * 以 _pendingUi 为权威、pendingMessages 作线程安全的续跑来源，
-     * 二者由 rebuildPendingFromUi() 保持同步：入队 / 删除 / 清空 / 接续都先动 _pendingUi 再重建。
+     * 待发队列的 UI 镜像（Compose 可观察），同样按会话存。
+     *
+     * 读的是**当前会话**那一份：切走时自动换成那份（通常为空），
+     * 上一个会话的插话气泡不会跟着飘过来。
      */
-    private val _pendingUi = mutableStateListOf<PendingMsg>()
-    val pendingUi: List<PendingMsg> get() = _pendingUi
+    private val pendingUiBySession = mutableStateMapOf<Long, List<PendingMsg>>()
+    val pendingUi: List<PendingMsg> get() = pendingUiBySession[session.sessionId] ?: emptyList()
 
-    /** 排队中的一条待发送消息。 */
-    data class PendingMsg(val text: String, val images: List<String> = emptyList())
+    /** 把某个会话的待发队列镜像进 Compose 状态（改完队列必须调一次）。 */
+    private fun syncPendingUi(sid: Long) {
+        pendingUiBySession[sid] = pendingQueue(sid).toList()
+    }
 
-    /** 入队一条待发消息（UI 镜像 + 线程安全队列同步）。 */
+    /**
+     * 排队中的一条待发送消息（插话）。
+     *
+     * [key] 用于 LazyColumn 稳定标识：这条气泡会在队列里停留一段时间，
+     * 期间可能前面还有别的插话被撤回，用下标做 key 会让状态串台。
+     */
+    data class PendingMsg(
+        val text: String,
+        val images: List<String> = emptyList(),
+        val files: List<dev.jishu.agent.core.Attachment> = emptyList(),
+        val key: Long = ++pendingKeySeq,
+        /**
+         * 这条当初用什么方式发的：INTERJECT = 推到引擎插话总线，「下一步生效」；
+         * QUEUE = 只入队，等当前回合完全跑完才作为一个新回合发出去。
+         * 界面据此显示不同提示（「下一步生效」/「本轮结束后发送」）。
+         */
+        val mode: dev.jishu.agent.core.SendMode = dev.jishu.agent.core.SendMode.INTERJECT,
+    )
+
+    /**
+     * 入队一条待发消息（队列 + UI 镜像 + 按模式决定是否推引擎插话总线）。
+     *
+     * 只有 [SendMode.INTERJECT] 才推总线：那条通道的语义是「下一步生效」——
+     * 引擎每一轮迭代边界 poll 一次，取到就当成正式用户消息写进历史。
+     * [SendMode.QUEUE] 刻意不推：它要的是「这轮跑完再发」，
+     * 推进总线就等于插进当前任务，语义就变成插话了。
+     */
     private fun enqueuePending(m: PendingMsg) {
-        _pendingUi.add(m)
-        rebuildPendingFromUi()
+        val sid = session.sessionId
+        pendingQueue(sid).add(m)
+        syncPendingUi(sid)
+        if (m.mode == dev.jishu.agent.core.SendMode.INTERJECT) {
+            /*
+             * 同时推进引擎的插话总线。
+             *
+             * 这一步是「下一步生效」真正生效的关键：AgentEngine.run() 是几十轮的大循环，
+             * 只在 AppState 的 finally 里 drain 的话，任务不结束插话就一直不生效。
+             * 引擎每进入新一轮会 poll 这个 bus，取到就作为一条正式用户消息写进历史。
+             */
+            dev.jishu.agent.core.PendingInjectBus.push(sid, m.text)
+        }
     }
 
-    /** 以 _pendingUi 为权威重建 pendingMessages。 */
-    private fun rebuildPendingFromUi() {
-        pendingMessages.clear()
-        pendingMessages.addAll(_pendingUi)
+    /**
+     * 引擎已把某条插话注入进任务（收到 AgentEvent.UserInjected）：
+     * 把待发队列里那条转成正式用户消息，并从队列移除。
+     *
+     * 按文本匹配移除而不是按下标：引擎侧只带回了文本，
+     * 而待发队列里可能同时有多条，按下标删会删错人。
+     */
+    private fun confirmInjected(text: String, sid: Long) {
+        val q = pendingQueue(sid)
+        val m = q.firstOrNull { it.text == text } ?: return
+        q.remove(m)
+        syncPendingUi(sid)
+        // 半透明气泡撤掉，换成一条正常的用户气泡：用户能确认「这句话已经被看到」。
+        // 写进当前消息流的前提是「这个会话正被看着」——否则那是串台。
+        if (sid == session.sessionId) {
+            session.messages.add(
+                UiMessage(
+                    Role.USER, m.text, images = m.images, files = m.files,
+                    createdAt = System.currentTimeMillis(),
+                )
+            )
+        }
+        refreshSessions()
     }
 
-    /** 清空待发队列（UI 镜像 + 线程安全队列同步）。 */
+    /**
+     * 让某条排队中的插话「立即发送」：掐断当前回合，这条马上生效。
+     *
+     * 对应气泡下方那个「立即发送」按钮。语义与「继续排队」相反：
+     * 走 [dev.jishu.agent.core.SendMode.INTERRUPT]，所以这一轮已跑的步骤会作废。
+     */
+    fun sendPendingNow(index: Int) {
+        val m = pendingUi.getOrNull(index) ?: return
+        removePending(index)
+        shell.followBottom = true
+        send(
+            m.text,
+            m.files + m.images.map { p ->
+                dev.jishu.agent.core.Attachment(p, java.io.File(p).name, true, java.io.File(p).length())
+            },
+            mode = dev.jishu.agent.core.SendMode.INTERRUPT,
+        )
+    }
+
+    /** 清空当前会话的待发队列（队列 + UI 镜像 + 引擎插话总线三处一起清）。 */
     private fun syncClearPending() {
-        _pendingUi.clear()
-        rebuildPendingFromUi()
+        val sid = session.sessionId
+        pendingQueue(sid).clear()
+        syncPendingUi(sid)
+        // 双轨同步：入队时往 PendingInjectBus 也推了一份，清空必须一起清。
+        // 否则引擎下一轮边界还会 poll 到已清空的话，当成正式用户消息注入，
+        // 表现就是「界面上清空了，模型却还能看见」。
+        dev.jishu.agent.core.PendingInjectBus.clear(sid)
     }
 
-    /** 删除队列里第 [index] 条待发消息。 */
+    /** 删除当前会话队列里第 [index] 条待发消息（撤回 / 取回 / 立即发送都走这里）。 */
     fun removePending(index: Int) {
-        if (index !in _pendingUi.indices) return
-        _pendingUi.removeAt(index)
-        rebuildPendingFromUi()
+        val sid = session.sessionId
+        val q = pendingQueue(sid)
+        val removed = q.toList().getOrNull(index) ?: return
+        q.remove(removed)
+        syncPendingUi(sid)
+        // 双轨同步：必须把它从引擎插话总线里一起摘掉。
+        // 漏了这步时，用户撤回/取回后引擎下一轮仍会 poll 到这条并注入历史，
+        // 模型就还能"看见"用户已经撤回了的话（用户实测的 bug）。
+        // drainPending 里已有同样的 removeFirst，这里补上撤回/取回/立即发送三条路径。
+        dev.jishu.agent.core.PendingInjectBus.removeFirst(sid, removed.text)
     }
 
     /** 把第 [index] 条待发消息取回输入框继续编辑（从队列移除）。 */
     fun recallPending(index: Int) {
-        val m = _pendingUi.getOrNull(index) ?: return
+        val m = pendingUi.getOrNull(index) ?: return
         removePending(index)
         composer.draftRequest = m.text
         shell.notice = "已取回待发消息，可继续编辑"
     }
 
-    /** 清空整条待发队列。 */
+    /** 清空当前会话的待发队列。 */
     fun clearPending() {
-        if (_pendingUi.isEmpty()) return
+        if (pendingUi.isEmpty()) return
         syncClearPending()
         shell.notice = "已清空待发队列"
     }
@@ -1609,7 +1987,11 @@ class AppState(val ctx: Context) {
         scope.launch {
             val boot = withContext(Dispatchers.IO) {
                 runCatching {
-                    val sid = repo.latestSessionId()
+                    // 优先恢复「上次停留」的会话，而不是「最近更新」的那个：
+                    // 切到旧会话后回桌面、进程被回收，重开时按 updated_at 会跳到别的会话。
+                    val remembered = prefs.lastSessionId
+                    val sid = (if (remembered > 0 && repo.sessionExists(remembered)) remembered else null)
+                        ?: repo.latestSessionId()
                         ?: repo.createSession("第一个会话", branch = "main", workdir = prefs.projectDir)
                     // 角色 + 模型档案一次查出：原来这里分两条 SELECT，冷启动多一趟游标往返
                     val binds = repo.sessionBindings(sid)
@@ -1628,10 +2010,22 @@ class AppState(val ctx: Context) {
                 // 这时绝不能拿旧的启动结果把他的选择盖掉。
                 if (session.sessionId != 0L) return@withContext
                 session.open(b.first)
+                // 记住「真实停留」的会话：早先只读不写，lastSessionId 恒为 0，
+                // 启动永远回退到 latestSessionId()，多会话时切到旧会话重开就被顶回最新那个。
+                prefs.lastSessionId = b.first
+                // 冷启动同样按阅读位置落点：上次停在中间就回到原处，否则跳底。
+                val memo = prefs.scrollPosOf(b.first)
+                if (memo != null) {
+                    shell.requestRestoreScroll(b.first, memo.first, memo.second)
+                } else {
+                    shell.jumpToBottomSessionId = b.first
+                }
                 // 恢复会话也要把绑定的角色同步给引擎：否则从启动/重启恢复进来的会话
                 // currentCharacterId 是空的，角色人设拼不进系统提示，机枢用默认身份回。
                 engine.currentCharacterId = b.second
                 sessionModelId = b.third
+                // 冷启动恢复的会话也要带上它自己的用量，否则副标题会先显示 0 再跳变
+                refreshSessionUsage()
                 syncSessionCharacterName()
                 loading = false
                 reload()
@@ -1645,6 +2039,8 @@ class AppState(val ctx: Context) {
         scope.launch(Dispatchers.IO) { ensureProjectInited() }
         // 升级/清后台后系统可能丢掉闹钟，进应用时补排一次
         runCatching { Scheduler.rescheduleAll(ctx) }
+        // 自动化规则与每日简报的闹钟同样补排（与定时任务同一套骨架，id 空间独立）
+        runCatching { dev.jishu.agent.runtime.RuleEngine.rescheduleAll(ctx) }
         if (prefs.mcpServers.any { it.enabled && it.url.isNotBlank() }) refreshMcp()
         // 启动维护（IO 线程，不拖慢首屏）：
         // 1) 历史 null 污染一次性回写，之后所有读取路径都不必再靠运行时兜底；
@@ -1663,11 +2059,28 @@ class AppState(val ctx: Context) {
             }
         }
 
-        // 工具线程喊话 → 主线程弹框；问题结束后自动收起
+        /*
+         * 工具线程喊话 → 主线程上屏；问题结束后自动收起。
+         *
+         * 提问卡片现在画在**对话页的流内**（紧挨输入框，见 AskCard），不再是一个
+         * 全屏 Dialog。所以这里比审批多两件事必须做：
+         *  1) 无条件切回对话页 —— 旧 Dialog 挂根级，用户在设置页也能看见；
+         *     改流内之后，停在别的页就等于没弹，引擎会一直挂到超时。
+         *     所以不再挑 leftThisTurn / autoReturnToChat，只要来了提问就切到 tab 0。
+         *  2) 交给 approvalState.applyAsk 成对管理倒计时（它顺手清空草稿）。
+         */
         AskBus.listener = { q ->
             scope.launch(Dispatchers.Main) {
-                approvalState.ask = q
-                if (q == null) approvalState.askCustom = ""
+                if (q != null) {
+                    shell.tabRequest = 0
+                    // 提问在另一个会话里发起的：不切会话会看不到卡片（卡片按 sessionId 过滤）
+                    if (q.sessionId > 0L && q.sessionId != session.sessionId) switchSession(q.sessionId)
+                    // 机枢刚把别的 App 拉到前台（leftThisTurn）时仍要把整个 App 拉回来：
+                    // 卡片画在对话页里，App 在后台的话用户根本看不见，引擎只会挂到超时。
+                    // 这条是旧版就有、不能丢的行为——tabRequest=0 只在 App 内切页，不会拉起进程。
+                    if (leftThisTurn[session.sessionId] == true) returnToChat("ask_user")
+                }
+                approvalState.applyAsk(q)
             }
         }
     }
@@ -1675,23 +2088,52 @@ class AppState(val ctx: Context) {
     /** 用户回答了模型的提问 */
     fun answerAsk(text: String) {
         if (approvalState.ask == null) return
-        approvalState.ask = null
-        approvalState.askCustom = ""
+        approvalState.applyAsk(null)
         AskBus.answer(text)
     }
 
     /** 用户跳过提问：让模型用默认假设继续 */
     fun skipAsk() {
         if (approvalState.ask == null) return
-        approvalState.ask = null
-        approvalState.askCustom = ""
+        approvalState.applyAsk(null)
         AskBus.cancel()
     }
 
+    /** 正在探测服务是否已连上：onResume 与进能力页的 LaunchedEffect 常同时触发，防重复起协程 */
+    private var a11yProbing = false
+
+    /**
+     * 重查无障碍状态。
+     *
+     * 查到「未连接」不能就此下结论：从系统设置页返回、覆盖安装后，系统的已启用列表是立即更新的，
+     * 但本进程的 onServiceConnected 要晚几十到几百毫秒。这个窗口里界面显示「待连接」，
+     * 读起来就是「没开」——这是「有时候显示无障碍没开」的第二个成因（第一个见 A11yService.state）。
+     * 所以连探三次、每次隔 300ms，任一次连上立刻翻状态。
+     */
     fun refreshA11y() {
         val st = A11yService.state(ctx)
         shell.a11yEnabled = st != A11yService.State.OFF
         shell.a11yReady = st == A11yService.State.CONNECTED
+        if (shell.a11yReady || a11yProbing) return
+        a11yProbing = true
+        scope.launch {
+            try {
+                repeat(3) {
+                    kotlinx.coroutines.delay(300)
+                    if (A11yService.ready(ctx)) {
+                        shell.a11yReady = true
+                        shell.a11yEnabled = true
+                        return@launch
+                    }
+                }
+                // 探测期间用户可能去设置页关掉了：以最终系统状态为准，不留过期的 true
+                val fin = A11yService.state(ctx)
+                shell.a11yEnabled = fin != A11yService.State.OFF
+                shell.a11yReady = fin == A11yService.State.CONNECTED
+            } finally {
+                a11yProbing = false
+            }
+        }
     }
 
     /**
@@ -1799,6 +2241,61 @@ class AppState(val ctx: Context) {
     /** 当前模型能不能查余额（大多数厂商没有这个接口，那就干脆不显示） */
     // balanceSupported() / refreshBalance() 已随字段一起搬到 BalanceState.kt
 
+    /** 让系统提示缓存失效：设置项（破甲开关、提示词条目）改完必须调用，否则要等重启才生效。 */
+    fun invalidatePromptCache() = engine.invalidatePromptCache()
+
+    /* ---------------- 思考内容的中文翻译 ---------------- */
+
+    /** 原文 hash → 译文。译一次后缓存，重复展开不重复计费。 */
+    val reasoningZh = androidx.compose.runtime.mutableStateMapOf<String, String>()
+
+    /** 正在翻译中的原文 hash */
+    val reasoningTranslating = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+
+    private fun zhKey(raw: String) = raw.hashCode().toString()
+
+    fun reasoningZhOf(raw: String): String? = reasoningZh[zhKey(raw)]
+
+    fun isTranslating(raw: String): Boolean = reasoningTranslating[zhKey(raw)] == true
+
+    /**
+     * 把一段英文思考译成中文。
+     *
+     * 只靠提示词不够：思考语言由模型自身决定，reasoning_content 不受
+     * 「用中文回答」完全控制。所以给一个显式入口，用户想看时再翻——
+     * 不自动翻，那会让每轮多一次计费请求。
+     */
+    fun translateReasoning(raw: String) {
+        val key = zhKey(raw)
+        if (raw.isBlank() || reasoningZh.containsKey(key) || reasoningTranslating[key] == true) return
+        reasoningTranslating[key] = true
+        scope.launch {
+            val out = runCatching {
+                val sb = StringBuilder()
+                val client = dev.jishu.agent.llm.OpenAiClient(prefs)
+                // 跟随本会话的模型：翻译是会话内的辅助请求，用别的厂商去翻自己的思考
+                // 既可能没有对应端点，也可能因为人设差异翻得跑偏
+                client.stream(
+                    listOf(
+                        dev.jishu.agent.core.ChatMessage(
+                            dev.jishu.agent.core.Role.SYSTEM,
+                            "你是翻译器。把用户给的这段模型思考内容译成简体中文，" +
+                                "保留代码、命令、路径、标识符原样，只输出译文，不要任何解释。"
+                        ),
+                        dev.jishu.agent.core.ChatMessage(dev.jishu.agent.core.Role.USER, raw),
+                    ),
+                    emptyList(),
+                    effectiveProfile(),
+                ).collect { ev ->
+                    if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
+                }
+                sb.toString().trim()
+            }.getOrElse { "翻译失败：${it.message?.take(60) ?: it.javaClass.simpleName}" }
+            reasoningZh[key] = out
+            reasoningTranslating.remove(key)
+        }
+    }
+
     fun runtime(): AndroidToolRuntime = AndroidToolRuntime(
         File(ctx.filesDir.absolutePath), File(ctx.cacheDir.absolutePath), session.sessionId, ctx, prefs, repo
     )
@@ -1826,17 +2323,21 @@ class AppState(val ctx: Context) {
                 // 原文全量读出来给界面看（一条不删）；摘要与水位线另外读，只用来在顶部画分界卡
                 val raw = repo.loadMessages(target)
                 val (upto, dg) = repo.compactState(target)
+                // 多版回答：按「提问消息主键」查备选版时间，再折算成界面用的提问序号
+                val varTimes = repo.variantTimes(target)
                 Loaded(
                     ui = raw.mapNotNull { it.toUiMessage() },
                     upto = upto,
                     digest = dg,
                     archived = if (upto <= 0) 0 else raw.count { it.id in 1..upto },
+                    variantPos = dev.jishu.agent.core.AnswerVariants.positionsByOrdinal(raw, varTimes),
                 )
             }
             withContext(Dispatchers.Main) {
                 if (session.sessionId != target) return@withContext
                 session.replaceMessages(loaded.ui)
                 session.setCompact(loaded.upto, loaded.digest, loaded.archived)
+                session.updateVariantPos(loaded.variantPos)
                 loading = false
                 afterLoad?.invoke()
             }
@@ -1902,6 +2403,17 @@ class AppState(val ctx: Context) {
         )
     }
 
+    /** 一键清空历史任务：只清「全部步骤都有结论」的，未完成的待办不动 */
+    fun clearFinishedTasks() {
+        val target = session.sessionId
+        scope.launch {
+            val n = withContext(Dispatchers.IO) { repo.deleteFinishedTasks(target) }
+            if (session.sessionId != target) return@launch
+            reloadTasks()
+            shell.notice = if (n == 0) "没有可清理的历史任务" else "已清理 $n 个已完成任务"
+        }
+    }
+
     /** 删除任务：DB 和内存一起清，UI 立刻少一张卡 */
     fun deleteTask(taskId: Long) {
         val task = session.tasks.firstOrNull { it.id == taskId }
@@ -1950,43 +2462,107 @@ class AppState(val ctx: Context) {
         // 排队队列按会话隔离（syncClearPending 只清当前会话），也不会串台。
         val newId = repo.createSession("新会话")
         session.open(newId)
+        prefs.lastSessionId = newId
+        // 新会话是空的：没有可恢复的位置，清掉待恢复项并回到「跟随最新」的默认态
+        shell.clearRestoreScroll()
+        shell.followBottom = true
+        shell.jumpToBottomSessionId = newId
         // 角色与模型档案一次读出：原来 sessionCharacter + refreshSessionModel 各查一趟库
         val binds = repo.sessionBindings(newId)
         engine.currentCharacterId = binds.characterId
         sessionModelId = binds.modelProfile
+        // 新会话用量必为 0，但必须显式重置：否则会残留上一个会话的 token 数字
+        sessionUsage = SessionUsage()
         syncSessionCharacterName()
         session.replaceMessages(emptyList())
         // 新会话确实是空的，该显示空会话引导。若沿用上一次的 loading=true，
         // 界面会停在「既没消息也不显示引导」的空白状态。
         loading = false
         reloadTasks()
-        resetStream()
-        engine.resetSessionAllowances()
+        // 放行表按会话分桶（AgentEngine.allowedBySession）：新会话是一张空表，
+        // 不必也不该清全局——并行会话里别人的放行不能被新建会话清掉。
         refreshSessions()
         // 异步从 main 切分支 + 复制完整工作副本并回写 branch/workdir，不卡新建对话交互
         scope.launch(Dispatchers.IO) { prepareBranchWorkspace(newId) }
     }
 
     fun switchSession(id: Long) {
+        /*
+         * 点到的就是当前会话：直接返回。
+         *
+         * 旧实现不判等，照走「replaceMessages(空) → loading=true → 重新查库」，
+         * 所以会话弹窗里连点两次同一会话，会白屏（骨架）一两秒再加载出来——
+         * 用户实测的「点两次同一会话会白屏两秒」。
+         * 内容没变，什么都不用做。
+         */
+        if (id == session.sessionId) return
+        // 切走前先把当前会话的阅读位置落一次盘。
+        // ChatScreen 里滚动停止会节流写入，但「边滑边点会话列表」时那 400ms 还没到点，
+        // 靠这次兜底；贴底不记录、顺手清掉旧记录，语义与那边的保存逻辑一致。
+        val leaving = session.sessionId
+        if (leaving > 0L && chatList.layoutInfo.totalItemsCount > 0) {
+            if (chatList.canScrollForward) {
+                prefs.putScrollPos(leaving, chatList.firstVisibleItemIndex, chatList.firstVisibleItemScrollOffset)
+            } else {
+                prefs.forgetScrollPos(leaving)
+            }
+        }
+        // 切会话的落点由 Prefs 里的阅读位置决定：
+        // 上次停在中间（看历史看到一半）就滚回原处，停在底部或没有记录就跳底看最新。
+        // 两者互斥：requestRestoreScroll 会把 jumpToBottomSessionId 撤掉，
+        // 否则跟随逻辑会立刻 scrollToBottom，把刚恢复的位置又拽回去。
+        val memo = prefs.scrollPosOf(id)
+        if (memo != null) {
+            shell.requestRestoreScroll(id, memo.first, memo.second)
+        } else {
+            shell.clearRestoreScroll()
+            // 跳完 ChatScreen 会把它清零，所以之后切 tab 回来不会再跳。
+            shell.jumpToBottomSessionId = id
+        }
         // 关键修复：切会话不再 cancel 正在跑的回合。
         // 引擎的落库都带 session.sessionId，各会话互不干扰；界面事件由 launchTurn 里
         // 「sid == session.sessionId」过滤，后台会话跑完切回来 reload 就能看到。
         session.open(id)
-        // 切过去后界面该显示那个会话自己的忙闲状态（它可能也在跑）
-        syncBusy()
+        prefs.lastSessionId = id
+        /*
+         * 这里不再清任何在跑痕迹。
+         *
+         * turn 已经按会话分桶（见 turnBySession），切过去 `turn` 自动指向
+         * 目标会话那一份：A 正在跑的话它自己的 busy / 轮次 / 耗时 / 正在跑的
+         * 工具原封不动地留着，切回 A 立刻还在；B 空闲的话那份本来就是空的，
+         * 自然也不会挂着 A 的工具卡。
+         *
+         * 旧版是全局一份、切会话就 clearTransient() 清掉，于是切回来
+         * 「长命令丢了、副标题第几轮和时长也不显示」——用户实测的那个 bug。
+         */
         // 角色独立对话：切会话时把该会话绑定的角色同步给引擎（系统提示按角色拼人设/世界书/剧情记忆）
         // 角色 + 模型档案一次查出，避免切会话连发两条 SELECT
         val binds = repo.sessionBindings(id)
         engine.currentCharacterId = binds.characterId
         sessionModelId = binds.modelProfile
+        // 切会话必须立刻换成目标会话的用量：留着旧值会让副标题短暂显示别的会话的数字
+        refreshSessionUsage()
         syncSessionCharacterName()
-        // 会话级放行不跨会话：切走就作废，避免在 A 会话放行的危险操作在 B 会话静默生效
-        engine.resetSessionAllowances()
+        // 会话级放行按会话分桶（见 AgentEngine.allowedBySession）：切会话**不再清**。
+        // 旧版是全局一份、切走就清，并行时 A 点了「本会话允许」切到 B 就被抹掉；
+        // 而分桶之后 A 的放行只对 A 生效，B 本来也拿不到，不需要清。
         // 先清空再异步加载。reload() 内部的清空发生在查库返回之后，
         // 不在这里补一刀，旧会话的消息会一直挂在屏幕上，等新会话加载完才被替换——看起来像内容串台。
         session.replaceMessages(emptyList())
         loading = true
-        reload()
+        /*
+         * 加载完成后：若这个会话还有排队的插话、而且它没在跑，就接着把那条发出去。
+         *
+         * 这条路径补的是 drainPending 留下的那个口子：用户在 A 排队了插话，
+         * A 的回合结束时用户已经切到 B，drainPending 按 sid 校验后直接返回，
+         * 那条就一直躺在 A 的队列里。切回 A 时在这里把它接上。
+         */
+        reload(afterLoad = {
+            val cur = session.sessionId
+            if (cur == id && runningJobs[cur]?.isActive != true && pendingQueue(cur).isNotEmpty()) {
+                drainPending(cur)
+            }
+        })
         // 切会话会改动 updated_at，列表顺序随之变化，顺手刷新缓存
         refreshSessions()
         // 分支隔离：刷新当前对话的分支与未提交状态
@@ -2005,10 +2581,11 @@ class AppState(val ctx: Context) {
                 characterId = roleId,
             )
         session.open(sid)
-        syncBusy()
+        prefs.lastSessionId = sid
+        // turn 按会话分桶，切过去自动是目标会话那一份，无需清理（同 switchSession）
         engine.currentCharacterId = roleId
         syncSessionCharacterName()
-        engine.resetSessionAllowances()
+        // 放行表按会话分桶，切会话/进角色会话都不清（同 switchSession）
         refreshSessionModel()
         session.replaceMessages(emptyList())
         loading = true
@@ -2039,6 +2616,175 @@ class AppState(val ctx: Context) {
     /** 供界面读取的会话列表。只读缓存，不再触发查库。 */
     fun sessions(): List<SessionMeta> = sessionMetas
 
+    /**
+     * 用模型给会话起名。
+     *
+     * 触发时机：一回合结束。此时库里已有「用户问 + 助手答 + 做过的事」，
+     * 比发送那一刻只有一句提问的信息量大得多，模型才可能起出贴合内容的名字。
+     *
+     * 为什么不再用「第一句话截前 18 字」：那只是把提问原样搬过去，
+     * 「帮我看下这个」「在吗」「这是什么错」这类开头会得到毫无信息量的标题。
+     * 模型读完整轮之后才可能归纳出「修复构建脚本路径」这种真正的主题。
+     *
+     * 成本与失败策略：
+     *  - 只在标题还是默认「新会话」时才发请求（先查一次库，不发就是零成本）；
+     *  - 素材封顶 2400 字，输出上限 12 字，单次花费可以忽略；
+     *  - 模型失败/超时/返回空时，退回旧的「第一句话」规则，绝不让会话停在「新会话」。
+     */
+    private fun autoTitleFromFirstUser(sid: Long) {
+        if (sid <= 0L) return
+        scope.launch(Dispatchers.IO) {
+            // 先确认还挂着默认标题：已经起过名的会话不必再花一次模型调用
+            val stillDefault = runCatching { repo.isDefaultTitle(sid) }.getOrDefault(false)
+            if (!stillDefault) return@launch
+
+            val msgs = runCatching { repo.loadMessages(sid) }.getOrDefault(emptyList())
+            if (msgs.isEmpty()) return@launch
+
+            // 模型素材：只要 USER/ASSISTANT，跳过注入的看图消息，见 buildTitleSource
+            val source = dev.jishu.agent.core.buildTitleSource(msgs)
+
+            // 用会话自己绑定的档案：这个会话用什么模型，起名就用什么模型，
+            // 免得出现了「用便宜模型聊天却被贵模型起名」这种账单
+            val bound = runCatching { repo.sessionModel(sid) }.getOrDefault("")
+            val prof = dev.jishu.agent.core.resolveSessionProfile(
+                boundId = bound,
+                profiles = prefs.profiles,
+                activeProfile = prefs.activeProfile,
+            )
+
+            var title: String? = null
+            if (source.isNotBlank()) {
+                title = runCatching {
+                    dev.jishu.agent.llm.OpenAiClient(prefs)
+                        .generateSessionTitle(source, prof)
+                }.getOrNull()
+            }
+
+            // 兜底：模型不可用（未配 key / 断网 / 端点报错）时退回字符串规则，
+            // 宁可要一个粗糙的标题，也不要所有会话都叫「新会话」
+            if (title.isNullOrBlank()) {
+                val first = msgs.firstOrNull { m ->
+                    m.role == Role.USER &&
+                        m.content.isNotBlank() &&
+                        !dev.jishu.agent.core.isInjectedImageNote(m.content)
+                } ?: return@launch
+                title = deriveSessionTitle(first.content)
+            }
+            if (title.isBlank()) return@launch
+
+            val changed = runCatching { repo.autoTitleIfDefault(sid, title) }.getOrDefault(false)
+            if (changed) withContext(Dispatchers.Main) { refreshSessions() }
+        }
+    }
+
+    /**
+     * 记忆宫殿·自动沉淀：回合结束后从会话里提炼稳定事实入长期记忆。
+     *
+     * 触发闸门（全部满足才发请求，任何一道不过都是零成本返回）：
+     *  1. 开关开着（默认关，自动写记忆必须显式开启）；
+     *  2. 非角色会话——角色扮演的台词不是用户的事实，记了就是污染；
+     *  3. 同会话冷却 10 分钟——长任务每轮都触发会把同一批事实反复发给模型；
+     *  4. 距上次提炼至少新增 2 条真实用户消息——没有新信息就没有新事实。
+     *
+     * 成本与失败策略：素材封顶 4000 字、输出最多 3 行；模型失败/超时/解析不出
+     * 合法行都静默放弃（EngineLog 留痕），绝不影响会话收尾。
+     * 落库前过 core.filterCandidates：敏感词拦截 + 与现有记忆去重，
+     * 同名不同内容允许覆盖（新事实覆盖旧事实，来源和时间戳随之更新）。
+     */
+    private fun autoExtractMemory(sid: Long) {
+        if (sid <= 0L || !prefs.autoMemoryExtract) return
+        val now = System.currentTimeMillis()
+        if (now - (lastMemoryExtractAt[sid] ?: 0L) < MEMORY_EXTRACT_COOLDOWN_MS) return
+        scope.launch(Dispatchers.IO) {
+            val bindings = runCatching { repo.sessionBindings(sid) }.getOrNull() ?: return@launch
+            if (!bindings.exists || bindings.characterId.isNotBlank()) return@launch
+
+            val msgs = runCatching { repo.loadMessages(sid) }.getOrDefault(emptyList())
+            val lastId = lastMemoryExtractMsgId[sid] ?: 0L
+            val freshUsers = msgs.count {
+                it.id > lastId && it.role == Role.USER &&
+                    it.content.isNotBlank() && !dev.jishu.agent.core.isInjectedImageNote(it.content)
+            }
+            if (freshUsers < 2) return@launch
+
+            val source = dev.jishu.agent.core.buildExtractSource(msgs)
+            if (source.isBlank()) return@launch
+
+            // 先占冷却位再发请求：请求期间又结束一轮时不重复发
+            lastMemoryExtractAt[sid] = now
+            val existing = memory.all()
+            val prof = dev.jishu.agent.core.resolveSessionProfile(
+                boundId = bindings.modelProfile,
+                profiles = prefs.profiles,
+                activeProfile = prefs.activeProfile,
+            )
+            val raw = runCatching {
+                dev.jishu.agent.llm.OpenAiClient(prefs)
+                    .generateMemoryExtraction(source, existing.map { it.key }, prof)
+            }.getOrNull() ?: return@launch
+
+            val candidates = dev.jishu.agent.core.filterCandidates(
+                dev.jishu.agent.core.parseMemoryExtraction(raw),
+                existing,
+            )
+            // 无论有没有产出都推进水位线：这批消息已经提炼过，不该下轮再喂一遍
+            lastMemoryExtractMsgId[sid] = msgs.maxOfOrNull { it.id } ?: lastId
+            if (candidates.isEmpty()) return@launch
+            // 自动沉淀只报写成的条数：写盘失败（磁盘满/权限）时不能告诉用户「已自动记住 N 条」
+            val written = candidates.count { c ->
+                memory.save(c.key, c.value, c.kind, source = "auto", sid = sid) != null
+            }
+            dev.jishu.agent.core.EngineLog.log(
+                "memory",
+                "自动沉淀 $written/${candidates.size} 条：${candidates.joinToString { it.key }}",
+            )
+            withContext(Dispatchers.Main) {
+                memoryVersion += 1
+                if (written > 0 && sid == session.sessionId) {
+                    shell.notice = "已自动记住 $written 条事实（能力→技能与记忆 可查看/删除）"
+                }
+            }
+        }
+    }
+
+    /**
+     * 自动沉淀的会话级冷却与消息水位线（进程内存即可：重启后重提炼一轮的代价可忽略）。
+     * 用 ConcurrentHashMap：多个会话的回合可能同时收尾，读写发生在不同 IO 线程上。
+     */
+    private val lastMemoryExtractAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val lastMemoryExtractMsgId = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+    private val MEMORY_EXTRACT_COOLDOWN_MS = 10 * 60_000L
+
+    /** 记忆变更信号：自动沉淀落库后递增，管理界面据此重读。 */
+    var memoryVersion by mutableStateOf(0)
+        private set
+
+    /**
+     * 管理界面改完记忆后调用，让其它读记忆的地方知道变了。
+     *
+     * 必须顺手清系统提示缓存：记忆是按会话固定的快照（保 Provider 前缀缓存），
+     * 用户在记忆页改了/删了东西却不失效的话，下一轮模型看到的还是旧快照。
+     */
+    fun bumpMemoryVersion() {
+        memoryVersion += 1
+        engine.invalidatePromptCache()
+    }
+
+    /**
+     * 一句话 → 会话标题。
+     *
+     * 规则按「去掉不承载信息的噪音」排：
+     *  1. 取第一行（用户常在后面换行补充细节，第一行才是主旨）
+     *  2. 去掉 markdown 包裹符与多余空白
+     *  3. 中文按 18 字截断并补省略号——列表里一行大概放得下这么多
+     *
+     * 不做「智能摘要」：那要么调模型（慢且要钱），要么写一套词法规则（必然起偏）。
+     * 用户第一句话本身就是他自己写的最准的标题。
+     */
+    private fun deriveSessionTitle(raw: String): String =
+        dev.jishu.agent.core.sessionTitleFrom(raw)
+
     /** 同步当前会话的角色显示名（切会话/新建/绑定/解绑后调用）。 */
     private fun syncSessionCharacterName() {
         val id = engine.currentCharacterId
@@ -2052,6 +2798,32 @@ class AppState(val ctx: Context) {
         return ok
     }
 
+    /** 置顶 / 取消置顶会话（置顶的排最前，借 dsh-Go 的会话治理思路）。 */
+    fun setSessionPinned(id: Long, pinned: Boolean) {
+        repo.setSessionPinned(id, pinned)
+        refreshSessions()
+        shell.notice = if (pinned) "已置顶" else "已取消置顶"
+    }
+
+    /**
+     * 归档 / 取消归档会话。
+     *
+     * 归档只改列表可见性（消息一条不动、dsh-Go 也一样）；取消归档在「已归档」筛选里点。
+     * 正在跑的会话归档前先停下——否则界面看不到它跑，用户不知道还在烧 token。
+     */
+    fun setSessionArchived(id: Long, archived: Boolean) {
+        // 判据用 runningJobs（按会话），不是 turn.busy（只代表当前正在看的那个会话）：
+        // 旧写法只挡当前会话，后台还有一个会话在跑时照样能把它归档 ——
+        // 归档了就看不见了，用户不知道它还在烧 token。
+        if (archived && runningJobs[id]?.isActive == true) {
+            shell.notice = "这个会话还在跑，先停止再归档"
+            return
+        }
+        repo.setSessionArchived(id, archived)
+        refreshSessions()
+        shell.notice = if (archived) "已归档（在「已归档」里可找回）" else "已取消归档"
+    }
+
     /** 会话内显式绑定角色：写入会话 + 同步引擎 + 刷新列表缓存。 */
     fun bindSessionCharacter(roleId: String) {
         repo.setSessionCharacter(session.sessionId, roleId)
@@ -2060,9 +2832,15 @@ class AppState(val ctx: Context) {
         refreshSessions()
     }
 
-    /** 给指定会话绑角色（非当前会话）：只写库 + 刷缓存，切过去时引擎才同步。 */
+    /**
+     * 给指定会话绑角色（非当前会话）：只写库 + 刷缓存，切过去时引擎才同步。
+     *
+     * 必须顺手 invalidatePromptCache()：引擎按 sessionId 缓存了「这个会话绑谁」
+     * （AgentEngine.characterCache），不失效的话改了绑定下一次请求还按旧角色拼提示词。
+     */
     fun bindSessionCharacterById(sessionId: Long, roleId: String) {
-        repo.setSessionCharacter(session.sessionId, roleId)
+        repo.setSessionCharacter(sessionId, roleId)
+        engine.invalidatePromptCache()
         refreshSessions()
     }
 
@@ -2070,6 +2848,7 @@ class AppState(val ctx: Context) {
     fun unbindSessionCharacter() {
         repo.setSessionCharacter(session.sessionId, "")
         engine.currentCharacterId = ""
+        engine.invalidatePromptCache()
         syncSessionCharacterName()
         refreshSessions()
     }
@@ -2099,10 +2878,140 @@ class AppState(val ctx: Context) {
                     }.getOrNull()?.let { pub.absolutePath } ?: f.absolutePath
                 }
             }.getOrElse {
-                shell.notice = "导出失败：${it.message}"
+                toast("导出失败：${it.message}")
                 return@launch
             }
-            shell.notice = "已导出：$path"
+            // 1312 起 shell.notice 全项目无人渲染，导出结果改 Toast 让用户看得见。
+            toast("已导出：$path")
+        }
+    }
+
+    /**
+     * 导出评测报告：读 engine.log 算全局指标，再叠加当前会话的数据，产出 Markdown
+     * 落私有目录并尽量复制到 /sdcard/Download/JiShu 方便取走。
+     *
+     * 为什么放在设置页：这是「机枢跑得怎么样」唯一的量化出口。以前要回答
+     * 「工具成功率多少、平均几轮、缓存命中多少」只能翻 engine.log 肉眼数，
+     * 或者靠截图对比——没有可比数字，改动好坏全凭感觉。
+     *
+     * 两个数据源刻意分开列：日志是**跨会话的历史**（跑过的每一轮都在里面），
+     * 会话数据是**当前这轮的现场**（含任务步骤，日志里没有）。混在一起会让人
+     * 误以为「报表里的工具调用数 = 这个会话的调用数」。
+     */
+    fun exportEvalReport() {
+        scope.launch {
+            val path = runCatching {
+                withContext(Dispatchers.IO) {
+                    val logPath = dev.jishu.agent.core.EngineLog.path()
+                    val logText = if (logPath.isNotBlank())
+                        runCatching { File(logPath).readText() }.getOrDefault("") else ""
+                    val events = dev.jishu.agent.core.parseEngineLog(logText)
+                    val fromLog = dev.jishu.agent.core.evaluateLogEvents(events)
+
+                    // 界面消息 → 领域消息，只为评测口径服务（图片/文件不参与指标，不复制）
+                    val msgs = session.messages.map { m ->
+                        dev.jishu.agent.core.ChatMessage(
+                            role = m.role,
+                            content = m.text,
+                            reasoning = m.reasoning,
+                            toolName = m.toolName,
+                            toolOk = m.toolOk,
+                            ms = m.ms,
+                        )
+                    }
+                    val usage = dev.jishu.agent.core.Usage.snapshot(prefs)
+                    val fromSession = dev.jishu.agent.core.evaluateSession(
+                        msgs, session.tasks.toList(), usage,
+                    )
+
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+                    val ver = runCatching {
+                        ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+                    }.getOrNull().orEmpty()
+
+                    val md = buildString {
+                        appendLine("# 机枢运行评测报告")
+                        appendLine()
+                        appendLine("- 生成时间：${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}")
+                        appendLine("- 版本：v$ver")
+                        appendLine("- 日志：${if (logPath.isBlank()) "未初始化" else logPath}")
+                        appendLine("- 日志行数：${logText.lineSequence().count()}，识别事件 ${events.size} 条")
+                        appendLine()
+                        appendLine("## 一、全局（来自 engine.log，跨会话累计）")
+                        appendLine()
+                        appendLine("```")
+                        append(fromLog.format())
+                        appendLine("```")
+                        appendLine()
+                        appendLine("## 二、当前会话（来自界面数据）")
+                        appendLine()
+                        appendLine("- 轮次（发起了工具调用的助手消息）：${fromSession.iterations}")
+                        appendLine("- 工具调用：${fromSession.toolCalls} 次，成功 ${fromSession.toolSuccess} 次")
+                        appendLine("- 缓存命中：${usage.cacheHitRate}%（-1 表示暂无输入 token）")
+                        appendLine("- 任务：${fromSession.taskTotal} 个，完成 ${fromSession.taskFinished}，含失败 ${fromSession.taskFailed}")
+                        appendLine()
+                        // 最近的关键事件：报表里只给结论时看不出「哪一步断的」，
+                        // 附上最后几条失败/退出/压缩，排查时不用再翻原始日志。
+                        val tail = events.filter {
+                            it.kind == dev.jishu.agent.core.EvalEvent.Kind.RUN_END ||
+                                it.kind == dev.jishu.agent.core.EvalEvent.Kind.BREAK ||
+                                it.kind == dev.jishu.agent.core.EvalEvent.Kind.STREAM_FAILURE ||
+                                it.kind == dev.jishu.agent.core.EvalEvent.Kind.COMPACT ||
+                                (it.kind == dev.jishu.agent.core.EvalEvent.Kind.TOOL_END && !it.ok)
+                        }.takeLast(30)
+                        if (tail.isNotEmpty()) {
+                            appendLine("## 三、最近的关键事件（最后 ${tail.size} 条）")
+                            appendLine()
+                            appendLine("```")
+                            tail.forEach { appendLine(it.raw) }
+                            appendLine("```")
+                        }
+                    }
+
+                    val name = "JiShu-eval-$stamp.md"
+                    val priv = File(ctx.filesDir, "exports").apply { mkdirs() }
+                    val f = File(priv, name)
+                    f.writeText(md)
+                    val pubDir = File("/sdcard/Download/JiShu")
+                    runCatching {
+                        pubDir.mkdirs()
+                        f.copyTo(File(pubDir, name), overwrite = true)
+                    }.getOrNull()?.absolutePath ?: f.absolutePath
+                }
+            }.getOrElse {
+                toast("导出失败：${it.message}")
+                return@launch
+            }
+            toast("评测报告已导出：$path")
+        }
+    }
+
+    /**
+     * 导出原始 engine.log：出问题让用户直接把文件发过来，比口述「刚才断了」准得多。
+     * 与评测报告分开：报告是结论，原始日志是证据，排查时两样都要。
+     */
+    fun exportEngineLog() {
+        scope.launch {
+            val path = runCatching {
+                withContext(Dispatchers.IO) {
+                    val src = dev.jishu.agent.core.EngineLog.path()
+                    if (src.isBlank() || !File(src).exists()) error("日志文件不存在（可能还没产生过运行记录）")
+                    val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
+                    val name = "JiShu-engine-$stamp.log"
+                    val priv = File(ctx.filesDir, "exports").apply { mkdirs() }
+                    val f = File(priv, name)
+                    File(src).copyTo(f, overwrite = true)
+                    val pubDir = File("/sdcard/Download/JiShu")
+                    runCatching {
+                        pubDir.mkdirs()
+                        f.copyTo(File(pubDir, name), overwrite = true)
+                    }.getOrNull()?.absolutePath ?: f.absolutePath
+                }
+            }.getOrElse {
+                toast("导出失败：${it.message}")
+                return@launch
+            }
+            toast("原始日志已导出：$path")
         }
     }
 
@@ -2146,10 +3055,19 @@ class AppState(val ctx: Context) {
     }
 
     /** 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。 */
+    /**
+     * 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。
+     *
+     * 合并前必须先提交工作副本的改动。`git worktree add -b session-x` 只是把分支指到 main，
+     * 之后所有工具改动都停留在工作区里、从未 commit —— 直接 merge 会得到
+     * `Already up to date.` 且 RC=0，代码判为成功、提示「已合并」，
+     * 而 main 一个字节都没变。这是和团队任务同源的数据丢失点。
+     */
     fun mergeCurrentToMain() {
         val id = session.sessionId
         val bw = repo.sessionBranchWorkdir(id)
         val branch = bw?.first ?: ""
+        val workdir = bw?.second ?: ""
         val project = prefs.projectDir
         if (branch.isBlank() || branch == "main" || project.isBlank()) {
             shell.notice = "只有项目对话能合并回主对话（main）"; return
@@ -2159,15 +3077,19 @@ class AppState(val ctx: Context) {
         scope.launch(Dispatchers.IO) {
             try {
                 val rt = runtime()
+                if (workdir.isNotBlank()) {
+                    runCatching { gitRepo.commitAllIfDirty(rt, workdir, "session($branch): 合并前快照") }
+                }
                 val chk = gitRepo.mergeCheck(rt, project, branch)
                 when (chk.code) {
                     0 -> {
                         val m = gitRepo.merge(rt, project, branch, "merge: " + branch + " -> main")
-                        shell.notice = if (m.code == 0) "已合并 " + branch + " 到 main"
-                                  else "合并失败：" + m.stderr.take(200)
+                        shell.notice = if (m.code == 0 || m.stdout.contains("===GIT_RC=0==="))
+                            "已合并 " + branch + " 到 main"
+                        else "合并失败：" + m.stdout.substringBefore("===GIT_RC=").take(200)
                     }
-                    1 -> shell.notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.take(200)
-                    else -> shell.notice = "预检失败：" + chk.stderr.take(200)
+                    1 -> shell.notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.substringBefore("===GIT_RC=").take(200)
+                    else -> shell.notice = "预检失败：" + chk.stdout.substringBefore("===GIT_RC=").take(200)
                 }
             } catch (e: Exception) {
                 shell.notice = "合并出错：" + e.message
@@ -2199,6 +3121,10 @@ class AppState(val ctx: Context) {
 
     fun removeSession(id: Long) {
         if (turn.busy) { shell.notice = "运行中不能删除会话"; return }
+        // 阅读位置跟着会话一起删，否则这份 JSON 里会堆一堆死 id
+        prefs.forgetScrollPos(id)
+        // 文件指纹按会话分键，会话删了不清就会永远留在表里（长年累月越攒越多）
+        dev.jishu.agent.tools.FileStamps.clearSession(id)
         // 先清 git：分支对话删除时同步移除 worktree 副本和分支，避免孤儿目录/分支占空间
         cleanupSessionGit(id)
         repo.deleteSession(id)
@@ -2219,10 +3145,20 @@ class AppState(val ctx: Context) {
     /**
      * 发送一条用户消息。
      *
-     * 忙时（机枢正在工作中）发新消息：直接掐断当前回合，把这条马上发出去——
-     * 不等当前任务跑完，下一步就能看见并处理这条新消息。不再排队、不分短按长按。
+     * 忙时（机枢正在工作中）有三种意图，行为必须分开（[SendMode]）：
+     *  - **插话**（默认）：入队并推引擎插话总线，当前任务下一轮就把这句当正式用户消息读进去，
+     *    不打断正在跑的步骤。适合「顺便看下 X」。
+     *  - **排队**：只入队，当前回合完全跑完才作为新回合发出去。适合「等这个弄完再做 Y」。
+     *  - **中断并发送**：掐断当前回合，这条立刻生效。适合「方向错了」。
+     *
+     * 旧实现只有「无脑中断」，导致补一句话就把跑了几分钟的构建/下载全废掉；
+     * 中间版本只有插话，想「这轮结束后再做」也没法表达——所以补上第三态。
      */
-    fun send(text: String, atts: List<Attachment> = emptyList()) {
+    fun send(
+        text: String,
+        atts: List<Attachment> = emptyList(),
+        mode: dev.jishu.agent.core.SendMode = dev.jishu.agent.core.SendMode.INTERJECT,
+    ) {
         // 消息级指定角色：发 "@pp 你好" 或 "pp你好" 且匹配已建角色名(≥2字)时，当前会话切到该角色。
         // 任意会话里发"pp..."都能让 pp 上场，不必非从"开始对话"进专属会话；同时持久化到会话，重启不丢。
         val t = text.trimStart()
@@ -2245,14 +3181,42 @@ class AppState(val ctx: Context) {
             shell.notice = "请先在「设置」里填写 API 地址、密钥和模型"
             return
         }
-        if (images.isNotEmpty() && !prefs.activeProfile.vision) {
+        // 按本会话实际生效的档案判断图片能力：会话绑了视觉模型、全局是纯文本时，
+        // 读 prefs.activeProfile 会谎报「不支持图片」，让用户白白放弃附图
+        if (images.isNotEmpty() && !effectiveProfile().vision) {
             shell.notice = "当前模型未标记为「支持图片」，图片可能被忽略；可在设置里为该模型打开图片开关"
         } else {
             shell.notice = ""
         }
-        if (turn.busy) {
-            // 机枢正在工作中：直接掐断当前回合，随后不 return，立即把这条发出去。
-            // 用户要的就是"我发新消息，它下一步能看见并处理"，不用等当前任务跑完。
+        // 闲时三态等价：下面两个 if 都要求 turn.busy，闲时自然落到「直接发送」。
+        // （原来这里还有个 immediate 布尔参数与新 mode 并存，两套接口说同一件事，
+        //  已删——待发气泡的「立即发送」现在直接传 SendMode.INTERRUPT。）
+        val effMode = mode
+        if (turn.busy && effMode != dev.jishu.agent.core.SendMode.INTERRUPT) {
+            /*
+             * 机枢正在工作中，这条走「入队」：不掐断当前回合。
+             *
+             * 两种入队语义的区别只在「什么时候生效」：
+             *  - 插话 → 同时推引擎插话总线，任务下一轮迭代就读到这句话
+             *  - 排队 → 不推总线，等当前回合自然跑完，drainPending() 才当新回合发出去
+             * 入队这一步不区分：话都先存进队列，绝不丢。
+             */
+            enqueuePending(
+                PendingMsg(
+                    text = text.ifBlank { if (files.isNotEmpty()) "（见附件）" else "（见附图）" },
+                    images = images,
+                    files = files,
+                    mode = effMode,
+                )
+            )
+            shell.notice = when (effMode) {
+                dev.jishu.agent.core.SendMode.QUEUE -> "已排队：这一轮跑完就发"
+                else -> "已插话：下一步生效"
+            }
+            return
+        }
+        if (turn.busy && effMode == dev.jishu.agent.core.SendMode.INTERRUPT) {
+            // 用户明确要求立即发送：掐断当前回合，这条马上生效
             interruptForCorrection()
             shell.notice = if (turn.stepPaused) "已从暂停态中断，改发这条新消息" else "已中断当前任务，改发这条新消息"
         }
@@ -2261,7 +3225,15 @@ class AppState(val ctx: Context) {
             shell.notice = if (shell.notice.isBlank()) "已切换到角色：${roleHit!!.name}"
                      else "${shell.notice}；已切换到角色：${roleHit.name}"
         }
-        session.messages.add(UiMessage(Role.USER, text.ifBlank { if (files.isNotEmpty()) "（见附件）" else "（见附图）" }, images = images, files = files))
+        session.messages.add(
+            UiMessage(
+                Role.USER,
+                text.ifBlank { if (files.isNotEmpty()) "（见附件）" else "（见附图）" },
+                images = images, files = files,
+                // 时间戳当场就带上：不传的话刚发的气泡要等重进会话才有时间
+                createdAt = System.currentTimeMillis(),
+            )
+        )
         // 消息数实时：用户消息一进列表就刷会话缓存（refreshSessions 内部会取消上一个未完成的查询，天然防抖）
         refreshSessions()
         turn.turnLimitHit = false
@@ -2272,29 +3244,104 @@ class AppState(val ctx: Context) {
 
     // 流式缓冲的三个方法（appendStream / flushStream / resetStream）已迁到 TurnState，
     // 这里保留同名的私有转发，让下面 30 多处调用点不用改写法。
-    private fun appendStream(text: String, reasoning: Boolean) = turn.appendStream(text, reasoning)
-    private fun flushStream() = turn.flushStream()
-    private fun resetStream() = turn.resetStream()
+    private fun appendStream(text: String, reasoning: Boolean, t: TurnState = turn) =
+        t.appendStream(text, reasoning)
+    private fun flushStream(t: TurnState = turn) = t.flushStream()
+    private fun resetStream(t: TurnState = turn) = t.resetStream()
 
-    /** 引擎事件统一处理：send 与 regenerate 共用，避免两条路径行为不一致 */
-    private fun handleEvent(ev: AgentEvent) {
+    /**
+     * 引擎事件统一处理：send 与 regenerate 共用，避免两条路径行为不一致。
+     *
+     * [turn] 是「这个回合所属会话」的 TurnState（形参名与类的 turn 属性同名，
+     * 在函数体内遮蔽它），[sid] 是该回合的会话 id。两件事必须分开看：
+     *  - **回内状态（t.*）永远更新**：哪怕用户已经切到别的会话去看，这个回合的
+     *    轮次 / 正在跑的工具 / 流式文本也在长。不更新的话切回来就是「长命令丢了、
+     *    副标题不显示第几轮和时长」。
+     *  - **界面副作用（往 session.messages 加气泡、弹 notice、弹审批）只在
+     *    「这个会话正被看着」时做**：否则就是把 A 的内容写进 B 的界面。
+     */
+    private fun handleEvent(ev: AgentEvent, turn: TurnState, sid: Long) {
+        val visible = sid == session.sessionId
         when (ev) {
-            is AgentEvent.AssistantDelta -> appendStream(ev.text, false)
-            is AgentEvent.ReasoningDelta -> appendStream(ev.text, true)
+            is AgentEvent.AssistantDelta -> {
+                appendStream(ev.text, false, turn)
+                // 胶囊底栏的 token 计数靠这里推进：引擎的 usage 要整轮结束才回来，
+                // 中途不给数就等于「实时进展」缺了一块。思考与正文都算产出。
+                turn.addOutput(ev.text)
+                dev.jishu.agent.core.CapsuleBus.setCounters(tokens = turn.estTokens)
+            }
+            is AgentEvent.ReasoningDelta -> {
+                appendStream(ev.text, true, turn)
+                turn.addOutput(ev.text)
+                dev.jishu.agent.core.CapsuleBus.setCounters(tokens = turn.estTokens)
+            }
             is AgentEvent.AssistantDone -> {
-                if (ev.message.content.isNotBlank())
+                // 判据必须是「正文或思考任一非空」，不能只看正文。
+                // 调工具的中间轮返回的是 reasoning + tool_calls、content 为空串：
+                // 只看 content 会把它整条丢掉，紧接着 resetStream() 又把流式区里
+                // 刚显示着的思考清掉——于是思考块"消失"，下一轮重新想时又"出现新的"。
+                // 库里本来存了这些思考，只是界面一直没显示。
+                if (visible && (ev.message.content.isNotBlank() || ev.message.reasoning.isNotBlank()))
                     session.messages.add(
                         UiMessage(
                             Role.ASSISTANT, ev.message.content,
                             reasoning = ev.message.reasoning,
                             reasoningMs = ev.message.reasoningMs,
+                            // 时间戳与模型名：不传的话刚落库的这条要等重进会话才显示时间
+                            // （reload 从库里读才有），当场看就是空白
+                            createdAt = System.currentTimeMillis(),
+                            model = ev.message.model,
+                            dbId = ev.message.id,
                         )
                     )
-                resetStream()
+                // 版本位置不在这里刷：AssistantDone 在一个任务里会发几十次
+                // （主循环每一轮迭代发一条），版本条只需在整轮结束时对一次
+                // —— 见 launchTurn 的 finally。
+                //
+                // 流式缓冲清的是**这个回合**那份；后台会话照清，切回来正好从下一条重新攒
+                resetStream(turn)
+            }
+            /*
+             * 引擎已经把一条插话注入进任务（发生在某一轮的开头，而不是任务结束时）。
+             *
+             * 这里把那条半透明的待发气泡转成正式用户消息并从待发队列移除：
+             *  - 用户能立刻确认「我刚补的那句已经被看到了」，而不是一直挂在底部不知道生效没
+             *  - 同时把它从队列删掉，否则回合结束时 drainPending 会把同一句话再发一遍
+             */
+            is AgentEvent.UserInjected -> {
+                // 引擎已把这条插话写进 sid 的历史：把它从**该会话**的待发队列摘掉。
+                // 只有正看着它时才补一条正式用户气泡（否则会写进别人的消息流）。
+                confirmInjected(ev.text, sid)
             }
             is AgentEvent.Progress -> {
                 turn.progressIteration = ev.iteration
                 turn.progressMax = ev.maxIterations
+                // 带 step 的 Progress 才写步级进度；循环头那次（stepTotal=0）必须**清空**步级字段。
+                //
+                // 原先这里是「stepTotal>0 才覆盖」，想着避免清空时闪一下，但那是错的：
+                // 循环头 = 新一轮开始，不清就会把上一轮的残留数带进新轮。
+                // 实测场景：第 1 轮跑 3 个工具（终值 3/4），第 2 轮模型直接回答、不调工具，
+                // 副标题会显示「第 2 轮 · 步骤 3/4」——一个根本不属于这一轮的进度。
+                turn.progressStep = ev.step
+                turn.progressStepTotal = ev.stepTotal
+                turn.progressStepLabel = ev.label
+                // 悬浮胶囊同步轮次进度：用户切出去后靠这一条知道「第几轮/共几轮」
+                val stepPart = if (ev.stepTotal > 0) " · 步骤 ${ev.step}/${ev.stepTotal}" else ""
+                dev.jishu.agent.core.CapsuleBus.update(
+                    title = "机枢工作中",
+                    detail = (if (ev.maxIterations > 0) "第 ${ev.iteration}/${ev.maxIterations} 轮" else "") + stepPart,
+                    progress = if (ev.maxIterations > 0)
+                        (ev.iteration.toFloat() / ev.maxIterations).coerceIn(0f, 1f) else -1f,
+                )
+                // 循环头 = 新一轮开始：起一条「思考中」步骤。
+                // 每一轮都会推一次 Progress，所以用 ensureStep——最近一条已经是
+                // 同名的进行中就不重复堆行（否则卡片上会排出一整列「思考中」）。
+                if (ev.stepTotal == 0) {
+                    dev.jishu.agent.core.CapsuleBus.ensureStep(
+                        "思考中",
+                        if (ev.iteration > 1) "第 ${ev.iteration} 轮" else "",
+                    )
+                }
             }
             is AgentEvent.ToolStarted -> {
                 // 起点只在批次第一个工具时打一次：并行批次里后面几个 ToolStarted 若跟着重置，
@@ -2303,6 +3350,28 @@ class AppState(val ctx: Context) {
                 turn.runningToolCount += 1
                 turn.runningTool = ev.name
                 turn.runningToolArgs = ev.argsPreview
+                // 自动返航记账：机枢本来在前台、这个调用又会把别的 App/页面拉到前台 → 记一次「被带离」。
+                // 只在机枢本来就在前台时记：用户自己切走了，不该被硬抢回来。
+                if (dev.jishu.agent.core.CapsuleBus.isForeground() &&
+                    leavesForeground(ev.name, ev.argsPreview)
+                ) {
+                    if (leftThisTurn[sid] != true) {
+                        leftThisTurn[sid] = true
+                        dev.jishu.agent.core.EngineLog.log(
+                            "return", "left foreground by ${ev.name} ${ev.argsPreview.take(60)}"
+                        )
+                    }
+                }
+                dev.jishu.agent.core.CapsuleBus.update(
+                    title = "机枢·${toolLabel(ev.name)}",
+                    detail = ev.argsPreview.take(40),
+                )
+                // 步骤流：每个工具起一行。并行批次会连发 N 个 ToolStarted，
+                // 各自回报时按名字收尾（见 finishStep 的匹配规则）。
+                dev.jishu.agent.core.CapsuleBus.pushStep(
+                    toolLabel(ev.name),
+                    ev.argsPreview.take(24),
+                )
             }
             is AgentEvent.ToolFinished -> {
                 // 收到结果即视为整批结束（并行批次是全部跑完才逐个回报的）
@@ -2310,41 +3379,77 @@ class AppState(val ctx: Context) {
                 turn.runningTool = ""
         turn.runningToolArgs = ""
                 // 任务工具一改完就刷新卡片，用户能在执行过程中看到步骤被逐条勾掉
-                if (ev.result.name.startsWith("task_")) reloadTasks()
+                if (visible && (ev.result.name == "task" || ev.result.name.startsWith("task_"))) reloadTasks()
                 val spent = if (turn.toolStartedAt > 0) System.currentTimeMillis() - turn.toolStartedAt else 0L
-                session.messages.add(
-                    UiMessage(
-                        Role.TOOL, ev.result.output,
-                        toolName = ev.result.name, toolOk = ev.result.ok, ms = spent,
-                        toolArgs = turn.runningToolArgs,
-                    )
+                // 步骤流收尾：按工具标签匹配（不是按 name——卡片上写的是「跑命令」这类标签）。
+                // 明细留空，让 finishStep 用真实耗时填充，比把参数摘要再挂一遍有用。
+                dev.jishu.agent.core.CapsuleBus.finishStep(
+                    toolLabel(ev.result.name),
+                    ok = ev.result.ok,
                 )
+                // 工具结果气泡只落到「正看着的会话」的消息流；后台会话的结果已在库里，
+                // 切回来 reload 会带上（不落库会丢，落库但不进当前界面才不串台）。
+                if (visible) {
+                    session.messages.add(
+                        UiMessage(
+                            Role.TOOL, ev.result.output,
+                            toolName = ev.result.name, toolOk = ev.result.ok, ms = spent,
+                            toolArgs = turn.runningToolArgs,
+                        )
+                    )
+                }
                 turn.runningToolArgs = ""
+                /*
+                 * 这里刻意不做中途返航（只在回合结束兜底）：
+                 * 连续操作同一个 App 时中途把界面拉回来，后面的点击就全落在机枢界面上，
+                 * 那一轮白跑，而且用户也看不清它到底在别处做了什么。
+                 */
             }
-            is AgentEvent.ApprovalNeeded -> showApproval(ev.request)
+            // 审批一律要弹：它卡着引擎的 await()，不弹就是整轮挂死。
+            // 弹窗本身是全局的一个（见 ApprovalState），跨会话并行时怎么排队属于后续改造。
+            // 人是被工具带离在外时先回来，否则弹窗画在后台没人看得见、整轮就挂在这。
+            // 用户自己切走的不抢：审批有超时，超时会自动拒绝并留一条提示。
+            is AgentEvent.ApprovalNeeded -> {
+                if (leftThisTurn[sid] == true) returnToChat("approval needed")
+                showApproval(ev.request)
+            }
             is AgentEvent.Notice -> {
-                shell.notice = ev.text
+                // 提示条是给人看的：只对「正看着的会话」弹。
+                if (visible) shell.notice = ev.text
                 // 轮次上限的「继续」入口要一直留着，不能跟着提示条一起消失
                 if (ev.text.contains("已达最大轮次")) turn.turnLimitHit = true
                 // 被长度上限截断同样给「继续」入口：提示条几秒就退了，入口不能跟着一起消失
                 if (ev.text.contains("点「继续」")) turn.lastTruncated = true
+            }
+            is AgentEvent.StreamBroken -> {
+                // 连接断开：对话区自动出带颜色「继续」小字（走 continueWriting → engine.resume，
+                // 真接上干活，不往输入框塞字、不新增用户气泡）。shell.notice 无人渲染，故用 Toast。
+                turn.streamBroken = true
+                if (visible) toast("连接中断，已保留写出的内容；点对话里的「继续」接着写")
+                dev.jishu.agent.core.EngineLog.log("turn", "stream broken: ${ev.reason}")
             }
             is AgentEvent.StepPaused -> {
                 turn.runningTool = ""
                 turn.runningToolArgs = ""
                 turn.runningToolCount = 0
                 turn.stepPaused = true
-                shell.notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
+                if (visible) shell.notice = "单步模式：已暂停，点右上角「继续」进入下一轮"
             }
             is AgentEvent.Error -> {
-                // 出错前已经收到的内容不能凭空消失：引擎已落盘，界面也要显示出来
-                flushStream()
-                if (turn.streamingText.isNotBlank()) {
-                    session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
+                // 出错前已经收到的内容不能凭空消失：引擎已落盘，界面也要显示出来。
+                // 判据带上思考：推理模型常常想完就断线，只有思考没有正文，
+                // 只看 streamingText 会把那段思考一并丢掉。
+                flushStream(turn)
+                if (visible) {
+                    if (turn.streamingText.isNotBlank() || turn.streamingReasoning.isNotBlank()) {
+                        session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
+                    }
                 }
-                resetStream()
-                session.messages.add(UiMessage(Role.ASSISTANT, "⚠️ 出错了：${ev.message}"))
-                shell.notice = ""
+                resetStream(turn)
+                if (visible) {
+                    session.messages.add(UiMessage(Role.ASSISTANT, "⚠️ 出错了：${ev.message}"))
+                    shell.notice = ""
+                }
             }
             is AgentEvent.LoopEnd -> {}
         }
@@ -2464,6 +3569,7 @@ class AppState(val ctx: Context) {
         engine.continueStep(false)   // 若正卡在单步暂停，先放行再取消，否则协程要等 10 分钟
         val cur = session.sessionId
         job?.cancel()
+        clearReturnState(cur)
         AskBus.abort()          // 正在等用户回答的 ask_user 也要放行，否则协程挂到超时
         runningJobs.remove(cur)
         turn.busy = false
@@ -2483,7 +3589,8 @@ class AppState(val ctx: Context) {
             flushStream()
             // 已经吐出来的半截正文先落成一条助手消息，再标记停止——
             // 否则用户只看到「已手动停止」，刚才那几段文字凭空消失。
-            if (turn.streamingText.isNotBlank()) {
+            // 只有思考没有正文时同样保留（同 AssistantDone 的理由）。
+            if (turn.streamingText.isNotBlank() || turn.streamingReasoning.isNotBlank()) {
                 session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
             }
             resetStream()
@@ -2520,12 +3627,29 @@ class AppState(val ctx: Context) {
     private fun launchTurn(flow: kotlinx.coroutines.flow.Flow<AgentEvent>) {
         // 记住这一回合属于哪个会话：切会话后 handleEvent 不该再往当前界面写别人的内容
         val sid = session.sessionId
-        turn.busy = true
+        // 状态写在「这个会话自己的」TurnState 上，不是全局那一份。
+        // 这样用户切去别的会话再切回来，busy / 轮次 / 起始时间 / 正在跑的工具都还在。
+        val t = turnFor(sid)
+        clearReturnState(sid)
+        t.busy = true
         // 计时从「用户发出去」这一刻起：等待条上的「已用时」就是这个值
-        turn.turnStartedAt = System.currentTimeMillis()
-        turn.startClock()
+        t.turnStartedAt = System.currentTimeMillis()
+        t.startClock()
         // 长任务保活：任务期间前台服务 + wakelock，切后台/锁屏不被打断
         RunnerService.start(ctx)
+        // 悬浮胶囊：应用不在前台时把「机枢在干什么」显示在状态栏下方。
+        // 起点就给一条「思考中」步骤：卡片一展开就该看得见「它在想」，
+        // 而不是等到第一个工具才出现第一行（那段时间往往是最长的等待）。
+        dev.jishu.agent.core.CapsuleBus.begin(
+            "机枢工作中", "正在思考…",
+            steps = listOf(
+                dev.jishu.agent.core.CapsuleBus.Step(
+                    name = "思考中",
+                    state = dev.jishu.agent.core.CapsuleBus.Step.RUNNING,
+                    startedAt = System.currentTimeMillis(),
+                )
+            ),
+        )
         val newJob = scope.launch {
             // 抓住自己这个 Job：finally 里靠它判断「我是否还是当前会话的当前回合」。
             // 纠错场景下 send() 会 cancel 旧 job 再起新 job，旧协程的 finally 若照单全收，
@@ -2533,9 +3657,15 @@ class AppState(val ctx: Context) {
             val self = coroutineContext[Job]
             try {
                 dev.jishu.agent.core.EngineLog.log("turn", "collect start sid=$sid")
-                // 只有「这个回合属于当前正在看的会话」时才更新界面；
-                // 后台会话继续跑并照常落库，切回来 reload 就能看到。
-                flow.collect { ev -> if (sid == session.sessionId) handleEvent(ev) }
+                /*
+                 * 所有事件都交给 handleEvent，由它自己按「这个会话是否正被看着」分流：
+                 *  - 回合内状态（轮次 / 工具 / 流式文本 / 截断标记）**总是**写进 t；
+                 *  - 界面副作用（往消息流加气泡、notice、toast）只在 visible 时做。
+                 *
+                 * 旧写法是「不 visible 就整条丢掉」，于是后台会话的轮次与实际进度
+                 * 全不更新，用户切回来看到的还是 0 —— 就是那个「切回去第几轮和时长都不显示」。
+                 */
+                flow.collect { ev -> handleEvent(ev, t, sid) }
             } catch (e: CancellationException) {
                 // 协程被取消（用户点「停止」/ 切会话 / 纠错重发）是正常交棒，不当成错误，
                 // 必须原样抛出让 finally 跑完，否则取消语义就断了。
@@ -2549,42 +3679,97 @@ class AppState(val ctx: Context) {
                 // 让「断开」变得可解释，已产出的内容也不会凭空消失。
                 dev.jishu.agent.core.EngineLog.log("turn", "caught ${e.javaClass.simpleName}: ${e.message}")
                 Log.e("AppState", "回合协程未捕获异常", e)
-                flushStream()
-                if (turn.streamingText.isNotBlank()) {
-                    session.messages.add(UiMessage(Role.ASSISTANT, turn.streamingText, reasoning = turn.streamingReasoning))
+                flushStream(t)
+                if (sid == session.sessionId) {
+                    if (t.streamingText.isNotBlank() || t.streamingReasoning.isNotBlank()) {
+                        session.messages.add(UiMessage(Role.ASSISTANT, t.streamingText, reasoning = t.streamingReasoning))
+                    }
                 }
-                resetStream()
-                session.messages.add(
-                    UiMessage(
-                        Role.ASSISTANT,
-                        "⚠️ 机枢意外停止：${e.javaClass.simpleName}" +
-                            (e.message?.let { "：$it" } ?: "")
+                resetStream(t)
+                if (sid == session.sessionId) {
+                    session.messages.add(
+                        UiMessage(
+                            Role.ASSISTANT,
+                            "⚠️ 机枢意外停止：${e.javaClass.simpleName}" +
+                                (e.message?.let { "：$it" } ?: "")
+                        )
                     )
-                )
-                shell.notice = "机枢意外停止，已产出的内容已保留"
+                    shell.notice = "机枢意外停止，已产出的内容已保留"
+                }
             } finally {
                 dev.jishu.agent.core.EngineLog.log("turn", "finally isCurrent=${runningJobs[sid] === self}")
-                // 身份检查改成按会话粒度：同一会话里被新回合顶替的旧协程，不该复位状态、
-                // 不该停前台服务；而「别的会话」的回合更不该碰当前会话的界面状态。
+                /*
+                 * 身份检查按会话粒度：同一会话里被新回合顶替的旧协程，不该复位状态、
+                 * 不该停前台服务；而「别的会话」的回合更不该碰当前会话的界面状态。
+                 *
+                 * 收尾分三档，别混在一起：
+                 *  1) 本会话自己的回合内状态 —— 永远清（t.finishRound()），
+                 *     不管用户现在看着哪个会话；不清的话 A 跑完后切回 A，
+                 *     副标题还挂着「第 N 轮 · 正在跑 sh」。
+                 *  2) 全局资源（前台服务、悬浮胶囊）—— 只有「全机已经没有任何回合在跑」
+                 *     才收。旧写法是「当前会话结束就收」，两个会话同时跑时
+                 *     A 先结束会把 B 还在用的胶囊和服务一起关掉。
+                 *  3) 界面副作用（notice / 刷新用量）—— 只对当前会话做。
+                 */
                 if (runningJobs[sid] === self) {
                     runningJobs.remove(sid)
-                    if (sid == session.sessionId) {
-                        turn.busy = false
-                        turn.runningTool = ""
-                        turn.runningToolArgs = ""
-                        turn.runningToolCount = 0
-                        turn.progressIteration = 0
-                        turn.progressMax = 0
-                        turn.stepPaused = false
-                        turn.toolStartedAt = 0L
-                        turn.turnStartedAt = 0L
-                        turn.stopClock()
+                    t.finishRound()
+                    // 自动返航兜底：整轮结束时人还留在工具带去的那个 App 里，回对话页。
+                    // 只对「正看着的会话」做：后台会话的回合结束不该把用户从当前页面抢走。
+                    if (sid == session.sessionId && leftThisTurn[sid] == true) {
+                        returnToChat("turn end")
+                    }
+                    clearReturnState(sid)
+                    if (runningJobs.isEmpty()) {
                         RunnerService.stop(ctx)
+                        dev.jishu.agent.core.CapsuleBus.end()
                     }
                     // 一轮对话结束余额会变，顺手刷新（refreshBalance 内部有 30 秒节流）
                     runCatching { balanceState.refreshBalance() }
+                    // 本会话用量：引擎在流式过程中已经累加进库，这里重读一次让副标题跟上。
+                    // 不放在 finally 之外，是因为中断/报错结束时也必须更新——那同样花了 token。
+                    runCatching {
+                        if (sid == session.sessionId) refreshSessionUsage()
+                    }
+                    /*
+                     * 自动起名：只在标题还是默认「新会话」时才写，写完立刻刷列表。
+                     *
+                     * 为什么放在回合结束而不是发送时：发送那一刻助手还什么都没答，
+                     * 光凭用户一句话起名常常起偏（「帮我看下这个」这种开头毫无信息量）；
+                     * 等这一轮跑完，用户问了什么、助手做了什么都在库里，模型才归纳得出主题。
+                     *
+                     * 为什么交给模型而不是截取第一句话：截取只是把提问原样搬过去，
+                     * 「在吗」「这是什么错」「帮我看下这个」这类开头会得到毫无信息量的标题。
+                     * 模型读完整轮之后才可能给出「修复构建脚本路径」这种真正的主题。
+                     *
+                     * 成本控制：素材封顶 2400 字、输出上限 12 字，且只在标题仍是默认值时发请求；
+                     * 模型失败/断网时自动退回字符串规则，绝不让会话停在「新会话」。
+                     */
+                    runCatching { autoTitleFromFirstUser(sid) }
+                    // 记忆宫殿·自动沉淀：与起名同一时机（库里已有完整一轮），内部自带全部闸门
+                    runCatching { autoExtractMemory(sid) }
                     // 消息数实时：助手回复落库后再刷一次，会话列表的条数才是最终值
                     refreshSessions()
+                    // 多版位置：整轮结束才对一次（重答会产生新答案，版本条要变成「2 / 2」）。
+                    // 放在这里而不是 AssistantDone：那个事件在主循环里每轮迭代都发一次，
+                    // 一个几十轮的任务会白跑几十遍查询。
+                    if (sid == session.sessionId) refreshVariantPos()
+                    /*
+                     * 回合正常结束后接力处理**本会话**的插话队列。
+                     *
+                     * 队列现在按会话分开（见 pendingBySession），所以这里只抽 sid 自己那条；
+                     * drainPending(sid) 内部还会再校验一次「sid 是否仍是当前会话」——
+                     * 用户可能已经切走了，那时不能把 A 的插话发进 B。
+                     *
+                     * 只在「这个 job 仍是当前回合」时才续跑——被新回合顶替的旧协程
+                     * 不该抢着把队列再抽干一次，否则会出现同一条消息跑两遍。
+                     *
+                     * 放 finally 的最后、且用独立的 launch 起：drainPending 内部会调 launchTurn
+                     * 新建一个 job，直接在 finally 里同步调用会把 runningJobs 的登记顺序搅乱。
+                     */
+                    if (pendingQueue(sid).isNotEmpty()) {
+                        scope.launch { drainPending(sid) }
+                    }
                 }
             }
         }
@@ -2599,14 +3784,36 @@ class AppState(val ctx: Context) {
      *  2) 用 runCatching 包住，续跑本身出错不能把 finally 之后的调用栈炸掉；
      *  3) 消息补成用户气泡，让用户看到「我刚发的话确实被处理了」，而不是凭空消失。
      */
-    private fun drainPending() {
-        val next = pendingMessages.poll() ?: return
-        if (_pendingUi.isNotEmpty()) _pendingUi.removeAt(0)
+    private fun drainPending(sid: Long) {
+        /*
+         * 不在「这个会话正被看着」的时候直接不动它。
+         *
+         * 用户可能已经切走了——这时把 A 的插话发出去，等于把 A 的内容塞进 B 的界面
+         * （就是用户报的那个串台）。插话待在该会话自己的队列里，等切回来再发：
+         * switchSession 的 reload 回调里有这个触发点。
+         *
+         * 早先这里写的是「先 poll 再放回队首」，那要重建整条链、还得多推一次总线，
+         * 只为了绕开「先判断还是后判断」——把判断提到前面就没有这些事了。
+         */
+        if (sid != session.sessionId) return
+        val next = pendingQueue(sid).poll() ?: return
+        syncPendingUi(sid)
+        // 双轨防重：这条已经从待发队列取出、要作为新回合发送了，
+        // 必须同时把它从引擎的插话总线里摘掉。否则下一次轮次边界引擎又 poll 到它，
+        // 同一句话会被发送两遍（一次当新回合、一次当插话注入）。
+        dev.jishu.agent.core.PendingInjectBus.removeFirst(sid, next.text)
         runCatching {
-            session.messages.add(UiMessage(Role.USER, next.text.ifBlank { "（见附图）" }, images = next.images))
+            session.messages.add(
+                UiMessage(
+                    Role.USER,
+                    next.text.ifBlank { "（见附图）" },
+                    images = next.images,
+                    files = next.files,
+                )
+            )
             resetStream()
             shell.notice = ""
-            launchTurn(engine.run(session.sessionId, next.text, next.images))
+            launchTurn(engine.run(session.sessionId, next.text, next.images, files = next.files))
         }.onFailure {
             // 续跑失败要把状态露出来，不能让用户以为消息还在跑
             shell.notice = "排队的消息启动失败：${it.message ?: it.javaClass.simpleName}"
@@ -2625,6 +3832,7 @@ class AppState(val ctx: Context) {
         if (session.messages.isEmpty()) { shell.notice = "还没有可续写的内容"; return }
         turn.turnLimitHit = false
         turn.lastTruncated = false
+        turn.streamBroken = false
         resetStream()
         launchTurn(engine.resume(session.sessionId))
     }
@@ -2636,31 +3844,152 @@ class AppState(val ctx: Context) {
     fun regenerate() {
         if (turn.busy) { shell.notice = "正在运行，先停止再重答"; return }
         if (!prefs.isConfigured()) { shell.notice = "请先在「设置」里填写模型"; return }
-        // 截图注入的「画面快照」也是 USER 角色，直接取最后一条会把那句说明当成提问重答
+        // 引擎注入的「看图」消息（截图 / 生图产物）也是 USER 角色，
+        // 直接取最后一条会把那句说明当成提问重答。必须用合并后的判定，
+        // 只看 isScreenSnapshot 会漏掉生图产物那条。
         val idx = session.messages.indexOfLast {
-            it.role == Role.USER && !dev.jishu.agent.core.isScreenSnapshot(it.text)
+            it.role == Role.USER && !dev.jishu.agent.core.isInjectedImageNote(it.text)
         }
         if (idx < 0) { shell.notice = "还没有可重答的提问"; return }
         val text = session.messages[idx].text
         val imgs = session.messages[idx].images
-        // 回滚存储：删掉最后一条用户输入及其后的助手回复/工具结果
-        repo.deleteFromLastUserInput(session.sessionId)
-        // 重新加载走 afterLoad 回调：reload() 是异步的，加载完成时会 clear() 再 addAll()。
-        // 如果把下面的 add / busy / 起协程写在回调外面，那条用户消息会被 clear() 抹掉，
-        // 而且会在加载完成前就开跑一轮，历史还是旧的。
-        reload(afterLoad = {
-            session.messages.add(UiMessage(Role.USER, text, images = imgs))
-            resetStream()
-            launchTurn(engine.run(session.sessionId, text.ifBlank { "继续" }, imgs))
-        })
+        val sid = session.sessionId
+        // 提问消息的 DB 主键：备选版按它归档。
+        // 不用「第几条提问」序号——删中间一条或裁剪老消息后序号会整体顶偏，版本会挂到别的轮次。
+        // 界面里刚发出去那条气泡 dbId=0（只有 reload 从库里读才带主键），
+        // 所以取不到时按序号回查一次。
+        val dbId = session.messages[idx].dbId
+        val ordinal = dev.jishu.agent.core.userOrdinalBefore(session.messages.map { it.role }, idx)
+        // 旧答案先存成备选版：重答之后「上一版」还能回头看（借鉴 dsh-Go 的多版回答）。
+        //
+        // 本轮范围的终止条件必须是「遇到真正的用户提问」——截图/生图注入的消息也是
+        // USER 角色，用 takeWhile { role != USER } 会在那一句上提前截断，
+        // 一轮里带过截图或生图产物的回答，旧版就直接丢了（版本条也不出现）。
+        val tail = session.messages.drop(idx + 1)
+        val turnEnd = tail.indexOfFirst {
+            it.role == Role.USER && !dev.jishu.agent.core.isInjectedImageNote(it.text)
+        }.let { if (it < 0) tail.size else it }
+        val oldAns = tail.subList(0, turnEnd)
+            .lastOrNull { it.role == Role.ASSISTANT && it.text.isNotBlank() }
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val userMsgId = if (dbId > 0) dbId else repo.userMessageIdAt(sid, ordinal)
+                    // 找不到提问行就取消重答：下面要用 appendUser=false 续跑，
+                    // 库里没有这句提问的话模型看到的上下文是断的，答出来的东西会挂错轮次。
+                    // 旧实现这里走 deleteFromLastUserInput（连提问一起删）却仍然 appendUser=false，
+                    // 等于把提问删了又不补回去 —— 语义是反的。
+                    if (userMsgId <= 0) return@runCatching false
+                    if (oldAns != null) {
+                        repo.addAnswerVariant(
+                            sid, userMsgId, oldAns.text, oldAns.reasoning, oldAns.model, oldAns.createdAt
+                        )
+                    }
+                    // 只删答案、保留提问：模型上下文正好停在这句提问上，
+                    // 所以下面重跑要 appendUser=false（提问已在库里，再 append 会重复一条）
+                    repo.deleteAfterUserMsg(sid, userMsgId)
+                    true
+                }.getOrDefault(false)
+            }
+            if (!ok) { shell.notice = "找不到这条提问，重答已取消"; return@launch }
+            reload(afterLoad = {
+                resetStream()
+                launchTurn(
+                    engine.run(
+                        sid, text.ifBlank { "继续" }, imgs, appendUser = false
+                    )
+                )
+            })
+        }
+    }
+
+    /**
+     * 切换某条提问的回答版本（上一版 / 下一版）。
+     *
+     * @param userOrdinal 第几条用户提问（0 起）
+     * @param delta -1 上一版 / +1 下一版
+     */
+    fun switchAnswerVariant(userOrdinal: Int, delta: Int) {
+        if (turn.busy) { shell.notice = "运行中不能切版本，先停止"; return }
+        val sid = session.sessionId
+        if (sid <= 0 || userOrdinal < 0 || delta == 0) return
+        // 定位这一轮：提问消息的 DB 主键（备选表按它存）+ 该轮结论消息的下标
+        val msgs = session.messages
+        var ord = -1
+        var ansIdx = -1
+        var userMsgId = 0L
+        for ((i, m) in msgs.withIndex()) {
+            if (m.role == Role.USER && !dev.jishu.agent.core.isInjectedImageNote(m.text)) {
+                ord++
+                if (ord == userOrdinal) userMsgId = m.dbId
+            }
+            if (ord == userOrdinal && m.role == Role.ASSISTANT && m.text.isNotBlank()) ansIdx = i
+        }
+        val ans = msgs.getOrNull(ansIdx) ?: run { shell.notice = "找不到这一轮的答案"; return }
+        if (userMsgId <= 0L) { shell.notice = "这一轮还没落库，稍后再试"; return }
+        scope.launch {
+            val target = withContext(Dispatchers.IO) {
+                runCatching {
+                    repo.switchVariant(
+                        sid, userMsgId, ans.dbId,
+                        ans.text, ans.reasoning, ans.model, ans.createdAt, delta,
+                    )
+                }.getOrNull()
+            }
+            if (target == null) { shell.notice = "已经到头了"; return@launch }
+            // 只替换这一条，不整段 reload（省一次全量读库）
+            val i = session.messages.indexOfFirst { it.key == ans.key }
+            if (i >= 0) {
+                session.messages[i] = ans.copy(
+                    text = target.content, reasoning = target.reasoning,
+                    model = target.model, createdAt = target.createdAt,
+                )
+            }
+            refreshVariantPos()
+            shell.notice = "已切换回答版本"
+        }
+    }
+
+    /**
+     * 重算当前会话的多版位置（切版本 / 删消息后调用）。
+     *
+     * 先在库里查一遍有没有备选版：没有就一条轻查询直接返回，不读整段历史。
+     * 有的话才 loadMessages（约几十 KB）来折算序号——这种情况本身很罕见。
+     */
+    private fun refreshVariantPos() {
+        val sid = session.sessionId
+        if (sid <= 0) { session.updateVariantPos(emptyMap()); return }
+        scope.launch {
+            val map = withContext(Dispatchers.IO) {
+                runCatching {
+                    val varTimes = repo.variantTimes(sid)
+                    if (varTimes.isEmpty()) return@runCatching emptyMap<Int, Pair<Int, Int>>()
+                    val raw = repo.loadMessages(sid)
+                    dev.jishu.agent.core.AnswerVariants.positionsByOrdinal(raw, varTimes)
+                }.getOrDefault(emptyMap())
+            }
+            if (sid == session.sessionId) session.updateVariantPos(map)
+        }
+    }
+
+    /**
+     * 轻量提示：后台操作的结果要让用户看见。
+     *
+     * 以前压缩结果写进 shell.notice，但全项目没有任何地方渲染 notice（只赋值不展示），
+     * 用户点了压缩完全看不到反馈，误以为没压。这里直接用 Toast 弹出来。
+     * 调用点都在主线程（Compose 点击回调 / scope=Dispatchers.Main 的协程 IO 之后自动回主线程），
+     * 无需再切线程。
+     */
+    private fun toast(msg: String) {
+        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
     }
 
     /** 一键压缩当前会话上下文：把早期消息折成摘要，立刻省下 token */
     fun compressNow() {
-        if (turn.busy) { shell.notice = "运行中不能压缩上下文，先停止或等这一轮结束"; return }
+        if (turn.busy) { toast("运行中不能压缩上下文，先停止或等这一轮结束"); return }
         if (turn.compacting) return
         turn.compacting = true
-        shell.notice = "正在压缩上下文…"
+        toast("正在压缩上下文…")
         val target = session.sessionId
         scope.launch {
             // 读全量消息 + 拼摘要 + 删旧写新，几百条时在主线做会明显卡顿，统一挪到 IO
@@ -2668,24 +3997,24 @@ class AppState(val ctx: Context) {
             turn.compacting = false
             val removed = res.getOrNull()
             if (removed == null) {
-                shell.notice = "压缩失败，原消息已保留"
+                toast("压缩失败，原消息已保留")
                 return@launch
             }
             if (removed == COMPACT_TOO_FEW) {
-                shell.notice = "消息还不多，暂时不用压缩"
+                toast("消息还不多，暂时不用压缩")
                 return@launch
             }
             if (removed == COMPACT_NO_SAFE_CUT) {
                 // 「消息不多」是另一回事：这里是真的压不动，不能说成没什么可压
-                shell.notice = "这段历史找不到可安全切分的位置（需要一轮问答整体落在早期区间），本次未改动"
+                toast("这段历史找不到可安全切分的位置（需要一轮问答整体落在早期区间），本次未改动")
                 return@launch
             }
             // 压缩期间用户可能已经切走会话，只有还在同一条会话上才刷新界面
             if (target == session.sessionId) reload()
             // 措辞刻意强调「原文还在」：压缩现在只影响模型看到多少，库里一条没删。
             // 旧版本这里写的是「原文折成摘要」，读起来像原文已经没了。
-            shell.notice = if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
-            else "这次没有需要压缩的内容"
+            toast(if (removed > 0) "已压缩：模型侧减少 $removed 条，原文仍完整保留，可在上方摘要卡查看"
+            else "这次没有需要压缩的内容")
         }
     }
 
@@ -2704,20 +4033,73 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /** 关闭弹窗并停掉倒计时。 */
-    private fun clearApproval() = approvalState.clear()
+    /** 关闭弹窗并停掉倒计时（只清当前会话的；其它会话的审批别动）。 */
+    private fun clearApproval() = approvalState.clearForSession(session.sessionId)
 
     fun answerApproval(decision: ApprovalDecision) {
         val a = approvalState.take() ?: return
         engine.resolveApproval(a.token, decision)
         if (decision == ApprovalDecision.ALLOW_ALWAYS) {
-            shell.notice = "已永久允许「${a.toolName}」（${a.risk}）；可在设置里清除"
+            val p = a.cmdPrefix?.takeIf { it.isNotBlank() }
+            val exact = a.cmdExact?.takeIf { it.isNotBlank() }
+            shell.notice = when {
+                p != null -> "已永久允许命令「$p」（${a.risk}）；可在设置里清除"
+                // 逐字授权：说清它只认这一条原文，改一个字就会重新问
+                exact != null -> "已永久允许这条命令（逐字相同才自动通过，${a.risk}）；可在设置里清除"
+                // 引擎侧不会给高危 shell 落工具级白名单（见 ApprovalPolicy.allowToolLevelGrant）
+                !dev.jishu.agent.core.ApprovalPolicy.allowToolLevelGrant(a.toolName, a.risk) ->
+                    "这条命令没有可授权的粒度，只放行这一次（${a.risk}）"
+                else -> "已永久允许「${a.toolName}」（${a.risk}）；可在设置里清除"
+            }
+        }
+    }
+
+    /**
+     * 从第 index 条消息处分叉出新会话（借鉴 Eta 的会话分支）。
+     *
+     * 与 [recallUser] 的区别：那个是「删掉这段重来」（原会话被破坏），
+     * 这个是「另起一条路」（原会话完整保留）。用户想比较两种问法时只能靠后者。
+     *
+     * 分叉点语义：新会话包含「这条消息之前的一切 + 这条用户提问本身」，
+     * 不带它的回答——所以切过去之后可以直接改问法重发。
+     */
+    fun forkFromMessage(index: Int) {
+        if (turn.busy) { shell.notice = "运行中不能分叉，请先停止"; return }
+        val msgs = session.messages
+        val m = msgs.getOrNull(index) ?: return
+        val sid = session.sessionId
+        if (sid <= 0L) return
+        // 分叉点按「第几条用户消息」定位：界面下标会随本地提示行/占位漂移，不能直接用
+        val ordinal = if (m.role == Role.USER) {
+            dev.jishu.agent.core.userOrdinalBefore(msgs.map { it.role }, index)
+        } else {
+            // 在助手消息上点分支：从它那一轮的用户提问处分叉
+            dev.jishu.agent.core.userOrdinalBefore(msgs.map { it.role }, index) - 1
+        }.coerceAtLeast(-1)
+        scope.launch {
+            val newId = withContext(Dispatchers.IO) {
+                runCatching { repo.forkSession(sid, ordinal, includeAnchor = true) }.getOrDefault(-1L)
+            }
+            if (newId <= 0L) {
+                shell.notice = "分叉失败：没找到分叉点"
+                return@launch
+            }
+            refreshSessions()
+            switchSession(newId)
+            shell.notice = "已分叉为新会话（原会话完整保留）"
         }
     }
 
     /**
      * 重新编辑：撤回 index 这条用户消息及其之后的所有内容（没回复、出错、
      * 或只是想改措辞时都能用），文本送回输入框，改完直接重发。
+     *
+     * 与 [regenerate] 的差别（两个入口看着像同一件事，行为必须说清）：
+     *  - **重答**：同一条提问换个回答，旧版存进备选表，可切回来（「‹ 1/2 ›」）。
+     *  - **重新编辑**：改的是提问本身，整轮含提问一起删掉重发 —— **旧回答不保留**。
+     *
+     * 为什么不保留：改完措辞就是另一条提问了，把「另一个问题的答案」挂在它下面当备选版
+     * 会误导（模型上下文也会对不上）。要留旧版请用「重答」。
      */
     fun recallUser(index: Int) {
         if (turn.busy) { shell.notice = "运行中不能重新编辑，请先停止"; return }
@@ -2735,7 +4117,8 @@ class AppState(val ctx: Context) {
             runCatching { withContext(Dispatchers.IO) { repo.deleteFromUserAt(session.sessionId, ordinal) } }
             shell.rollingBack = false
             composer.draftRequest = m.text
-            shell.notice = "已撤回，可修改后重新发送"
+            // 文案点明「旧回答不保留」：这一轮连提问一起删掉了，想留旧版得用「重答」
+            shell.notice = "已撤回，可改完重发（旧回答不保留；想留旧版请用「重答」）"
         }
     }
 
@@ -2752,10 +4135,15 @@ class AppState(val ctx: Context) {
         val id = m.dbId
         session.messages.removeAt(index)
         resetStream(); turn.runningTool = ""; turn.runningToolArgs = ""; turn.runningToolCount = 0; clearApproval()
-        if (id <= 0) { shell.notice = "已删除"; return }
+        // 删的是提问或答案时，这一轮的「1/2 版本条」必须跟着消掉。
+        // 只在库里删完（或本来就没落库）之后算一次就够——早先这里前后各算一次，
+        // 前面那次库还没删、算是白算。
+        if (id <= 0) { refreshVariantPos(); shell.notice = "已删除"; return }
         scope.launch {
             val r = runCatching { withContext(Dispatchers.IO) { repo.deleteMessageById(session.sessionId, id) } }
             shell.notice = if (r.isFailure) "删除失败：${r.exceptionOrNull()?.message ?: "未知错误"}" else "已删除"
+            // 库里删完（连带清掉了该提问的备选版）才算，位置与库一致
+            refreshVariantPos()
         }
     }
 
@@ -2777,6 +4165,23 @@ class AppState(val ctx: Context) {
     fun dispose() {
         job?.cancel()
         scope.cancel()
+    }
+
+    /**
+     * 工具名的中文短标签：悬浮胶囊和通知上要写「机枢·生图」这种人话，
+     * 直接漏 `image_gen` 出来用户看不懂。
+     */
+    private fun toolLabel(name: String): String = when (name) {
+        "sh", "bash" -> "跑命令"
+        "read", "write", "edit", "ls", "glob", "grep", "read_multiple_files" -> "读写文件"
+        "ui_dump", "ui_action", "ui_find", "screenshot", "ui_status" -> "操作界面"
+        "web_fetch", "http_request", "web_search" -> "上网"
+        "image_gen" -> "生图"
+        "video_gen" -> "生视频"
+        "build_apk" -> "编译"
+        "delegate_task", "dispatch_team" -> "派专家"
+        "task", "note" -> "记进度"
+        else -> name.substringBefore('_').ifBlank { name }
     }
 
     // ---------- 技能种子 ----------

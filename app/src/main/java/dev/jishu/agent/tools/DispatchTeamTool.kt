@@ -32,13 +32,7 @@ class DispatchTeamTool : Tool {
 
     override val spec = ToolSpec(
         name = "dispatch_team",
-        description = """派遣多个子 Agent 并行完成一个开发目标（一个项目内、独立 git 分支隔离）。
-适合：目标可拆成多个相对独立的子任务（如「重构模块A + 给模块B补测试 + 更新文档」），并行提速。
-每个子任务必须自包含（写清背景、目标、约束、期望产出），子 Agent 看不到当前对话上下文。
-type 按任务性质选：CODE=写代码/重构（强模型），TEST=测试/调研（中档模型），DOCS=文档/翻译（轻量模型）。
-role 可选：填专家角色 id，子 Agent 会以该专家的人设执行任务（如测试任务派给测试专家）；不填则是无人设的工程师。
-派遣后子 Agent 在独立分支工作，完成后进入待审查队列，由用户在主对话里逐个审查合并。
-返回任务 id 清单与调度状态。不要用来派一句话就能答完的小事。""",
+        description = """并行派遣多个子 Agent 做一个开发目标（各自独立 git 分支，完成后由用户在主对话逐个审查合并）。""",
         schema = objectSchema(
             props = mapOf(
                 "goal" to prop("string", "本轮派遣要完成的总体目标（一句话说清要达成什么）"),

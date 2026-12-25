@@ -21,17 +21,29 @@ import java.nio.file.FileSystems
 /**
  * 读时记指纹（mtime+size），写/改前校验：
  * 文件被其他会话或外部进程改过就拒绝写入，要求先重读，避免静默覆盖别人的改动。
+ *
+ * **键必须带会话 id**（[StampKey]）：旧实现只按绝对路径建键，于是两个会话并行时
+ * A 读完文件、B 写同一个文件（B 会 mark，刷新了全局时间戳），A 再写时 `check` 比对的是
+ * B 写后的值 —— 看起来「仍是最新」，A 就把 B 刚写的内容覆盖了，跨会话保护形同虚设。
+ * 按 (sessionId, path) 分键后，每个会话只看得见自己的观测值：B 的写不会让 A 的指纹变新，
+ * A 的 check 仍然发现文件变了，于是要求 A 重新 read（这本来就是想要的行为）。
+ *
+ * 线程安全：并行只读批次（引擎在「整批只读」时会并发跑工具）会同时 mark，
+ * 旧实现用的 `mutableMapOf` 并发写会破坏内部结构 —— 改用 [ConcurrentHashMap]。
  */
 internal object FileStamps {
-    private val stamps = mutableMapOf<String, Pair<Long, Long>>()
 
-    fun mark(f: File) {
-        stamps[f.absolutePath] = f.lastModified() to f.length()
+    private data class StampKey(val sessionId: Long, val path: String)
+
+    private val stamps = java.util.concurrent.ConcurrentHashMap<StampKey, Pair<Long, Long>>()
+
+    fun mark(sessionId: Long, f: File) {
+        stamps[StampKey(sessionId, f.absolutePath)] = f.lastModified() to f.length()
     }
 
     /** 返回 null 表示可以写；非 null 是拒绝原因。 */
-    fun check(f: File): String? {
-        val seen = stamps[f.absolutePath] ?: return null
+    fun check(sessionId: Long, f: File): String? {
+        val seen = stamps[StampKey(sessionId, f.absolutePath)] ?: return null
         val now = f.lastModified() to f.length()
         if (now != seen) {
             return "STALE_FILE：${f.absolutePath} 在你读取后被其他会话/进程改过" +
@@ -39,6 +51,11 @@ internal object FileStamps {
                 "为避免覆盖别人的改动，请先重新 read 该文件再写。"
         }
         return null
+    }
+
+    /** 清掉某个会话的全部指纹（会话删除时调用，避免表无限长）。 */
+    fun clearSession(sessionId: Long) {
+        stamps.keys.removeIf { it.sessionId == sessionId }
     }
 }
 
@@ -78,7 +95,7 @@ private fun humanSize(bytes: Long): String = when {
 class ReadTool : Tool {
     override val spec = ToolSpec(
         "read",
-        "读取文本文件，返回带行号的内容。大文件请用 offset/limit 分段读取（默认最多 400 行）。",
+        "读取文本文件，返回带行号的内容。",
         objectSchema(
             mapOf(
                 "path" to prop("string", "文件路径"),
@@ -105,7 +122,7 @@ class ReadTool : Tool {
             sb.append(i + 1).append('\t').append(lines[i]).append('\n')
         }
         if (end < lines.size) sb.append("…（还有 ${lines.size - end} 行，用 offset=${end + 1} 继续）\n")
-        FileStamps.mark(f)
+        FileStamps.mark(rt.sessionId, f)
         return sb.toString()
     }
 }
@@ -113,7 +130,7 @@ class ReadTool : Tool {
 class WriteTool : Tool {
     override val spec = ToolSpec(
         "write",
-        "写入文件（覆盖）。会自动创建父目录，并在覆盖前自动建立 checkpoint 以便回滚。",
+        "写入文件（覆盖）。",
         objectSchema(
             mapOf(
                 "path" to prop("string", "文件路径"),
@@ -128,12 +145,12 @@ class WriteTool : Tool {
         val f = resolvePath(rt, args.optString("path"))
         val content = args.optString("content")
         if (f.exists() && f.isDirectory) throw ToolError("${f.absolutePath} 是目录")
-        FileStamps.check(f)?.let { throw ToolError(it) }
+        FileStamps.check(rt.sessionId, f)?.let { throw ToolError(it) }
         f.parentFile?.mkdirs()
         val existed = f.exists()
         if (existed) rt.saveCheckpoint(f.absolutePath)
         f.writeText(content)
-        FileStamps.mark(f)
+        FileStamps.mark(rt.sessionId, f)
         return "已写入 ${f.absolutePath}（${content.length} 字符${if (existed) "，覆盖前已建检查点" else ""}）"
     }
 }
@@ -171,11 +188,11 @@ class EditTool : Tool {
         if (count == 0) throw ToolError("文件中找不到该片段。请先 read 确认原文（注意缩进与空白）")
         val all = args.optBoolean("replace_all", false)
         if (count > 1 && !all) throw ToolError("该片段出现 $count 次，不唯一。请补充上下文，或设 replace_all=true")
-        FileStamps.check(f)?.let { throw ToolError(it) }
+        FileStamps.check(rt.sessionId, f)?.let { throw ToolError(it) }
         rt.saveCheckpoint(f.absolutePath)
         val out = if (all) text.replace(old, new) else text.replaceFirst(old, new)
         f.writeText(out)
-        FileStamps.mark(f)
+        FileStamps.mark(rt.sessionId, f)
         return "已修改 ${f.name}：替换 $count 处（${text.length}→${out.length} 字符）"
     }
 }
@@ -245,7 +262,7 @@ class GlobTool : Tool {
 class GrepTool : Tool {
     override val spec = ToolSpec(
         "grep",
-        "在目录内按正则搜内容，返回 文件:行号: 内容。最多 200 条命中。",
+        "在目录内按正则搜内容，返回 文件:行号: 内容。",
         objectSchema(
             mapOf(
                 "pattern" to prop("string", "正则表达式"),
@@ -295,18 +312,13 @@ class GrepTool : Tool {
 class DirectoryTreeTool : Tool {
     override val spec = ToolSpec(
         "directory_tree",
-        """以树形结构列出目录内容，一次看清层级关系。
-用途：接手一个陌生项目、找文件在哪、确认目录里有什么。
-- max_depth：递归深度，默认 3
-- show_hidden：是否包含 . 开头的隐藏文件，默认 false
-- max_entries：最多列出多少项，默认 400（超出会标注截断）
-只想看一层用 ls 更快。""",
+        """树形列目录，一次看清层级。只看一层用 ls。""",
         objectSchema(
             mapOf(
                 "path" to prop("string", "目录路径"),
                 "max_depth" to prop("integer", "递归深度，默认 3"),
-                "show_hidden" to prop("boolean", "是否显示隐藏文件，默认 false"),
-                "max_entries" to prop("integer", "最多列出项数，默认 400"),
+                "show_hidden" to prop("boolean", "含隐藏文件，默认 false"),
+                "max_entries" to prop("integer", "最多项数，默认 400"),
             ),
             listOf("path"),
         ),
@@ -361,19 +373,15 @@ class DirectoryTreeTool : Tool {
 class ReadMultipleTool : Tool {
     override val spec = ToolSpec(
         "read_multiple_files",
-        """一次读取多个文件，返回各自内容（带文件名分隔）。
-用途：同时看几个相关文件（接口定义 + 实现 + 测试）、批量检查配置。
-- paths：文件路径数组
-- max_lines：每个文件最多多少行，默认 200（超出标注截断）
-单个大文件用 read 的 offset/limit 分段读更合适。""",
+        """一次读多个文件，各带文件名分隔。单文件大用 read 分段。""",
         objectSchema(
             mapOf(
                 "paths" to JSONObject().apply {
                     put("type", "array")
-                    put("description", "文件路径数组，如 [\"a.kt\",\"b.kt\"]")
+                    put("description", "文件路径数组")
                     put("items", JSONObject().put("type", "string"))
                 },
-                "max_lines" to prop("integer", "每个文件最多行数，默认 200"),
+                "max_lines" to prop("integer", "每文件行数上限，默认 200"),
             ),
             listOf("paths"),
         ),

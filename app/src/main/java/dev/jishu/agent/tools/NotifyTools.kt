@@ -16,14 +16,11 @@ class NotifyListTool(private val ctx: Context) : Tool {
 
     override val spec = ToolSpec(
         name = "notify_list",
-        description = """列出最近收到的通知（谁发了什么消息、哪个应用推送）。
-用途：用户说「刚才谁给我发消息」「看看有什么通知」时使用。
-需要「通知使用权」，未授权时若设备已 root 会自动开启（否则请提示用户去设置里授权）。
-只能看到本应用启动之后收到的通知。""",
+        description = """列出最近收到的通知（谁发了什么）。""",
         schema = objectSchema(
             props = mapOf(
-                "limit" to prop("integer", "最多返回多少条，默认 20，上限 100"),
-                "app" to prop("string", "只看某个应用（匹配应用名或包名，包含即可），如「微信」「com.tencent.mm」"),
+                "limit" to prop("integer", "返回条数，默认 20，最大 100"),
+                "app" to prop("string", "只看某应用（名或包名包含匹配）"),
             ),
             required = emptyList(),
         ),
@@ -79,7 +76,7 @@ class NotifyClearTool : Tool {
 
     override val spec = ToolSpec(
         name = "notify_clear",
-        description = "清空机枢已收集的通知记录（只是本地缓存，不会动系统通知栏）。",
+        description = "清空本应用的通知缓存（不动系统通知栏）。",
         schema = objectSchema(props = emptyMap(), required = emptyList()),
         risk = Risk.LOW,
     )

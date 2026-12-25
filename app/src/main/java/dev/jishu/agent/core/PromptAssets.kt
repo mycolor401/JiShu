@@ -2,6 +2,7 @@ package dev.jishu.agent.core
 
 import android.content.Context
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * 提示词分层资产：assets/prompts 的十层规则文本，首启释放到 filesDir/prompts，
@@ -10,7 +11,7 @@ import java.io.File
  * 设计要点：
  * - 只装「静态规则文本」。动态数据（设备信息、技能列表、MCP、委派角色、用户附加）
  *   不进资产，由 AgentEngine 在对应层之后拼接。
- * - 释放时跳过已存在文件：用户改过的层不会被 assets 更新覆盖。
+ * - 释放时按哈希基线判断：用户没改过的层跟随 assets 更新，改过的层保留。
  * - 读层时私有目录优先，回落 assets 默认；reset = 删私有文件回落默认。
  */
 object PromptAssets {
@@ -37,21 +38,58 @@ object PromptAssets {
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
 
-    /** 首启释放：assets/prompts 全部 .md 拷到 filesDir/prompts，已存在不覆盖。 */
+    /**
+     * 释放 / 跟随更新：assets/prompts 全部 .md 同步到 filesDir/prompts。
+     *
+     * 关键：不能「已存在就跳过」，否则发版后内置层改了文案永远推不到已装用户。
+     * 也不能「一律覆盖」，否则会冲掉用户自己编辑过的层。
+     * 做法是记录每条已释放默认文本的哈希基线（prefs:base_<layer>）：
+     *  - 私有文件内容 == 基线 → 用户没动过，可以安全跟随 assets 更新；
+     *  - 私有文件内容 != 基线 → 用户改过，保留；
+     *  - 无基线（老版本升上来）→ 只把当前内容记为基线，本次不覆盖。
+     */
     fun init(ctx: Context) {
         val d = dir(ctx)
         d.mkdirs()
-        runCatching {
-            ctx.assets.list(DIR_NAME)?.forEach { name ->
-                if (!name.endsWith(".md")) return@forEach
-                val out = File(d, name)
-                if (out.isFile) return@forEach // 用户改过，保留
-                ctx.assets.open("$DIR_NAME/$name").use { input ->
-                    out.outputStream().use { output -> input.copyTo(output) }
-                }
+        LAYERS.forEach { (layer, _) -> syncLayer(ctx, d, layer) }
+    }
+
+    /** 单层同步；异常逐层吞掉，不让一个坏层挡住其余层。 */
+    private fun syncLayer(ctx: Context, d: File, layer: String) {
+        val asset = assetText(ctx, layer) ?: return
+        val out = File(d, "$layer.md")
+        if (!out.isFile) {
+            runCatching {
+                out.writeText(asset)
+                setBase(ctx, layer, hashOf(asset))
             }
+            return
+        }
+        val cur = runCatching { out.readText() }.getOrNull() ?: return
+        when (val base = prefs(ctx).getString("base_$layer", null)) {
+            null -> setBase(ctx, layer, hashOf(cur)) // 老用户：记基线，不覆盖
+            hashOf(cur) -> if (cur != asset) runCatching { // 没改过 → 跟随新默认
+                out.writeText(asset)
+                setBase(ctx, layer, hashOf(asset))
+            }
+            else -> {} // 用户改过，保留
         }
     }
+
+    private fun setBase(ctx: Context, layer: String, h: String) {
+        prefs(ctx).edit().putString("base_$layer", h).apply()
+    }
+
+    private fun hashOf(text: String): String = runCatching {
+        val md = MessageDigest.getInstance("MD5")
+        md.digest(text.toByteArray()).joinToString("") {
+            (it.toInt() and 0xff).toString(16).padStart(2, '0')
+        }
+    }.getOrDefault("")
+
+    private fun assetText(ctx: Context, layer: String): String? = runCatching {
+        ctx.assets.open("$DIR_NAME/$layer.md").bufferedReader().use { it.readText() }
+    }.getOrNull()
 
     fun isEnabled(ctx: Context, layer: String): Boolean =
         prefs(ctx).getBoolean("enabled_$layer", true)
@@ -60,9 +98,14 @@ object PromptAssets {
         prefs(ctx).edit().putBoolean("enabled_$layer", on).apply()
     }
 
-    /** 私有目录有该文件 = 已释放且用户可能改过。 */
-    fun isModified(ctx: Context, layer: String): Boolean =
-        File(dir(ctx), "$layer.md").isFile
+    /** 与内置默认内容不同才算用户改过（不再把「已释放」当成「已修改」）。 */
+    fun isModified(ctx: Context, layer: String): Boolean {
+        val f = File(dir(ctx), "$layer.md")
+        if (!f.isFile) return false
+        val cur = runCatching { f.readText() }.getOrNull() ?: return false
+        val asset = assetText(ctx, layer) ?: return true
+        return cur != asset
+    }
 
     /** 读层内容：私有目录优先，回落 assets 默认；都没有返回 null。 */
     fun read(ctx: Context, layer: String): String? {

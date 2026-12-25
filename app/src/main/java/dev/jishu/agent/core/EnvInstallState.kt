@@ -39,6 +39,9 @@ object EnvInstallState {
         version: Int = ProotEnv.ENV_VERSION,
         downloadUrl: String? = null,
         stripComponents: Int = 0,
+        expectedSha256: String = "",
+        /** 环境 id；给了就做 TOFU 记账（首次下载记下指纹，以后必须一致）。 */
+        envId: String = "",
     ): Boolean {
         if (!started.compareAndSet(false, true)) return false
         running = true
@@ -59,14 +62,25 @@ object EnvInstallState {
                     if (stale.exists()) stale.delete()
                     detail = "下载环境包"
                     percent = 0
+                    /*
+                     * 期望指纹：代码里硬编的（LinuxEnv.sha256）优先；
+                     * 没硬编就用上次下载记下的（TOFU）。两者都没有 = 首次下载，不校验但记下指纹。
+                     */
+                    val prefs = Prefs(ctx)
+                    val pinned = expectedSha256.ifBlank { prefs.envSha(envId) }
                     val dl = RootfsDownloader.download(
                         url = dlUrl,
                         dest = File(ProotEnv.EXTERNAL_ROOTFS),
+                        expectedSha256 = pinned,
                         onProgress = { p, d -> percent = p * 70 / 100; detail = d },
                         onLog = { detail = it },
                     )
                     if (dl.ok) {
                         downloaded = true
+                        // 首次（或新下载）记下指纹：下次下载必须一致，换包会被抓到
+                        if (envId.isNotBlank() && dl.sha256.isNotBlank() && prefs.envSha(envId).isBlank()) {
+                            prefs.setEnvSha(envId, dl.sha256)
+                        }
                         detail = "下载完成，开始解压"
                     } else {
                         failMsg = dl.message

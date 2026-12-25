@@ -22,29 +22,53 @@ private fun requirePackage(args: JSONObject): String {
 }
 
 /**
- * 列出已安装应用。
- * 走 PackageManager 而不是 `pm list packages`：不依赖 root，响应也快。
- * 需要 Manifest 里的 QUERY_ALL_PACKAGES 才能看到全部包（Android 11+ 包可见性限制）。
+ * 应用管理单入口：list / launch / stop / clear。
+ *
+ * list 走 PackageManager（不依赖 root、响应快），需要 Manifest 的 QUERY_ALL_PACKAGES；
+ * stop / clear 走 am force-stop / pm clear，需要 root。
  */
-class AppListTool(private val ctx: Context) : Tool {
+class AppTool(private val ctx: Context) : Tool {
 
     override val spec = ToolSpec(
-        name = "app_list",
-        description = """列出手机上已安装的应用（包名 + 应用名）。
-用途：用户说「打开微信」「把那个游戏关了」时，先用它确认包名，再用 app_launch / app_stop。
-query 可按包名或应用名模糊过滤（不区分大小写）。""",
-        schema = objectSchema(
-            props = mapOf(
-                "query" to prop("string", "按包名或应用名模糊过滤，可留空表示全部"),
-                "system" to prop("boolean", "是否包含系统应用，默认 false"),
-                "limit" to prop("integer", "最多返回多少个，默认 50，上限 200"),
+        "app",
+        """应用管理。action：
+list 列出已安装应用（可用 query 按包名/应用名模糊过滤，system=true 含系统应用，limit 默认 50）
+launch 启动应用（package）
+stop 强制停止，等同「强行停止」（package，需 root；系统应用停了可能被自动拉起）
+clear 清除全部数据，不可撤销，会清登录态/缓存（package + confirm=true，需 root）""",
+        objectSchema(
+            mapOf(
+                "action" to prop("string", "操作", listOf("list", "launch", "stop", "clear")),
+                "package" to prop("string", "应用包名，如 com.tencent.mm（list 之外都要）"),
+                "query" to prop("string", "按包名或应用名模糊过滤（list 用，留空表示全部）"),
+                "system" to prop("boolean", "是否包含系统应用，默认 false（list 用）"),
+                "limit" to prop("integer", "最多返回多少个，默认 50，上限 200（list 用）"),
+                "confirm" to prop("boolean", "必须传 true 才执行清除（clear 用）"),
             ),
-            required = emptyList(),
+            listOf("action"),
         ),
-        risk = Risk.LOW,
+        Risk.HIGH,
     )
 
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
+    /** 按 action 定级：clear 不可撤销，stop 改运行态，launch 会切前台，list 只读。 */
+    override fun riskFor(args: JSONObject): Risk = when (args.optString("action").trim().lowercase()) {
+        "list" -> Risk.LOW
+        "clear" -> Risk.HIGH
+        else -> Risk.MEDIUM
+    }
+
+    override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
+        val action = args.optString("action").trim().lowercase()
+        return when (action) {
+            "list" -> list(args)
+            "launch" -> launch(args, rt)
+            "stop" -> stop(args, rt)
+            "clear" -> clear(args, rt)
+            else -> throw ToolError("action 只支持 list/launch/stop/clear，收到「$action」")
+        }
+    }
+
+    private suspend fun list(args: JSONObject): String = withContext(Dispatchers.IO) {
         val q = args.optString("query").trim().lowercase()
         val withSystem = args.optBoolean("system", false)
         val limit = args.optInt("limit", 50).coerceIn(1, 200)
@@ -57,34 +81,18 @@ query 可按包名或应用名模糊过滤（不区分大小写）。""",
             }
             .sortedBy { it.second }
         if (apps.isEmpty()) return@withContext "没有匹配的应用（query=${q.ifEmpty { "空" }}）"
-        val sb = StringBuilder()
-        sb.append("共 ${apps.size} 个应用")
-        if (apps.size > limit) sb.append("，只显示前 $limit 个")
-        sb.append('\n')
-        apps.take(limit).forEach { (ai, label) ->
-            sb.append(ai.packageName).append("  ").append(label.ifBlank { "-" }).append('\n')
+        buildString {
+            append("共 ${apps.size} 个应用")
+            if (apps.size > limit) append("，只显示前 $limit 个")
+            append('\n')
+            apps.take(limit).forEach { (ai, label) ->
+                append(ai.packageName).append("  ").append(label.ifBlank { "-" }).append('\n')
+            }
+            append("\n用 app(action=\"launch\", package=包名) 打开；action=\"stop\" 强制停止。")
         }
-        sb.append("\n用 app_launch(package=包名) 打开；app_stop(package=包名) 强制停止。")
-        sb.toString()
     }
-}
 
-/** 启动应用：优先走 PackageManager 的启动意图，拿不到再用 monkey 兜底。 */
-class AppLaunchTool(private val ctx: Context) : Tool {
-
-    override val spec = ToolSpec(
-        name = "app_launch",
-        description = """启动一个应用。
-用途：用户说「打开微信」时使用；不知道包名就先调 app_list 查。
-失败时自动用 monkey 兜底尝试一次。""",
-        schema = objectSchema(
-            props = mapOf("package" to prop("string", "应用包名，如 com.tencent.mm")),
-            required = listOf("package"),
-        ),
-        risk = Risk.MEDIUM,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.Main) {
+    private suspend fun launch(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
         val pkg = requirePackage(args)
         val pm = ctx.packageManager
         val intent = pm.getLaunchIntentForPackage(pkg)
@@ -97,34 +105,37 @@ class AppLaunchTool(private val ctx: Context) : Tool {
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
-            ctx.startActivity(intent)
+            // startActivity 只是过一次 binder，不必占整个工具调用的线程；
+            // 真正要挪走的，是下面兜底（resolve-activity + am start）最长 30 秒的阻塞等待。
+            // 之前整个函数包在 Dispatchers.Main 里，兜底一触发就把主线程钉死 20 秒，
+            // 表现为助手正在跑任务时 App「无响应」、任务被系统打断。
+            withContext(Dispatchers.Main) { ctx.startActivity(intent) }
             "已启动 $pkg"
         } catch (e: Exception) {
-            val o = rt.shell("monkey -p $pkg -c android.intent.category.LAUNCHER 1", false, 20, null)
-            if (o.code == 0) "已通过 monkey 启动 $pkg"
-            else throw ToolError(
-                "启动失败：${e.message}；monkey 兜底也失败：${(o.stdout + o.stderr).trim().take(300)}"
+            // 兜底不能用 monkey：实测 `monkey -p X -c LAUNCHER 1` 注入的事件会让 WindowManager
+            // 认为用户旋转了屏幕（Display rotation changed to ROTATION_90），系统随之把
+            // accelerometer_rotation 写成 1——表现为「助手启动 App 时自动旋转被打开了」。
+            // 改成先解析出 LAUNCHER 组件、再用 am start -n 拉起，同样不需要 root。
+            val brief = rt.shell(
+                "cmd package resolve-activity --brief -a android.intent.action.MAIN " +
+                    "-c android.intent.category.LAUNCHER $pkg | tail -1",
+                false, 10, null,
+            ).let { (it.stdout + it.stderr).lineSequence().map(String::trim).lastOrNull { s -> s.contains('/') } }
+            if (!brief.isNullOrBlank()) {
+                val o = rt.shell("am start -n $brief", false, 20, null)
+                if (o.code == 0) return@withContext "已通过 am start 启动 $pkg（$brief）"
+                throw ToolError(
+                    "启动失败：${e.message}；am start 兜底也失败：${(o.stdout + o.stderr).trim().take(300)}"
+                )
+            }
+            throw ToolError(
+                "启动失败：${e.message}；解析 $pkg 的 LAUNCHER 组件也没成功（cmd package resolve-activity 无输出）"
             )
         }
     }
-}
 
-/** 强制停止应用：am force-stop 需要 root 身份。 */
-class AppStopTool(private val ctx: Context) : Tool {
-
-    override val spec = ToolSpec(
-        name = "app_stop",
-        description = """强制停止一个应用（相当于系统设置里的「强行停止」）。
-需要 root。用途：用户说「把 xx 关掉」「结束那个应用」。
-注意：部分系统应用被停后会被系统自动拉起。""",
-        schema = objectSchema(
-            props = mapOf("package" to prop("string", "应用包名")),
-            required = listOf("package"),
-        ),
-        risk = Risk.MEDIUM,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
+    /** am force-stop 需要 root 身份。 */
+    private suspend fun stop(args: JSONObject, rt: ToolRuntime): String {
         val pkg = requirePackage(args)
         val o = rt.shell("am force-stop $pkg", true, 30, null)
         val text = (o.stdout + o.stderr).trim()
@@ -133,27 +144,9 @@ class AppStopTool(private val ctx: Context) : Tool {
         }
         return "已强制停止 $pkg" + if (text.isNotBlank()) "（$text）" else ""
     }
-}
 
-/** 清除应用数据：pm clear 同样需要 root，且不可撤销，风险 HIGH。 */
-class AppClearTool(private val ctx: Context) : Tool {
-
-    override val spec = ToolSpec(
-        name = "app_clear",
-        description = """清除一个应用的全部数据（等同于「清除数据」，不可撤销）。
-需要 root。会删掉该应用的登录态、缓存、本地文件。
-只在用户明确要求「清空 xx 的数据」时使用；不确定就先问。""",
-        schema = objectSchema(
-            props = mapOf(
-                "package" to prop("string", "应用包名"),
-                "confirm" to prop("boolean", "必须传 true，表示确认这是不可撤销操作"),
-            ),
-            required = listOf("package", "confirm"),
-        ),
-        risk = Risk.HIGH,
-    )
-
-    override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
+    /** pm clear 同样需要 root，且不可撤销。 */
+    private suspend fun clear(args: JSONObject, rt: ToolRuntime): String {
         val pkg = requirePackage(args)
         if (!args.optBoolean("confirm", false)) {
             throw ToolError("这是不可撤销操作，需要传 confirm=true 才会执行")

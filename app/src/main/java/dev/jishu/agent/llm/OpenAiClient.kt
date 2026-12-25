@@ -4,16 +4,20 @@ import dev.jishu.agent.core.ChatMessage
 import dev.jishu.agent.core.Http
 import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.core.Role
+import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.ToolCall
 import dev.jishu.agent.core.ToolSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -66,62 +70,35 @@ class OpenAiClient(private val prefs: Prefs) {
      */
     private val http = sharedHttp
 
-    private fun endpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        return when {
-            base.endsWith("/chat/completions") -> base
-            base.endsWith("/v1") -> "$base/chat/completions"
-            else -> "$base/v1/chat/completions"
-        }
-    }
+    /*
+     * 四个端点函数都转发到 [dev.jishu.agent.core.Endpoints]：界面上的地址预览与
+     * 真正发请求必须是同一套归一规则，各写一遍迟早对不上。
+     */
+    private fun endpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.chat(baseUrl)
 
     /** Anthropic Messages 端点：统一归到 /v1/messages。 */
-    private fun anthropicEndpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        if (base.endsWith("/v1/messages")) return base
-        val root = base.removeSuffix("/chat/completions").removeSuffix("/v1")
-        return "$root/v1/messages"
-    }
+    private fun anthropicEndpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.anthropic(baseUrl)
 
     /** OpenAI Responses 端点：统一归到 /v1/responses。 */
-    private fun responsesEndpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        if (base.endsWith("/v1/responses")) return base
-        val root = base.removeSuffix("/chat/completions").removeSuffix("/v1")
-        return "$root/v1/responses"
-    }
+    private fun responsesEndpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.responses(baseUrl)
 
     /** 模型清单端点：把 chat 端点去掉尾巴换成 /models。 */
-    private fun modelsEndpoint(baseUrl: String = prefs.baseUrl): String {
-        val base = baseUrl.trimEnd('/')
-        return when {
-            base.endsWith("/chat/completions") -> base.removeSuffix("/chat/completions") + "/models"
-            base.endsWith("/v1") -> "$base/models"
-            else -> "$base/v1/models"
-        }
-    }
+    private fun modelsEndpoint(baseUrl: String = prefs.baseUrl): String =
+        dev.jishu.agent.core.Endpoints.models(baseUrl)
 
     /**
-     * 把统一的思考等级翻译成各家端点的原生字段。
+     * 这个档案是否还允许发思考参数。
      *
-     * 各家写法不统一，混发未知字段会被严格端点直接 400，所以按地址分流：
-     * - 智谱 GLM：thinking: {type: enabled/disabled}（它默认开着，off 必须显式关）
-     * - 通义 DashScope：enable_thinking: true/false（同理默认开）
-     * - 其余 OpenAI 兼容（OpenAI o 系、DeepSeek、Kimi、vLLM）：reasoning_effort
-     * 关掉时不给 OpenAI 兼容端点发 reasoning_effort —— 不发即默认，发了反而可能被拒。
+     * 被 400 拒过一次的档案会进 Prefs.thinkUnsupportedProfiles，之后直接不发——
+     * 旧实现里「off 不发字段」看着安全，实际等于没关；改成显式发 none 之后
+     * 又要防着方言不对的端点，所以用一个按 baseUrl|model 记忆的黑名单兜底，
+     * 让一次 400 换永久安静，而不是每次请求都先撞一次。
      */
-    private fun applyThinking(body: JSONObject, level: String, baseUrl: String = prefs.baseUrl) {
-        val base = baseUrl.lowercase()
-        val lvl = level.lowercase()
-        val on = lvl.isNotBlank() && lvl != "off"
-        when {
-            base.contains("bigmodel") || base.contains("zhipu") || base.contains("z.ai") ->
-                body.put("thinking", JSONObject().put("type", if (on) "enabled" else "disabled"))
-            base.contains("dashscope") || base.contains("aliyun") ->
-                body.put("enable_thinking", on)
-            on -> body.put("reasoning_effort", lvl)
-        }
-    }
+    private fun thinkAllowed(prof: ModelProfile): Boolean =
+        Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkUnsupportedProfiles
 
     /**
      * 拉取这个 key 能用的模型清单（GET {base}/models）。
@@ -140,7 +117,8 @@ class OpenAiClient(private val prefs: Prefs) {
                 .get()
                 .build()
             http.newCall(req).execute().use { r ->
-                val text = r.body?.string().orEmpty()
+                // 有上限地读（见 BodyLimit）：这一条走的是配置里的 baseUrl，同样不该无限读
+                val text = dev.jishu.agent.core.BodyLimit.readResponse(r).text
                 if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}：${text.take(200)}")
                 val arr = JSONObject(text).optJSONArray("data") ?: JSONArray()
                 (0 until arr.length()).mapNotNull { i ->
@@ -158,14 +136,16 @@ class OpenAiClient(private val prefs: Prefs) {
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
         profile: ModelProfile? = null,
+        /** 400 降级真的发生时回调，用于让上层立刻压缩（原因见 executeWithRetry 的同名参数） */
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> {
         // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
         val prof = profile ?: prefs.activeProfile
         // 多协议分流：默认 OpenAI Chat Completions；Anthropic Messages 请求/响应格式不同，走独立路径。
         return when (prof.apiType) {
-            "anthropic" -> streamAnthropic(prof, messages, tools)
-            "responses" -> streamResponses(prof, messages, tools)
-            else -> streamOpenAi(prof, messages, tools)
+            "anthropic" -> streamAnthropic(prof, messages, tools, onDegrade)
+            "responses" -> streamResponses(prof, messages, tools, onDegrade)
+            else -> streamOpenAi(prof, messages, tools, onDegrade)
         }
     }
 
@@ -174,10 +154,22 @@ class OpenAiClient(private val prefs: Prefs) {
         prof: ModelProfile,
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
         // strict=true 时用「只保留纯文本」的历史重建请求体，仅在 400 自愈时使用。
-        fun buildReq(strict: Boolean): Request {
-            val history = if (strict) dev.jishu.agent.core.sanitizeHistoryStrict(messages)
+        // 用 degradedHistory 而不是 sanitizeHistoryStrict：必须让模型知道工具结果被剥离了，
+        // 否则它会以为工具没跑过而反复重做同一件事（见 degradedHistory 注释）。
+        // withThinking=false 是 400 的两级自愈里最轻的那一级：只摘思考参数，历史原样。
+        //
+        // thinkLevel 是**本次请求实际生效的档位**，与 prefs.thinkingLevel 分开：
+        // 400 自愈可能会把它降档（端点只认到 high、我们发了 max），
+        // 降完之后这一轮就按新档位发，但不改用户设置里的档位。
+        var thinkLevel = prefs.thinkingLevel
+        // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了，
+        // 否则每次切到「关」都先撞一次 400。
+        val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
+        fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
+            val history = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                           else dev.jishu.agent.core.sanitizeHistory(messages)
             val body = JSONObject().apply {
                 put("model", prof.model)
@@ -188,9 +180,16 @@ class OpenAiClient(private val prefs: Prefs) {
                     put("tool_choice", "auto")
                 }
                 put("temperature", 0.3)
-                // 思考等级：off 时完全不发（走端点默认），开启时按端点方言翻译
-                // 注意 JSONObject().apply{} 里的 this 就是 body，直接传给翻译函数即可
-                applyThinking(this, prefs.thinkingLevel, prof.baseUrl)
+                // 输出上限：档案填了才发，留空（0）就走端点默认。
+                // 以前这条分支完全不发 max_tokens，长回答的长度全凭端点心情。
+                if (prof.resolvedMaxOutput > 0) put("max_tokens", prof.resolvedMaxOutput)
+                // 思考等级：按端点方言翻译，off 也要显式关（不发 ≠ 关，多数端点默认开着）
+                Thinking.applyChat(
+                    this, thinkLevel, prof.baseUrl,
+                    paramsSupported = withThinking && thinkAllowed(prof),
+                    allowNone = allowNone,
+                    model = prof.model,
+                )
             }
             return Request.Builder()
                 .url(endpoint(prof.baseUrl))
@@ -204,11 +203,59 @@ class OpenAiClient(private val prefs: Prefs) {
         // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连，
         // 否则用户点「停止」后得等满 readTimeout(300s) 才真正退出。
         var activeCall: okhttp3.Call? = null
+        // 思考参数被端点拒过就记下来：历史降级那一步不该把它又加回去
+        var thinkStripped = false
         val conn = executeWithRetry(
             req = buildReq(false),
             onCall = { activeCall = it },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
-            rebuildOn400 = { buildReq(true) },
+            // 400 第一级：按错误内容分三种情况处置，**从轻到重**：
+            //  a) 档位值非法 → 降一档重发（thinking_effort 合法值集合比想象中小）
+            //  b) 不许关闭     → 关档降成最低档（端点强制开思考）
+            //  c) 压根不认参数 → 彻底摘掉并永久拉黑该档案
+            // 顺序不能颠倒：a/b 都是可恢复的，c 才是最后一档。
+            rebuildThinking = { errBody ->
+                val key = Thinking.profileKey(prof.baseUrl, prof.model)
+                when {
+                    Thinking.errorMentionsBadLevel(errBody) -> {
+                        val down = Thinking.stepDown(thinkLevel)
+                        if (down != null) {
+                            thinkLevel = down
+                            dev.jishu.agent.core.EngineLog.log(
+                                "http", "400 thinking-level: ${thinkLevel} <- $down",
+                            )
+                            trySend(StreamEvent.Retry("端点不认该思考档位，已降到「${Thinking.label(down)}」重试"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorRejectsOff(errBody) -> {
+                        if (Thinking.normalize(thinkLevel) == Thinking.OFF) {
+                            thinkLevel = Thinking.LOW
+                            // 只记「关档不可用」，不记「端点不认思考参数」——
+                            // 拉黑整个档案会让用户之后切回 low 也毫无反应。
+                            prefs.markThinkOffUnsupported(key)
+                            dev.jishu.agent.core.EngineLog.log("http", "400 thinking-off-rejected")
+                            trySend(StreamEvent.Retry("该端点强制开启思考，「关」已按最低档处理"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorMentionsThinking(errBody) -> {
+                        thinkStripped = true
+                        // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
+                        prefs.markThinkUnsupported(key)
+                        buildReq(false, withThinking = false)
+                    }
+                    else -> null
+                }
+            },
+            rebuildWithoutThinking = {
+                thinkStripped = true
+                // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
+                prefs.markThinkUnsupported(Thinking.profileKey(prof.baseUrl, prof.model))
+                buildReq(false, withThinking = false)
+            },
+            rebuildOn400 = { buildReq(true, withThinking = !thinkStripped) },
+            onDegrade = onDegrade,
         )
         val streamResp = conn.response
         if (streamResp == null) {
@@ -225,6 +272,17 @@ class OpenAiClient(private val prefs: Prefs) {
         // 结果是「回答莫名变短」却没有任何线索，这里记下来交给上层提示。
         var badChunks = 0
         var interrupted = false
+        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
+        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
+        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
+        var gotFirstByte = false
+        val firstByteWatchdog = launch {
+            delay(FIRST_BYTE_TIMEOUT_MS)
+            if (!gotFirstByte) {
+                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
+                runCatching { activeCall?.cancel() }
+            }
+        }
 
         try {
             val source = streamResp.body!!.source()
@@ -236,6 +294,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
+                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 obj.optJSONObject("usage")?.let { u ->
                     // 缓存命中数有两种写法：OpenAI 及多数兼容端点用 prompt_tokens_details.cached_tokens，
@@ -293,6 +352,7 @@ class OpenAiClient(private val prefs: Prefs) {
             val extra = if (badChunks > 0) "，另有 $badChunks 个分片无法解析" else ""
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字$extra）"))
         } finally {
+            firstByteWatchdog.cancel()
             streamResp.close()
         }
 
@@ -339,10 +399,12 @@ class OpenAiClient(private val prefs: Prefs) {
         prof: ModelProfile,
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
         // 把「构建 messages 数组 + 请求体」封成函数：400 自愈时能用纯文本历史重建一份再发。
+        // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         fun buildReq(strict: Boolean): Request {
-        val clean = if (strict) dev.jishu.agent.core.sanitizeHistoryStrict(messages)
+        val clean = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                     else dev.jishu.agent.core.sanitizeHistory(messages)
         val systemBuf = StringBuilder()
         val outMsgs = JSONArray()
@@ -391,7 +453,7 @@ class OpenAiClient(private val prefs: Prefs) {
 
         val body = JSONObject().apply {
             put("model", prof.model)
-            put("max_tokens", 8192)
+            put("max_tokens", if (prof.resolvedMaxOutput > 0) prof.resolvedMaxOutput else 8192)
             put("stream", true)
             if (systemBuf.isNotEmpty()) put("system", systemBuf.toString())
             put("messages", outMsgs)
@@ -425,6 +487,7 @@ class OpenAiClient(private val prefs: Prefs) {
             onCall = { activeCall = it },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             rebuildOn400 = { buildReq(true) },
+            onDegrade = onDegrade,
         )
         val streamResp = conn.response
         if (streamResp == null) {
@@ -439,6 +502,17 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
+        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
+        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
+        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
+        var gotFirstByte = false
+        val firstByteWatchdog = launch {
+            delay(FIRST_BYTE_TIMEOUT_MS)
+            if (!gotFirstByte) {
+                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
+                runCatching { activeCall?.cancel() }
+            }
+        }
         var promptTokens = 0
         var completionTokens = 0
         var curEvent = ""
@@ -454,6 +528,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
+                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 when (curEvent) {
                     "message_start" -> {
@@ -501,6 +576,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
+            firstByteWatchdog.cancel()
             streamResp.close()
         }
 
@@ -546,10 +622,19 @@ class OpenAiClient(private val prefs: Prefs) {
         prof: ModelProfile,
         messages: List<ChatMessage>,
         tools: List<ToolSpec>,
+        onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
         // 400 自愈时可重建：strict=true 时丢弃工具调用与结果，只保留纯文本历史。
-        fun buildReq(strict: Boolean): Request {
-        val clean = if (strict) dev.jishu.agent.core.sanitizeHistoryStrict(messages)
+        // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
+        // withThinking=false 是两级自愈里最轻的一级：只摘思考参数，历史原样。
+        //
+        // thinkLevel 是**本次请求实际生效的档位**，与 prefs.thinkingLevel 分开：
+        // 400 自愈可能会把它降档，降完之后这一轮按新档位发，但不改用户设置。
+        var thinkLevel = prefs.thinkingLevel
+        // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了。
+        val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
+        fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
+        val clean = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                     else dev.jishu.agent.core.sanitizeHistory(messages)
         val instructions = StringBuilder()
         val input = JSONArray()
@@ -589,6 +674,8 @@ class OpenAiClient(private val prefs: Prefs) {
         val body = JSONObject().apply {
             put("model", prof.model)
             put("stream", true)
+            // Responses API 的输出上限字段名不同：max_output_tokens（不是 max_tokens）
+            if (prof.resolvedMaxOutput > 0) put("max_output_tokens", prof.resolvedMaxOutput)
             if (instructions.isNotEmpty()) put("instructions", instructions.toString())
             put("input", input)
             if (tools.isNotEmpty()) {
@@ -603,6 +690,13 @@ class OpenAiClient(private val prefs: Prefs) {
                     }
                 })
             }
+            // 思考等级：Responses 用 reasoning.effort，none 即显式关闭
+            Thinking.applyResponses(
+                this, thinkLevel, prof.baseUrl,
+                paramsSupported = withThinking && thinkAllowed(prof),
+                allowNone = allowNone,
+                model = prof.model,
+            )
         }
 
         return Request.Builder()
@@ -616,11 +710,50 @@ class OpenAiClient(private val prefs: Prefs) {
 
         // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
         var activeCall: okhttp3.Call? = null
+        // 思考参数被端点拒过就记下来：历史降级那一步不该把它又加回去
+        var thinkStripped = false
         val conn = executeWithRetry(
             req = buildReq(false),
             onCall = { activeCall = it },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
-            rebuildOn400 = { buildReq(true) },
+            // 第零级：档位值非法就降档重发，不许关闭就把「关」按最低档发——
+            // 这两种都保得住思考能力，不该动「摘掉思考参数」那条不可逆的路。
+            rebuildThinking = { errBody ->
+                val key = Thinking.profileKey(prof.baseUrl, prof.model)
+                when {
+                    Thinking.errorMentionsBadLevel(errBody) -> {
+                        val down = Thinking.stepDown(thinkLevel)
+                        if (down != null) {
+                            thinkLevel = down
+                            dev.jishu.agent.core.EngineLog.log("http", "400 thinking-level: -> $down")
+                            trySend(StreamEvent.Retry("端点不认该思考档位，已降到「${Thinking.label(down)}」重试"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorRejectsOff(errBody) -> {
+                        if (Thinking.normalize(thinkLevel) == Thinking.OFF) {
+                            thinkLevel = Thinking.LOW
+                            prefs.markThinkOffUnsupported(key)
+                            trySend(StreamEvent.Retry("该端点强制开启思考，「关」已按最低档处理"))
+                            buildReq(false)
+                        } else null
+                    }
+                    Thinking.errorMentionsThinking(errBody) -> {
+                        thinkStripped = true
+                        prefs.markThinkUnsupported(key)
+                        buildReq(false, withThinking = false)
+                    }
+                    else -> null
+                }
+            },
+            // 第一级：只摘思考参数（历史原样），避免一个参数方言不对就掉整段工具历史
+            rebuildWithoutThinking = {
+                thinkStripped = true
+                prefs.markThinkUnsupported(Thinking.profileKey(prof.baseUrl, prof.model))
+                buildReq(false, withThinking = false)
+            },
+            rebuildOn400 = { buildReq(true, withThinking = !thinkStripped) },
+            onDegrade = onDegrade,
         )
         val streamResp = conn.response
         if (streamResp == null) {
@@ -635,6 +768,17 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
+        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
+        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
+        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
+        var gotFirstByte = false
+        val firstByteWatchdog = launch {
+            delay(FIRST_BYTE_TIMEOUT_MS)
+            if (!gotFirstByte) {
+                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
+                runCatching { activeCall?.cancel() }
+            }
+        }
         var promptTokens = 0
         var completionTokens = 0
         try {
@@ -648,6 +792,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
+                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
                 val type = obj.safeStr("type")
 
                 when (type) {
@@ -695,6 +840,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
+            firstByteWatchdog.cancel()
             streamResp.close()
         }
 
@@ -751,10 +897,45 @@ class OpenAiClient(private val prefs: Prefs) {
         onCall: (okhttp3.Call) -> Unit = {},
         onRetryHint: (String) -> Unit = {},
         rebuildOn400: (() -> Request)? = null,
+        /**
+         * 降级**真的发生了**时回调。
+         *
+         * 与 [onRetryHint] 分开的原因：hint 是给人看的一句话（进聊天流），
+         * 而这里要驱动引擎行为——降级意味着这次请求的历史**已经超过端点真实窗口**，
+         * 上层据此强制压缩一次，不能继续等「上下文阈值」慢慢触发。
+         */
+        onDegrade: (String) -> Unit = {},
+        /**
+         * 400 的**第一级**自愈：只摘掉思考参数，历史原样重发。
+         *
+         * 为什么必须排在历史降级前面：思考参数写错是很常见的失败原因
+         * （方言不认 reasoning_effort / thinking / enable_thinking），
+         * 而历史降级会剥掉全部工具调用与结果。为了一个参数的方言不对，
+         * 让模型以为自己没跑过工具、进而反复重做同一件事，代价完全不成比例。
+         * 传 null 表示这条协议压根不发思考参数，没有这一级。
+         */
+        rebuildWithoutThinking: (() -> Request)? = null,
+        /**
+         * 400 的**第零级**自愈：按错误体内容判断能不能「换个方式继续思考」。
+         *
+         * 传错误体进去、返回新的请求（或 null 表示这条路走不通，交给下一级）。
+         * 分三种情况：
+         *  - 档位值非法（端点只认到 high、我们发了 max）→ 降一档重发；
+         *  - 不许关闭（端点强制开思考）→ 关档按最低档发；
+         *  - 压根不认参数 → 摘掉思考字段重发（并由调用方拉黑该档案）。
+         *
+         * 之所以要把它排在「摘掉思考字段」之前：摘字段是**不可逆的降级**，
+         * 一次 400 就让这个档案再也发不出思考参数；而前两种情况本来能继续思考，
+         * 只是深一点浅一点的差别。把可恢复的情况当成不可恢复来处理，
+         * 就是「切回低档也没反应」的根源。
+         */
+        rebuildThinking: ((String) -> Request?)? = null,
     ): Conn {
         var attempt = 0
         var curReq = req
         var healed = false
+        var thinkStripped = false
+        var thinkRetried = false
         while (true) {
             val call = http.newCall(curReq)
             onCall(call)
@@ -762,14 +943,52 @@ class OpenAiClient(private val prefs: Prefs) {
                 val r = call.execute()
                 if (r.isSuccessful) return Conn(r, "")
                 val code = r.code
-                val errBody = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
+                // 错误体也要有上限：有的网关会把整页 HTML 当 4xx/5xx 报回来
+                val errBody = runCatching { dev.jishu.agent.core.BodyLimit.readResponse(r).text }.getOrDefault("")
                 val retryAfter = r.header("Retry-After")?.trim()?.toLongOrNull()
                 r.close()
                 val error = friendlyHttpError(code, errBody)
-                // 400 且带降级重建器：用「丢弃工具调用」的纯文本历史再试一次。
+                // 400 第零级：先问「能不能换个方式继续思考」。
+                // 档位值非法 / 不许关闭，这两种都能救回来，且不需要牺牲这个档案的思考能力。
+                if (code == 400 && !thinkRetried && rebuildThinking != null) {
+                    val alt = rebuildThinking(errBody)
+                    if (alt != null) {
+                        thinkRetried = true
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http",
+                            "400 thinking-retry: body=${errBody.take(400).replace('\n', ' ')}",
+                        )
+                        curReq = alt
+                        continue
+                    }
+                }
+                // 400 第一级：错误体点名思考参数时，只摘这一个字段重发，历史不动。
+                // 顺便把这个档案记进黑名单，以后不再发，免得每次请求都先撞一次 400。
+                if (code == 400 && !thinkStripped && rebuildWithoutThinking != null &&
+                    Thinking.errorMentionsThinking(errBody)
+                ) {
+                    thinkStripped = true
+                    // 黑名单由调用方的 rebuildWithoutThinking 记录（这里没有 profile 上下文）
+                    dev.jishu.agent.core.EngineLog.log(
+                        "http",
+                        "400 thinking-strip: body=${errBody.take(400).replace('\n', ' ')}",
+                    )
+                    onRetryHint("端点不认思考参数，已摘掉重试")
+                    curReq = rebuildWithoutThinking()
+                    continue
+                }
+                // 400 第二级：历史结构与服务端不兼容时，才降到「丢弃工具调用」的纯文本历史。
                 if (code == 400 && !healed && rebuildOn400 != null) {
                     healed = true
+                    // 原始响应体必须落盘：旧代码只把 errBody 丢进给用户看的 error 文案，
+                    // 日志里一个字不留，于是「到底是超长还是结构不兼容」事后完全无法复盘。
+                    // 实测曾靠「前一次 33.99 万成功、下一次失败」才反推出窗口边界，绕了一大圈。
+                    dev.jishu.agent.core.EngineLog.log(
+                        "http",
+                        "400 degrade: body=${errBody.take(600).replace('\n', ' ')}",
+                    )
                     onRetryHint("历史结构与服务端不兼容，已降级上下文重试")
+                    onDegrade(errBody)
                     curReq = rebuildOn400()
                     continue
                 }
@@ -780,11 +999,15 @@ class OpenAiClient(private val prefs: Prefs) {
                 onRetryHint("${httpLabel(code)}，${waitMs / 1000}s 后重试（第 $attempt 次）")
                 delay(waitMs)
             } catch (e: java.io.IOException) {
-                val error = "网络请求失败：${e.message ?: e.javaClass.simpleName}"
+                // 网络感知：真断网时给用户一句准话，而不是笼统的「连接失败」。
+                val offline = !prefs.isOnline()
+                val error = (if (offline) "网络已断开：" else "网络请求失败：") +
+                    (e.message ?: e.javaClass.simpleName)
                 if (attempt == MAX_RETRY) return Conn(null, error)
                 val waitMs = backoffMs(attempt)
                 attempt++
-                onRetryHint("连接失败，${waitMs / 1000}s 后重试（第 $attempt 次）")
+                onRetryHint((if (offline) "网络已断开，" else "连接失败，") +
+                    "${waitMs / 1000}s 后重试（第 $attempt 次）")
                 delay(waitMs)
             }
         }
@@ -802,6 +1025,22 @@ class OpenAiClient(private val prefs: Prefs) {
 
         /** 建连阶段最多重试次数（不含首次请求）。 */
         const val MAX_RETRY = 3
+
+        /** 首字节看门狗：这么久没有任何 SSE 事件到达即判假活断线（120s，避免误伤长思考）。 */
+        const val FIRST_BYTE_TIMEOUT_MS = 120_000L
+
+        /**
+         * 生成会话标题的超时（毫秒）。
+         *
+         * 正常 1~3 秒就能出结果；设这个闸是因为 stream() 是 callbackFlow，
+         * 端点静默挂起或只推 delta 不推结束帧时，collect 会永远挂着——
+         * 而起名是在回合收尾的协程里被 await 的，挂住等于那个协程永久泄漏。
+         * 超时后宁可退回字符串规则给个粗糙标题，也不能把会话收尾卡死。
+         */
+        const val TITLE_TIMEOUT_MS = 20_000L
+
+        /** 记忆自动提炼的超时（毫秒）：最多 3 条行文本，正常 3~8 秒；超时静默放弃。 */
+        const val MEMORY_EXTRACT_TIMEOUT_MS = 30_000L
 
         fun retryable(code: Int): Boolean = code == 429 || code in 500..599
 
@@ -832,6 +1071,113 @@ class OpenAiClient(private val prefs: Prefs) {
         val args = StringBuilder()
     }
 
+    /**
+     * 用模型给会话起名。
+     *
+     * 复用 [stream] 而不是另写一套一次性请求：三种协议（OpenAI / Anthropic / Responses）
+     * 的请求体、400 自愈、重试、超时全都在那边已经处理好，这里再抄一遍等于把
+     * 那些坑重新踩一遍，还很容易在某个方言上漏掉。
+     *
+     * 为什么不再自己遍历 stream 收 Delta：那样得处理 Finished/Failure/Retry 三种终止，
+     * 且拿不到 badChunks 之类的信号。用 collect 到 Finished 为止最省心。
+     *
+     * @param source 已经构造好的素材（见 core.buildTitleSource）
+     * @param profile 会话绑定的档案；null = 全局当前档案
+     * @return 清洗过的标题；失败或模型返回空时返回 null，由调用方决定退回什么
+     */
+    suspend fun generateSessionTitle(
+        source: String,
+        profile: ModelProfile? = null,
+        limit: Int = 12,
+    ): String? = withContext(Dispatchers.IO) {
+        if (source.isBlank()) return@withContext null
+        val msgs = listOf(
+            ChatMessage(Role.SYSTEM, dev.jishu.agent.core.titleSystemPrompt(limit)),
+            ChatMessage(Role.USER, source),
+        )
+        val sb = StringBuilder()
+        return@withContext try {
+            /*
+             * 必须包 withTimeout。
+             *
+             * stream() 是 callbackFlow，正常情况下服务端发完会推 Finished 让流关闭；
+             * 但端点异常（静默挂起、只推 delta 不推结束帧）时这个 collect 会一直挂着，
+             * 而本函数是在回合收尾的协程里被 await 的——挂住就等于那个协程永久泄漏，
+             * 每开一个新会话漏一个。
+             *
+             * 20 秒是权衡：一次 12 字标题的正常耗时在 1~3 秒，超时后宁可退回
+             * 字符串规则给个粗糙标题，也不能让起名把会话收尾卡死。
+             * 不能跟随 shellTimeout：那是给用户跑长命令用的，可能设成 900 秒。
+             */
+            withTimeout(TITLE_TIMEOUT_MS) {
+                stream(msgs, emptyList(), profile).collect { ev ->
+                    when (ev) {
+                        is StreamEvent.Delta -> sb.append(ev.text)
+                        is StreamEvent.Finished -> {
+                            // 有的端点把正文只放在 Finished.message 里，Delta 是空的
+                            if (sb.isBlank()) sb.append(ev.message.content)
+                        }
+                        // 失败就别再等了，直接拿已经收到的部分去清洗
+                        is StreamEvent.Failure -> throw TitleAbort(ev.message)
+                        else -> Unit
+                    }
+                }
+            }
+            dev.jishu.agent.core.sanitizeGeneratedTitle(sb.toString(), limit)
+                .takeIf { it.isNotBlank() }
+        } catch (e: TitleAbort) {
+            // 端点明确报错：若已经吐出一些内容就用它，否则交给调用方兜底
+            dev.jishu.agent.core.sanitizeGeneratedTitle(sb.toString(), limit).takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            // 含 TimeoutCancellationException：超时同样只保留已收到的部分
+            dev.jishu.agent.core.EngineLog.log("title", "生成会话标题失败：${e.message}")
+            dev.jishu.agent.core.sanitizeGeneratedTitle(sb.toString(), limit).takeIf { it.isNotBlank() }
+        }
+    }
+
+    /** 端点明确报失败时用它跳出 collect，避免把 Failure 当成正常结束继续等。 */
+    private class TitleAbort(message: String) : Exception(message)
+
+    /**
+     * 记忆宫殿·自动沉淀：从会话素材里提炼候选记忆（行文本，解析在 core.parseMemoryExtraction）。
+     *
+     * 与 [generateSessionTitle] 同一套收流逻辑（复用 stream 的三协议/重试/超时自愈），
+     * 差别只在：输出不做标题式清洗（行格式由解析器容错），超时给 30 秒
+     * （最多 3 条记忆比 12 字标题长，正常 3~8 秒）。失败返回 null，调用方静默放弃——
+     * 自动沉淀是锦上添花，绝不能因为它失败影响会话收尾。
+     */
+    suspend fun generateMemoryExtraction(
+        source: String,
+        existingKeys: List<String>,
+        profile: ModelProfile? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        if (source.isBlank()) return@withContext null
+        val msgs = listOf(
+            ChatMessage(Role.SYSTEM, dev.jishu.agent.core.memoryExtractSystemPrompt(existingKeys)),
+            ChatMessage(Role.USER, source),
+        )
+        val sb = StringBuilder()
+        return@withContext try {
+            withTimeout(MEMORY_EXTRACT_TIMEOUT_MS) {
+                stream(msgs, emptyList(), profile).collect { ev ->
+                    when (ev) {
+                        is StreamEvent.Delta -> sb.append(ev.text)
+                        is StreamEvent.Finished -> if (sb.isBlank()) sb.append(ev.message.content)
+                        is StreamEvent.Failure -> throw TitleAbort(ev.message)
+                        else -> Unit
+                    }
+                }
+            }
+            sb.toString().takeIf { it.isNotBlank() }
+        } catch (e: TitleAbort) {
+            // 端点报错但已吐出部分行：解析器按行容错，能收几条收几条
+            sb.toString().takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            dev.jishu.agent.core.EngineLog.log("memory", "自动提炼失败：${e.message}")
+            null
+        }
+    }
+
     /** 设置页的连通性自检：发一条极短的普通请求。 */
     suspend fun testConnection(): String {
         val body = JSONObject().apply {
@@ -849,7 +1195,7 @@ class OpenAiClient(private val prefs: Prefs) {
             .build()
         return try {
             http.newCall(req).execute().use { r ->
-                val text = r.body?.string().orEmpty()
+                val text = dev.jishu.agent.core.BodyLimit.readResponse(r).text
                 if (r.isSuccessful) "连接成功（HTTP ${r.code}）" else "失败 HTTP ${r.code}：${text.take(300)}"
             }
         } catch (e: Exception) {

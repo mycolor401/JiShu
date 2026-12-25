@@ -23,7 +23,13 @@ data class TeamTask(
     val branch: String = "",
     /** 子 Agent 的 worktree 工作目录（项目外或项目内 .team-worktrees 下）。 */
     val workdir: String = "",
-    /** 生效的模型档案 id（派遣时按分档解析，派遣确认里可单任务手改）。 */
+    /**
+     * 生效的模型绑定串（`档案 id` 或 `档案 id|子模型名`，见 core.encodeSessionBinding）。
+     * 派遣时按分档解析，派遣确认里可单任务手改；空 = 回退主对话当前模型。
+     *
+     * 存绑定串而不是裸档案 id：分档要能选到档案下的某个子模型，
+     * 引擎侧 resolveSessionProfile 早已支持解析 `id|model`，这里顺着同一条通路走。
+     */
     val modelId: String = "",
     /** 绑定的专家角色 id（子 Agent 带人设干活）；空=无身份的工程师。 */
     val characterId: String = "",

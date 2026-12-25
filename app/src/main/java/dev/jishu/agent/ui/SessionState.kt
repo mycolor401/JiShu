@@ -50,9 +50,36 @@ class SessionState {
     /** 当前会话的任务清单（按创建顺序）。模型用 task_plan 建、task_update 改，这里只负责显示 */
     val tasks = mutableStateListOf<TaskItem>()
 
-    /** 切到另一个会话 */
+    /**
+     * 多版回答的位置：userOrdinal → (当前第几版 0 起, 总版数)。
+     *
+     * 只有总版数 > 1 的提问才在表里——单版不提，免得每轮都去查库。
+     * 界面据此决定要不要画「上一版 / 下一版」，以及现在显示的是第几版。
+     */
+    var variantPos by mutableStateOf<Map<Int, Pair<Int, Int>>>(emptyMap())
+        private set
+
+    /** 更新版本位置表（方法名不能叫 setVariantPos：与 `var variantPos` 的 setter 撞 JVM 签名） */
+    fun updateVariantPos(map: Map<Int, Pair<Int, Int>>) {
+        variantPos = map
+    }
+
+    /**
+     * 切到另一个会话。
+     *
+     * 归档摘要三件套必须在这里清：摘要卡只看 compactDigest 是否为空（见 ChatMessageList），
+     * 不清的话新建/切换会话会带着上一个会话的「前 N 条已归档摘要」串台——
+     * 新会话明明是空的，欢迎区上方却挂着旧会话的摘要卡。加载会话时 reload() 会重新 setCompact，
+     * 所以这里放心清零，不会丢真正属于该会话的摘要。
+     */
     fun open(id: Long) {
         sessionId = id
+        compactUpto = 0L
+        compactDigest = ""
+        compactArchivedCount = 0
+        // 多版位置同属「这个会话的内容」：不清的话切到新会话会带着上一条会话的
+        // 「1/2」版本条（reload 会重新算，所以清零不会丢属于该会话的真实位置）
+        variantPos = emptyMap()
     }
 
     /** 整体替换消息（加载完成、撤回重载时用） */
