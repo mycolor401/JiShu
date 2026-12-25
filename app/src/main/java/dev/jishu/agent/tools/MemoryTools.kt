@@ -1,5 +1,6 @@
 package dev.jishu.agent.tools
 
+import dev.jishu.agent.core.MemoryRecall
 import dev.jishu.agent.core.MemoryStore
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
@@ -66,8 +67,12 @@ delete 删除一条（key）
     }
 
     private fun query(args: JSONObject): String {
-        val q = args.optString("query")
-        val hits = store.query(q)
+        val q = args.optString("query").trim()
+        val all = store.all()
+        if (all.isEmpty()) return "还没有任何长期记忆"
+        // 走统一的相关性排序（中文 2-gram 分词 + key/value 加权 + 时间衰减 + 同 key 去重）；
+        // 空查询按最近更新优先，不再按文件顺序返回最旧的 40 条。
+        val hits = MemoryRecall.recallEntries(q, all, limit = Int.MAX_VALUE)
         if (hits.isEmpty()) {
             return if (q.isBlank()) "还没有任何长期记忆" else "没有匹配「$q」的记忆"
         }

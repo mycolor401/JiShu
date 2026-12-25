@@ -4,6 +4,7 @@ import dev.jishu.agent.core.ProotEnv
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.buildOutputOk
 import dev.jishu.agent.store.SessionRepo
 import org.json.JSONObject
 
@@ -40,6 +41,9 @@ class BuildTool(
     // 只允许安全字符，杜绝把模型给的路径/任务名拼成额外命令
     private val projectRe = Regex("^/[A-Za-z0-9._/-]+$")
     private val taskRe = Regex("^[A-Za-z][A-Za-z0-9:_-]*$")
+
+    /** 只有脚本打印 ===BUILD_OK=== 才算成功；构建未成功不再按「成功」入库。 */
+    override fun successOf(output: String): Boolean = buildOutputOk(output)
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         // 模型没显式给 project 时，用当前对话的工作副本目录（分支隔离构建的关键）；

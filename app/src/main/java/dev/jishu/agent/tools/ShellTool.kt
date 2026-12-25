@@ -5,6 +5,7 @@ import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.TOOL_OUTPUT_SOFT_LIMIT
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.shellOutputOk
 import org.json.JSONObject
 
 /**
@@ -51,6 +52,9 @@ class ShellTool(private val prefs: Prefs) : Tool {
      */
     override fun riskFor(args: JSONObject): Risk =
         dev.jishu.agent.core.CommandRiskPolicy.riskFor(args.optString("command"))
+
+    /** 非零退出 / 超时算失败：让 FAIL_HINT、连败闸门、监督器与 UI 失败计数都能看到真实成败。 */
+    override fun successOf(output: String): Boolean = shellOutputOk(output)
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val cmd = args.optString("command").trim()

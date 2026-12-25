@@ -146,7 +146,7 @@ data class ToolResult(
         // 既拖慢首字延迟又烧钱，而模型基本不会回头翻中间那部分。
         // 失败时再附加「换路」硬引导：静态 prompt 说过模型未必听，干脆在每一次
         // 失败结果后面当场附一句，逼它换参数/换目录/换工具，别重复同样操作。
-        content = capToolOutput(output).let { if (ok) it else it + FAIL_HINT },
+        content = capToolOutput(output).ifBlank { "（无输出）" }.let { if (ok) it else it + FAIL_HINT },
         toolCallId = callId,
         toolName = name,
         toolOk = ok,

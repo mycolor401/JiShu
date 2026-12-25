@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.jishu.agent.core.MemoryRecall
 import dev.jishu.agent.core.MemoryStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -68,12 +69,14 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
 
     val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
     val shown = remember(entries, search) {
-        val q = search.trim().lowercase()
-        val base = if (q.isEmpty()) entries else entries.filter {
-            it.key.lowercase().contains(q) || it.value.lowercase().contains(q) || it.kind.lowercase().contains(q)
+        val q = search.trim()
+        if (q.isEmpty()) {
+            // distinctBy 兜底：导入的旧文件可能残留同 key 重复条，LazyColumn 的 key 撞了会直接崩
+            entries.sortedByDescending { it.ts }.distinctBy { it.key }
+        } else {
+            // 与 memory 工具同一套召回排序：支持中文 2-gram 分词、相关度排序、同 key 去重
+            MemoryRecall.recallEntries(q, entries, limit = entries.size.coerceAtLeast(1))
         }
-        // distinctBy 兜底：导入的旧文件可能残留同 key 重复条，LazyColumn 的 key 撞了会直接崩
-        base.sortedByDescending { it.ts }.distinctBy { it.key }
     }
 
     // 导出：SAF 让用户自己选落点（Download / 云盘 / 其它 App），不申请存储权限

@@ -123,21 +123,8 @@ class MemoryStore(dir: File) {
     @Volatile private var digestCache: Quad<Pair<Long, Long>, Int, Int, String>? = null
     private val digestLock = Any()
 
-    private fun buildDigest(maxChars: Int, maxItems: Int): String {
-        val list = all()
-        if (list.isEmpty()) return ""
-        val sb = StringBuilder()
-        for (e in list.takeLast(maxItems)) {
-            val line = "- [${e.kind}] ${e.key}：${e.value}"
-            if (sb.length + line.length > maxChars) {
-                sb.append("\n- …（另有 ${list.size} 条，用 memory(action=\"query\") 查）")
-                break
-            }
-            if (sb.isNotEmpty()) sb.append('\n')
-            sb.append(line)
-        }
-        return sb.toString()
-    }
+    private fun buildDigest(maxChars: Int, maxItems: Int): String =
+        MemoryRecall.buildDigest(all(), maxChars = maxChars, maxItems = maxItems)
 
     /**
      * 读长期记忆。
