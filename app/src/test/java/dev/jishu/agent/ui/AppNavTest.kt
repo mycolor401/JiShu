@@ -42,6 +42,14 @@ class AppNavTest {
         assertEquals(listOf(Screen.Home), nav.stack)
     }
 
+    @Test fun sessionsStackReturnsHome() {
+        val nav = AppNavigator()
+        nav.apply(NavIntent(Screen.Sessions))
+        assertEquals(listOf(Screen.Home, Screen.Sessions), nav.stack)
+        assertTrue(nav.back())
+        assertEquals(Screen.Home, nav.current)
+    }
+
     @Test fun subIntentPushesOnCurrentStack() {
         val nav = AppNavigator()
         nav.apply(NavIntent(Screen.Sub(7)))

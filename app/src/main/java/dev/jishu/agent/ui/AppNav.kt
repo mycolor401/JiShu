@@ -6,13 +6,15 @@ import androidx.compose.runtime.setValue
 
 /**
  * 页面标识。Home（对话页）是唯一一级页，其余一律压栈打开：
- * Hub 中枢、Settings 设置、Tools 能力与工具（从设置进入）、Sub 旧子页 4..8、Review 任务审查（旧 tab 9）。
+ * Hub 中枢、Settings 设置、Tools 能力与工具（从设置进入）、Sessions 会话管理、Sub 旧子页 4..8、Review 任务审查（旧 tab 9）。
  */
 sealed interface Screen {
     data object Home : Screen
     data object Hub : Screen
     data object Settings : Screen
     data object Tools : Screen
+    /** 全屏「会话管理」二级页（取代旧的会话弹窗） */
+    data object Sessions : Screen
     data class Sub(val id: Int) : Screen
     data class Review(val taskId: String) : Screen
 }
@@ -52,6 +54,7 @@ class AppNavigator {
      * - Hub：Home → Hub
      * - Settings：Home → Settings
      * - Tools：Home → Settings → Tools（能力与工具在设置之下）
+     * - Sessions：Home → Sessions（会话管理全屏页，返回回主屏）
      * - Review：Home → Hub → Review（返回必然先回中枢）
      * - Sub：在当前栈上压栈（对话页的虚拟屏预览返回仍回对话页；能力页里打开返回回能力页）
      */
@@ -61,6 +64,7 @@ class AppNavigator {
             Screen.Hub -> listOf(Screen.Home, Screen.Hub)
             Screen.Settings -> listOf(Screen.Home, Screen.Settings)
             Screen.Tools -> listOf(Screen.Home, Screen.Settings, Screen.Tools)
+            Screen.Sessions -> listOf(Screen.Home, Screen.Sessions)
             is Screen.Review -> listOf(Screen.Home, Screen.Hub, s)
             is Screen.Sub -> if (stack.last() == s) stack else stack + s
         }

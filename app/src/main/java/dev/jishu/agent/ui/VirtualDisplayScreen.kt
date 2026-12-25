@@ -446,6 +446,9 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         JHeader(
             title = "虚拟屏",
+            titleSize = 15.sp,
+            titleWeight = FontWeight.SemiBold,
+            titleColor = TextMain,
             leading = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)

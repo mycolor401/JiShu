@@ -343,13 +343,16 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         val density = LocalDensity.current
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
         JHeader(
-            title = "设置",
-            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            subtitle = when {
+            // 去大标题：模型/MCP 计数与当前档案直接当顶栏主文字。
+            title = when {
                 cfgCount == 0 -> "先配一个模型，机枢才能思考"
                 else -> "$cfgCount 个模型 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
             },
-            subtitleColor = if (cfgCount == 0) Warn else TextDim,
+            titleSize = 15.sp,
+            titleWeight = FontWeight.SemiBold,
+            titleEllipsize = true,
+            titleColor = if (cfgCount == 0) Warn else TextMain,
+            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
             fadeBottom = app.glassCfg.top,
             modifier = Modifier
@@ -956,7 +959,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         Spacer(Modifier.height(4.dp))
                         JButton("去开启", small = true, kind = JBtn.Secondary, onClick = { Perms.open(ctx, "notify") })
                     } else {
-                        JHint("关掉某类提醒后，对应事项仍会出现在中枢与底栏角标里。")
+                        JHint("关掉某类提醒后，对应事项仍会出现在中枢与左上角 ☰ 角标里。")
                     }
                 }
             }
@@ -1356,7 +1359,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 icon = Icons.Outlined.Folder,
                 title = "备份",
                 tint = SectionTint.Data,
-                summary = "导出/导入全部会话与模型配置（整机数据，非代码回退）",
+                summary = "导出/导入整机会话与模型配置（非代码回退）",
                 expanded = app.shell.settingsOpen == "backup",
                 onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
             ) {
@@ -2090,7 +2093,7 @@ private fun ModelEditorDialog(
                 JField("取值路径", balPath, { balPath = it }, "如 data.quota 或 data.totalBalance")
                 Spacer(Modifier.height(8.dp))
                 JField("显示单位", balUnit, { balUnit = it }, "积分 / 元 / 次，留空只显数字")
-                JHint("积分/套餐站填这三项后，总览「订阅余额」实时显示额度；Key 沿用上面的 API Key。不填则按内置厂商识别。", maxLines = 2)
+                JHint("积分/套餐站填这三项后，任务中枢「订阅余额」实时显示额度；Key 沿用上面的 API Key。不填则按内置厂商识别。", maxLines = 2)
                 Spacer(Modifier.height(6.dp))
                 JHint("任意 OpenAI 兼容端点（DeepSeek / 通义 / Kimi / GLM / Ollama），需支持 function calling。")
             }
@@ -3224,28 +3227,22 @@ private fun ThemeSection(app: AppState) {
             if (c != null) app.applyThemeConfig(cfg.copy(accentArgb = c))
         })
 
-        // ④ 栏板玻璃：顶栏（三页一块）/对话页顶栏（单独）/底栏 三个开关 + 共用强度。
+        // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（底栏已移除）。
         // 与上面的「玻璃高光」是两回事：那个是卡片表面的高光层，这个是栏板的半透明。
         JDivider()
         JRawLabel("栏板玻璃")
         val glass = app.glassCfg
         JSwitchRow(
-            title = "顶栏玻璃（总览/能力/设置）",
-            subtitle = "半透明顶栏+底部渐变带，卡片从栏下滚过透出层次",
+            title = "顶栏玻璃（二级页）",
+            subtitle = "半透明顶栏 + 底部渐变，内容从栏下滚过",
             checked = glass.top,
             onChange = { app.applyGlass(glass.copy(top = it)) },
         )
         JSwitchRow(
             title = "对话页顶栏玻璃",
-            subtitle = "消息从顶栏和任务卡下面滚过；关闭即恢复原布局",
+            subtitle = "消息从顶栏与任务卡下滚过；关闭即还原",
             checked = glass.chat,
             onChange = { app.applyGlass(glass.copy(chat = it)) },
-        )
-        JSwitchRow(
-            title = "底栏玻璃",
-            subtitle = "导航栏加半透明面板+顶部渐变；关闭保持图标浮在灰底上",
-            checked = glass.bottom,
-            onChange = { app.applyGlass(glass.copy(bottom = it)) },
         )
         JRangeRow(
             title = "玻璃不透明度",
@@ -3254,7 +3251,7 @@ private fun ThemeSection(app: AppState) {
             onChange = { app.applyGlass(glass.copy(alpha = it)) },
             valueText = "${(glass.alpha * 100).toInt()}%",
         )
-        JHint("越低越透（下限 50% 保证文字可读）；100% = 不透明。顶栏底栏共用这一档强度。", maxLines = 2)
+        JHint("越低越透（下限 50% 保证文字可读）；100% = 不透明。各顶栏共用这一档强度。", maxLines = 2)
 
         // ⑤ 文字与布局：四个缩放滑块一组；卡片高光属于表面质感，跟圆角放一起
         JDivider()

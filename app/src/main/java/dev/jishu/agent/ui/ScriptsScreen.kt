@@ -73,13 +73,16 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         JHeader(
-            title = "脚本库",
-            subtitle = if (app.script.runningScript != null) {
+            // 去大标题：运行状态 / 脚本计数直接当顶栏主文字。
+            title = if (app.script.runningScript != null) {
                 "正在运行「${app.script.runningScript}」…"
             } else {
-                "${list.size} 个脚本 · 点运行即可重放整套界面流程"
+                "${list.size} 个脚本"
             },
-            subtitleColor = if (app.script.runningScript != null) AccentDeep else TextDim,
+            titleSize = 15.sp,
+            titleWeight = FontWeight.SemiBold,
+            titleEllipsize = true,
+            titleColor = if (app.script.runningScript != null) AccentDeep else TextMain,
             leading = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)

@@ -16,6 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -169,14 +172,18 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
-            Text("角色", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
-            Text("专家库", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { expertPicked = setOf(); expertPicker = true }.padding(6.dp))
-            Text("导入", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable {
-                importLauncher.launch(arrayOf("image/png", "application/json", "text/plain", "*/*"))
-            }.padding(6.dp))
-            Text("导出", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable {
+        JHeader(
+            title = "${app.chars.characters.size} 个角色",
+            titleSize = 15.sp,
+            titleWeight = FontWeight.SemiBold,
+            titleEllipsize = true,
+            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            actions = {
+                Text("专家库", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable { expertPicked = setOf(); expertPicker = true }.padding(horizontal = 6.dp, vertical = 6.dp))
+                Text("导入", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable {
+                    importLauncher.launch(arrayOf("image/png", "application/json", "text/plain", "*/*"))
+                }.padding(horizontal = 6.dp, vertical = 6.dp))
+                Text("导出", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable {
                 // 双通道：既落一份文件（可换机/发给别人），也复制到剪贴板（随手备份/贴到别处）
                 val json = app.chars.exportCharacters()
                 clip.setText(AnnotatedString(json))
@@ -186,8 +193,9 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                 val saved = runCatching { f.writeText(json) }.isSuccess && f.length() > 0
                 msg = if (saved) "已导出 ${app.chars.characters.size} 个角色到 ${f.absolutePath}，同时复制到剪贴板"
                       else "已复制 ${app.chars.characters.size} 个角色 JSON 到剪贴板（写文件失败，请检查存储权限）"
-            }.padding(start = 10.dp, end = 6.dp))
-        }
+                }.padding(horizontal = 6.dp, vertical = 6.dp))
+            },
+        )
         if (msg.isNotBlank()) Text(msg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         OutlinedTextField(
             value = query, onValueChange = { query = it },
@@ -272,10 +280,10 @@ fun CharacterDetailScreen(
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
-            Text("角色详情", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
-            Text("编辑", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { onEdit() }.padding(6.dp))
-            Text("删除", color = Danger, fontSize = 13.sp, modifier = Modifier.clickable { confirmDel = true }.padding(6.dp))
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回", tint = TextMain) }
+            Text("角色详情", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            Text("编辑", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable { onEdit() }.padding(6.dp))
+            Text("删除", color = Danger, fontSize = 12.5.sp, modifier = Modifier.clickable { confirmDel = true }.padding(6.dp))
         }
         Spacer(Modifier.height(12.dp))
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -396,8 +404,8 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 取消", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onClose() }.padding(6.dp))
-            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "取消", tint = TextMain) }
+            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
         }
         JField("名称", name, { name = it }, placeholder = "必填")
         // 近似重复提示：只警示不阻断，避免同名角色/同一专家重复入库
@@ -486,8 +494,8 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
     var text by remember { mutableStateOf(app.chars.persona) }
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("‹ 返回", color = TextMain, fontSize = 15.sp, modifier = Modifier.clickable { onBack() }.padding(6.dp))
-            Text("我的人设", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回", tint = TextMain) }
+            Text("我的人设", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
         }
         Spacer(Modifier.height(10.dp))
         JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")

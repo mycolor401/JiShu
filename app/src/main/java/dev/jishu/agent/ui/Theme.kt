@@ -164,6 +164,14 @@ fun JHeader(
     title: String,
     subtitle: String? = null,
     subtitleColor: Color = TextDim,
+    /** 标题字号：默认 24sp 大标题；按需给 15~17sp 做「状态即主文字」的紧凑顶栏 */
+    titleSize: TextUnit = 24.sp,
+    titleColor: Color = TextMain,
+    titleWeight: FontWeight = FontWeight.Bold,
+    /** 标题超长时省略并占用剩余宽度（会话标题等用户文本用） */
+    titleEllipsize: Boolean = false,
+    /** 点标题的回调（例如点会话标题打开会话抽屉切换） */
+    onTitleClick: (() -> Unit)? = null,
     leading: @Composable (() -> Unit)? = null,
     titleTrailing: @Composable RowScope.() -> Unit = {},
     subtitleTrailing: @Composable RowScope.() -> Unit = {},
@@ -213,6 +221,8 @@ fun JHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
+        // 左侧圆形按钮与标题之间留 8dp：原来两者几乎贴在一起（实测截图只隔几个像素）
+        if (leading != null) Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             // 标题行只放标题 + 主操作 chip。24sp 大字后面如果紧跟两个 chip，
             // 实测在 591px 宽的屏上会把三者挤成一条，右侧按钮再压上来就局促了。
@@ -228,12 +238,22 @@ fun JHeader(
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     title,
-                    color = TextMain,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.3.sp,
+                    color = titleColor,
+                    fontSize = titleSize,
+                    fontWeight = titleWeight,
+                    letterSpacing = if (titleSize >= 20.sp) 0.3.sp else 0.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     // 底部留 2dp，让文字基线略高于 chip 下沿，视觉上齐平
-                    modifier = Modifier.padding(bottom = 2.dp),
+                    modifier = Modifier
+                        .padding(bottom = if (subtitle.isNullOrBlank() && titleSize < 20.sp) 0.dp else 2.dp)
+                        .then(if (titleEllipsize) Modifier.weight(1f, fill = false) else Modifier)
+                        .then(
+                            if (onTitleClick != null) Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onTitleClick() }
+                            else Modifier
+                        ),
                 )
                 Spacer(Modifier.width(12.dp))
                 titleTrailing()

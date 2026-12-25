@@ -148,10 +148,7 @@ fun JiShuApp(state: AppState) {
                 onClose = { scope.launch { drawerState.close() } },
                 onOpenHub = { state.shell.navIntent = NavIntent(Screen.Hub) },
                 onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
-                onOpenManager = {
-                    scope.launch { drawerState.close() }
-                    state.shell.sessionManagerOpen = true
-                },
+                onOpenManager = { state.shell.navIntent = NavIntent(Screen.Sessions) },
             )
         },
     ) {
@@ -170,6 +167,7 @@ fun JiShuApp(state: AppState) {
                     Screen.Home -> ChatScreen(state, onOpenDrawer = { scope.launch { drawerState.open() } })
                     Screen.Hub -> HubScreen(state, onBack = { nav.back() })
                     Screen.Settings -> SettingsScreen(state, onOpenTools = { nav.open(Screen.Tools) }, onBack = { nav.back() })
+                    Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
                     Screen.Tools -> ToolsScreen(state, onBack = { nav.back() }, onOpenTab = { id -> nav.open(Screen.Sub(id)) })
                     is Screen.Sub -> when (current.id) {
                         4 -> ScriptsScreen(state, onBack = { nav.back() })

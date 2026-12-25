@@ -31,9 +31,6 @@ class UiShellState {
      */
     var navIntent by mutableStateOf<NavIntent?>(null)
 
-    /** 会话管理弹窗（抽屉「管理全部会话」打开，由 ChatScreen 渲染 SessionDialog） */
-    var sessionManagerOpen by mutableStateOf(false)
-
     /** 任务审查子页（tab 9）当前查看的团队任务 id */
     var reviewTaskId by mutableStateOf("")
 

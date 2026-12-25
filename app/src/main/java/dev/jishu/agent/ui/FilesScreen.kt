@@ -214,8 +214,12 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
          * 和设置页 / 角色库页的顶栏操作保持一致，标题行也能留出更多宽度给路径。
          */
         JHeader(
-            title = if (selecting) "已选 ${selected.size} 项" else "文件",
-            subtitle = if (selecting) "点条目切换勾选 · 长按也可" else displayPath,
+            // 去大标题：多选时显示计数，平时直接显示当前路径。
+            title = if (selecting) "已选 ${selected.size} 项 · 长按切换勾选" else displayPath,
+            titleSize = 15.sp,
+            titleWeight = FontWeight.SemiBold,
+            titleEllipsize = true,
+            titleColor = TextMain,
             leading = {
                 IconButton(onClick = {
                     if (selecting) { selecting = false; selected = emptySet() } else onBack()

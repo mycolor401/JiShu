@@ -1240,40 +1240,6 @@ fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
         )
     }
 
-    if (state.shell.sessionManagerOpen) {
-        SessionDialog(
-            search = { q -> state.searchSessions(q) },
-            sessionsKey = state.sessionMetas,
-            current = state.session.sessionId,
-            onPick = { id -> state.shell.sessionManagerOpen = false; state.switchSession(id) },
-            onDelete = { id -> state.removeSession(id) },
-            onExport = { id -> state.exportSession(id) },
-            onRename = { id, title -> state.renameSession(id, title) },
-            onPin = { id, pinned -> state.setSessionPinned(id, pinned) },
-            onArchive = { id, archived -> state.setSessionArchived(id, archived) },
-            onBindRole = { id, roleId ->
-                // 只有当前会话能直接改引擎角色；给别的会话绑角色只写库，切过去时生效
-                if (id == state.session.sessionId) {
-                    if (roleId.isBlank()) state.unbindSessionCharacter()
-                    else state.bindSessionCharacter(roleId)
-                } else {
-                    state.bindSessionCharacterById(id, roleId)
-                }
-            },
-            characters = state.chars.characters,
-            // 空串 = 该会话跟随全局，直接显示全局当前模型名，让「跟随」在列表里也是可见的
-            modelNameOf = { raw ->
-                // 绑定列可能是 `id` 或 `id|model`：解出档案名，绑了子模型时把模型名也带上
-                val (pid, m) = dev.jishu.agent.core.decodeSessionBinding(raw)
-                val prof = state.prefs.profiles.firstOrNull { it.id == pid }
-                    ?: state.prefs.activeProfile
-                if (m.isNotBlank() && m != prof.model) "${prof.name} · $m" else prof.name
-            },
-            onNew = { state.shell.sessionManagerOpen = false; state.newSession() },
-            onClose = { state.shell.sessionManagerOpen = false },
-        )
-    }
-
     // 记忆管理弹窗（对话页菜单「记忆」进入，不必切到设置）
     if (showMemory) {
         MemoryManagerDialog(state) { showMemory = false }
@@ -1345,8 +1311,14 @@ internal fun ChatHeader(
         ?.takeIf { it.isNotBlank() }
     // 快捷删除当前会话的二次确认（不可逆且连 git 分支一起清）
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val headerTitle = currentSessionTitle ?: "新对话"
     JHeader(
-        title = "对话",
+        // 不再显示 24sp「对话」大标题：顶栏主文字直接用当前会话标题（点一下打开会话抽屉切换）。
+        title = headerTitle,
+        titleSize = 17.sp,
+        titleWeight = FontWeight.SemiBold,
+        titleEllipsize = true,
+        onTitleClick = onShowSessions,
         modifier = modifier,
         barAlpha = barAlpha,
         fadeBottom = fadeBottom,
@@ -1452,19 +1424,16 @@ internal fun ChatHeader(
         // 点一下打开会话列表切换——比藏在三点菜单里好找。
         titleTrailing = {
             if (currentSessionTitle != null) {
+                // 标题本身就是会话名，这里只留一个下拉指示符（点了同样打开会话抽屉）。
                 Text(
-                    currentSessionTitle + " ▾",
+                    "▾",
                     color = TextSub,
-                    fontSize = 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    // JHeader 标题行本身有 12dp 的 Spacer；这里再加 8dp，
-                    // 让小字会话标题离「对话」大字松一点，不贴在一起。
-                    // 长标题处理保持原样：widthIn(max=160) + 单行 + 省略号，不撑爆顶栏。
+                    fontSize = 13.sp,
                     modifier = Modifier
-                        .padding(start = 8.dp, bottom = 3.dp)
-                        .widthIn(max = 160.dp)
-                        .clickable { onShowSessions() },
+                        .padding(start = 2.dp, bottom = 2.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onShowSessions() }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
         },

@@ -1831,7 +1831,7 @@ class AppState(val ctx: Context) {
     fun hubSnapshot(): dev.jishu.agent.core.HubSnapshot =
         dev.jishu.agent.core.RunCenter.build(hubInput(), System.currentTimeMillis())
 
-    /** 底栏「中枢」角标：审批 + 提问 + 待审查团队任务 + 失败待处理 */
+    /** 会话抽屉「任务中枢」角标：审批 + 提问 + 待审查团队任务 + 失败待处理 */
     fun hubBadgeCount(): Int {
         var n = approvalState.pendingCount
         if (approvalState.ask != null) n += 1

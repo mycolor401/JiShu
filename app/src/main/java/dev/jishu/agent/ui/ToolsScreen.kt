@@ -231,16 +231,19 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
         // 初值给 84dp 估高：首帧就按近似栏高留白，onSizeChanged 实测后校正，避免进页跳一下
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
         JHeader(
-            title = "能力",
-            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            subtitle = "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
+            // 去大标题：工具/技能计数与无障碍状态直接当顶栏主文字。
+            title = "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
                 when {
                     app.shell.a11yReady -> "无障碍已就绪"
                     // 「已启用·未连接」对外行话：用户只关心能不能用、不能用的原因是什么
                     app.shell.a11yEnabled -> "无障碍服务待唤醒"
                     else -> "无障碍未开启"
                 },
-            subtitleColor = if (app.shell.a11yReady) TextDim else Warn,
+            titleSize = 15.sp,
+            titleWeight = FontWeight.SemiBold,
+            titleEllipsize = true,
+            titleColor = if (app.shell.a11yReady) TextMain else Warn,
+            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             // 玻璃开关关 = tint 不透明，叠层布局退化成与旧版视觉一致
             barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
             fadeBottom = app.glassCfg.top,
@@ -386,7 +389,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 ) { onOpenTab(7) }
                 MenuRow(
                     "终端",
-                    "手动敲 shell 命令的交互终端（原底栏页降级到这里）；日常直接跟机枢说就行",
+                    "手动敲 shell 命令的交互终端；日常直接跟机枢说就行",
                 ) { onOpenTab(8) }
                 MenuRow(
                     "共 ${uiTools.size} 个界面工具",
