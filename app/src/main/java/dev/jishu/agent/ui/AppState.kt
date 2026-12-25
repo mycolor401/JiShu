@@ -1702,7 +1702,7 @@ class AppState(val ctx: Context) {
             }
         }
         composer.chatInput = if (composer.chatInput.isBlank()) draft else composer.chatInput.trimEnd() + "\n\n" + draft
-        shell.tabRequest = 0
+        shell.navIntent = NavIntent(Screen.Home)
         shell.notice = if (targetMissing) {
             "原会话已删除，已把 " + annotations.size + " 条批注填入当前输入框"
         } else {
@@ -1715,7 +1715,7 @@ class AppState(val ctx: Context) {
         if (taskId.isBlank()) return
         refreshTeamTasks()
         shell.reviewTaskId = taskId
-        shell.tabRequest = 9
+        shell.navIntent = NavIntent(Screen.Review(taskId))
     }
 
     /** 会话标题（列表缓存优先；空 / 找不到回落「未命名会话」）。 */
@@ -1732,7 +1732,7 @@ class AppState(val ctx: Context) {
     /** 从中枢 / 通知打开某个会话：切会话并回到对话页 */
     fun openSessionFromHub(sid: Long) {
         if (sid > 0L && sid != session.sessionId) switchSession(sid)
-        shell.tabRequest = 0
+        shell.navIntent = NavIntent(Screen.Home)
     }
 
     /**
@@ -1746,7 +1746,7 @@ class AppState(val ctx: Context) {
         }
         shell.toolsExpanded = "team"
         refreshTeamTasks()
-        shell.tabRequest = 2
+        shell.navIntent = NavIntent(Screen.Tools, "team")
     }
 
     /** 点击通知的深链入口：teamId → 任务审查子页；sessionId → 对应会话（不存在则只回对话页） */
@@ -1762,7 +1762,7 @@ class AppState(val ctx: Context) {
                 }
                 if (exists) switchSession(sessionId)
             }
-            shell.tabRequest = 0
+            shell.navIntent = NavIntent(Screen.Home)
         }
     }
 
@@ -1842,6 +1842,9 @@ class AppState(val ctx: Context) {
     }
 
     private fun recordFinish(s: dev.jishu.agent.core.FinishSnap) {
+        // 同一会话只保留最近一条完成记录：否则中枢「最近完成」会出现两个相同的 key（sid:N），
+        // LazyColumn 抛 "Key was already used" 直接崩页。
+        recentFinishes.removeAll { it.sid == s.sid }
         if (recentFinishes.size >= dev.jishu.agent.core.RunCenter.MAX_FINISHES) {
             recentFinishes.removeAt(0)
         }
@@ -1880,8 +1883,8 @@ class AppState(val ctx: Context) {
     fun acceptShare(text: String, uris: List<android.net.Uri>) {
         if (text.isBlank() && uris.isEmpty()) return
         composer.acceptShare(text, uris)
-        // 分享进来要跳到对话页：那是 JiShuApp 内部的状态，所以留在这里协调
-        shell.tabRequest = 0
+        // 分享进来要跳到对话页：导航状态在 JiShuApp，这里发一个意图
+        shell.navIntent = NavIntent(Screen.Home)
     }
 
 
@@ -2102,7 +2105,7 @@ class AppState(val ctx: Context) {
         val now = System.currentTimeMillis()
         if (now - lastReturnAt < 800) return
         lastReturnAt = now
-        shell.tabRequest = 0
+        shell.navIntent = NavIntent(Screen.Home)
         dev.jishu.agent.core.EngineLog.log("return", "auto return to chat: $reason")
         scope.launch {
             // 先用 App 自己的 startActivity：有悬浮窗权限时后台启动是豁免的，不需要 root。
@@ -2403,12 +2406,12 @@ class AppState(val ctx: Context) {
                     // 临时会话不推通知（内容会留在通知栏，点进去也找不到已删会话），仍按旧路径回到卡片。
                     val notifyOnly = prefs.notifyFirst && !fg && !askEphemeral
                     if (!notifyOnly) {
-                        shell.tabRequest = 0
+                        shell.navIntent = NavIntent(Screen.Home)
                         // 提问在另一个会话里发起的：不切会话会看不到卡片（卡片按 sessionId 过滤）
                         if (q.sessionId > 0L && q.sessionId != session.sessionId) switchSession(q.sessionId)
                         // 机枢刚把别的 App 拉到前台（leftThisTurn）时仍要把整个 App 拉回来：
                         // 卡片画在对话页里，App 在后台的话用户根本看不见，引擎只会挂到超时。
-                        // 这条是旧版就有、不能丢的行为——tabRequest=0 只在 App 内切页，不会拉起进程。
+                        // 这条是旧版就有、不能丢的行为——NavIntent(Home) 只在 App 内切页，不会拉起进程。
                         if (leftThisTurn[session.sessionId] == true) returnToChat("ask_user")
                     }
                     if (prefs.notifyFirst && !askEphemeral &&
@@ -2978,7 +2981,7 @@ class AppState(val ctx: Context) {
         refreshGitStatus()
         // 开始对话后切回对话页：否则界面还停在角色页(从能力→角色进来的)，
         // 用户点了"开始对话"却看不到对话输入框，以为没跳过去。
-        shell.tabRequest = 0
+        shell.navIntent = NavIntent(Screen.Home)
     }
 
     /**

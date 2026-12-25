@@ -72,14 +72,24 @@ class ApprovalState(private val scope: CoroutineScope) {
 
     private val queue = mutableStateListOf<Entry>()
 
+    /**
+     * 队列并发保护锁。
+     *
+     * 超时协程跑在 scope 的调度器上（生产是主线程，单测/异常场景可能是 Default），
+     * 会和「入队 / 回答 / clear」同时改同一个 SnapshotStateList。
+     * SnapshotStateList 不是线程安全的：并发 remove + add 会抛 IndexOutOfBoundsException，
+     * 单测 timeoutOnlyRemovesItself 就因此偶发失败。所有读写统一走这把锁。
+     */
+    private val lock = Any()
+
     /** 队首待审批；非 null 时界面必须弹窗，否则对应引擎会一直挂起 */
-    val approval: ApprovalRequest? get() = queue.firstOrNull()?.req
+    val approval: ApprovalRequest? get() = synchronized(lock) { queue.firstOrNull()?.req }
 
     /** 队首还剩多少秒自动拒绝 */
-    val approvalRemainSec: Int get() = queue.firstOrNull()?.remain ?: 0
+    val approvalRemainSec: Int get() = synchronized(lock) { queue.firstOrNull()?.remain ?: 0 }
 
     /** 排队中的审批总数（弹窗可显示「还有 N 条」） */
-    val pendingCount: Int get() = queue.size
+    val pendingCount: Int get() = synchronized(lock) { queue.size }
 
     /** 模型中途提问（ask_user 工具）。非 null 时必须画出提问卡片。 */
     var ask by mutableStateOf<AskBus.Ask?>(null)
@@ -105,25 +115,30 @@ class ApprovalState(private val scope: CoroutineScope) {
      * [onTimeout] 在倒计时归零且请求仍在队列里时回调（当前实现是自动拒绝并提示）。
      */
     fun show(req: ApprovalRequest, timeoutSec: Int, onTimeout: (ApprovalRequest) -> Unit) {
-        // 同一个 token 重复上报（并发重发/工具重放）不重复入队，否则会弹两次同样的框
-        if (queue.any { it.req.token == req.token }) return
         val e = Entry(req, timeoutSec, onTimeout)
-        queue.add(e)
+        synchronized(lock) {
+            // 同一个 token 重复上报（并发重发/工具重放）不重复入队，否则会弹两次同样的框
+            if (queue.any { it.req.token == req.token }) return
+            queue.add(e)
+        }
         e.timer = scope.launch {
             while (e.remain > 0) {
                 delay(1000)
                 // 已被答掉 / 被 clear() 清掉：这个协程使命结束
-                if (queue.none { it === e }) return@launch
+                if (synchronized(lock) { queue.none { it === e } }) return@launch
                 e.remain -= 1
             }
-            if (queue.remove(e)) onTimeout(req)
+            // 只有「到期时自己还在队里」才回调：已被答掉/被清掉的不重复处理
+            if (synchronized(lock) { queue.remove(e) }) onTimeout(req)
         }
     }
 
     /** 关闭全部弹窗并停掉所有倒计时（仅全局动作，例如退出时兜底） */
     fun clear() {
-        queue.forEach { it.timer?.cancel() }
-        queue.clear()
+        synchronized(lock) {
+            queue.forEach { it.timer?.cancel() }
+            queue.clear()
+        }
     }
 
     /**
@@ -133,17 +148,21 @@ class ApprovalState(private val scope: CoroutineScope) {
      * 清了那条它的引擎就只能干等到超时（看着像任务突然不动了）。
      */
     fun clearForSession(sessionId: Long) {
-        val hit = queue.filter { it.req.sessionId == sessionId || it.req.sessionId == 0L }
-        hit.forEach { it.timer?.cancel() }
-        queue.removeAll(hit)
+        synchronized(lock) {
+            val hit = queue.filter { it.req.sessionId == sessionId || it.req.sessionId == 0L }
+            hit.forEach { it.timer?.cancel() }
+            queue.removeAll(hit)
+        }
     }
 
     /** 取下队首那条审批并复位它的倒计时（回答审批时调用） */
     fun take(): ApprovalRequest? {
-        val e = queue.firstOrNull() ?: return null
-        e.timer?.cancel()
-        queue.remove(e)
-        return e.req
+        synchronized(lock) {
+            val e = queue.firstOrNull() ?: return null
+            e.timer?.cancel()
+            queue.remove(e)
+            return e.req
+        }
     }
 
     /**
@@ -153,14 +172,17 @@ class ApprovalState(private val scope: CoroutineScope) {
      * 找不到返回 null（可能刚被超时或另一处答掉了）。
      */
     fun take(token: Long): ApprovalRequest? {
-        val e = queue.firstOrNull { it.req.token == token } ?: return null
-        e.timer?.cancel()
-        queue.remove(e)
-        return e.req
+        synchronized(lock) {
+            val e = queue.firstOrNull { it.req.token == token } ?: return null
+            e.timer?.cancel()
+            queue.remove(e)
+            return e.req
+        }
     }
 
     /** 当前队列快照：按入队顺序返回，剩余秒数按 [now] 反算。 */
-    fun pending(now: Long = System.currentTimeMillis()): List<Snap> = queue.map { e ->
+    fun pending(now: Long = System.currentTimeMillis()): List<Snap> = synchronized(lock) {
+        queue.map { e ->
         val rem = ((e.expiresAt - now + 999L) / 1000L).toInt().coerceAtLeast(0)
         Snap(
             token = e.req.token,
@@ -171,6 +193,7 @@ class ApprovalState(private val scope: CoroutineScope) {
             remainSec = rem,
             canAlways = canAlways(e.req),
         )
+        }
     }
 
     companion object {

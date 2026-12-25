@@ -1,0 +1,80 @@
+package dev.jishu.agent.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * 页面标识。Home（对话页）是唯一一级页，其余一律压栈打开：
+ * Hub 中枢、Settings 设置、Tools 能力与工具（从设置进入）、Sub 旧子页 4..8、Review 任务审查（旧 tab 9）。
+ */
+sealed interface Screen {
+    data object Home : Screen
+    data object Hub : Screen
+    data object Settings : Screen
+    data object Tools : Screen
+    data class Sub(val id: Int) : Screen
+    data class Review(val taskId: String) : Screen
+}
+
+/** 跨页面跳转意图：取代旧的 shell.tabRequest 数字约定。section 用于指定要展开的分区（如 team / auto）。 */
+data class NavIntent(val screen: Screen, val section: String? = null)
+
+/**
+ * 页面栈：Home 为底；open 压栈、back 弹栈。
+ *
+ * 为什么自己写而不用 Navigation-Compose：全 App 只有 6 种页面、不需要路由参数序列化/深链 URI 解析，
+ * 栈结构几十行就能看清；外部意图（通知、分享、提问）用 apply 重建一条确定的返回路径，
+ * 保证「返回」永远落回 来源页/中枢/对话页，而不是弹到某个无关页面。
+ */
+class AppNavigator {
+    var stack by mutableStateOf(listOf<Screen>(Screen.Home))
+        private set
+
+    val current: Screen get() = stack.last()
+    val canGoBack: Boolean get() = stack.size > 1
+
+    /** 压栈打开（与栈顶相同则忽略，避免连点叠出两层一样页面）。 */
+    fun open(s: Screen) {
+        if (stack.last() != s) stack = stack + s
+    }
+
+    /** 弹栈返回；已在根页返回 false，由调用方决定退出还是问一句。 */
+    fun back(): Boolean {
+        if (stack.size <= 1) return false
+        stack = stack.dropLast(1)
+        return true
+    }
+
+    /**
+     * 外部/深链意图：重建一条确定的栈。
+     * - Home：回到主屏
+     * - Hub：Home → Hub
+     * - Settings：Home → Settings
+     * - Tools：Home → Settings → Tools（能力与工具在设置之下）
+     * - Review：Home → Hub → Review（返回必然先回中枢）
+     * - Sub：在当前栈上压栈（对话页的虚拟屏预览返回仍回对话页；能力页里打开返回回能力页）
+     */
+    fun apply(intent: NavIntent) {
+        stack = when (val s = intent.screen) {
+            Screen.Home -> listOf(Screen.Home)
+            Screen.Hub -> listOf(Screen.Home, Screen.Hub)
+            Screen.Settings -> listOf(Screen.Home, Screen.Settings)
+            Screen.Tools -> listOf(Screen.Home, Screen.Settings, Screen.Tools)
+            is Screen.Review -> listOf(Screen.Home, Screen.Hub, s)
+            is Screen.Sub -> if (stack.last() == s) stack else stack + s
+        }
+    }
+
+    companion object {
+        /** 旧 tabRequest 数字 → 页面映射（仅单测/排查用，生产路径不再写数字）。 */
+        fun legacyScreen(t: Int): Screen? = when (t) {
+            0 -> Screen.Home
+            1 -> Screen.Hub
+            2 -> Screen.Tools
+            3 -> Screen.Settings
+            4, 5, 6, 7, 8 -> Screen.Sub(t)
+            else -> null
+        }
+    }
+}

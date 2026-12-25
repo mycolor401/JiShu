@@ -89,7 +89,7 @@ fun BriefingCard(app: AppState) {
                 TextButton(onClick = {
                     // 模型解读是显式动作：填进对话输入框并跳对话页，用户按发送才花钱
                     app.composer.draftRequest = "帮我解读这份简报，指出值得注意的事：\n\n$text"
-                    app.shell.tabRequest = 0
+                    app.shell.navIntent = NavIntent(Screen.Home)
                 }) { Text("让机枢解读", color = AccentDeep, fontSize = 12.sp) }
             }
         }

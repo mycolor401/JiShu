@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -82,6 +83,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -201,7 +203,7 @@ internal fun ContinueRow(onContinue: () -> Unit) {
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
-fun ChatScreen(state: AppState) {
+fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
     // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
     var attachMenu by remember { mutableStateOf(false) }
     // 对话页虚拟屏预览开关：持久化到 Prefs，重进 App 保持用户选择
@@ -225,7 +227,6 @@ fun ChatScreen(state: AppState) {
     // LazyListState.isAtBottom()（见 ChatMessageList.kt）。
     val bottomSlack = with(LocalDensity.current) { 56.dp.toPx() }
 
-    var showSessions by remember { mutableStateOf(false) }
     // 全屏看图器：非 null 时弹出，first=图片路径列表 second=初始下标。
     // 消息气泡和待发 chip 共用这一个出口，保证两处体验一致。
     var viewer by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
@@ -649,10 +650,11 @@ fun ChatScreen(state: AppState) {
         ) {
             ChatHeader(
                 state = state,
-                onShowSessions = { showSessions = true },
+                onShowSessions = onOpenDrawer,
                 onAddTask = { showAddTask = true },
                 onShowUsageDetail = { showUsageDetail = true },
                 onOpenMemory = { showMemory = true },
+                onOpenDrawer = onOpenDrawer,
                 vdPreviewOn = vdPreviewOn,
                 onToggleVdPreview = {
                     vdPreviewOn = !vdPreviewOn
@@ -801,7 +803,7 @@ fun ChatScreen(state: AppState) {
     // 必须挂在 Box 层而不是 Column 里——插进消息流会占掉一行高度，把内容整体挤下去
     // （用户反馈「占用太大」）。悬浮在边缘只挡一条窄边，不改变布局。
     if (vdPreviewOn) {
-        VdChatPreview(state, onOpenFull = { state.shell.tabRequest = 7 })
+        VdChatPreview(state, onOpenFull = { state.shell.navIntent = NavIntent(Screen.Sub(7)) })
     }
 
     // 一键回顶/回底：长对话翻历史时不用手动滑半天。右侧居中一列两个小圆钮，
@@ -1238,12 +1240,12 @@ fun ChatScreen(state: AppState) {
         )
     }
 
-    if (showSessions) {
+    if (state.shell.sessionManagerOpen) {
         SessionDialog(
             search = { q -> state.searchSessions(q) },
             sessionsKey = state.sessionMetas,
             current = state.session.sessionId,
-            onPick = { id -> showSessions = false; state.switchSession(id) },
+            onPick = { id -> state.shell.sessionManagerOpen = false; state.switchSession(id) },
             onDelete = { id -> state.removeSession(id) },
             onExport = { id -> state.exportSession(id) },
             onRename = { id, title -> state.renameSession(id, title) },
@@ -1267,8 +1269,8 @@ fun ChatScreen(state: AppState) {
                     ?: state.prefs.activeProfile
                 if (m.isNotBlank() && m != prof.model) "${prof.name} · $m" else prof.name
             },
-            onNew = { showSessions = false; state.newSession() },
-            onClose = { showSessions = false },
+            onNew = { state.shell.sessionManagerOpen = false; state.newSession() },
+            onClose = { state.shell.sessionManagerOpen = false },
         )
     }
 
@@ -1319,6 +1321,8 @@ fun ChatScreen(state: AppState) {
 internal fun ChatHeader(
     state: AppState,
     onShowSessions: () -> Unit,
+    /** 打开左侧会话抽屉（☰ 与标题旁下拉都走它） */
+    onOpenDrawer: () -> Unit = {},
     onAddTask: () -> Unit,
     /** 点副标题上的 token 数字：打开用量明细。弹窗状态在 ChatScreen 里，故以回调下传 */
     onShowUsageDetail: () -> Unit,
@@ -1346,6 +1350,35 @@ internal fun ChatHeader(
         modifier = modifier,
         barAlpha = barAlpha,
         fadeBottom = fadeBottom,
+        leading = {
+            // 会话抽屉入口：右上角小红点 = 需要你处理的事项数（审批/提问/待审查/失败）。
+            val badge = state.hubBadgeCount()
+            Box {
+                JIconButton(
+                    Icons.Outlined.Menu,
+                    if (badge > 0) "会话与任务，$badge 项需要你" else "会话与任务",
+                ) { onOpenDrawer() }
+                if (badge > 0) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .offset(x = 4.dp, y = (-4).dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Danger)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            dev.jishu.agent.core.RunCenter.badgeText(badge),
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 10.sp,
+                        )
+                    }
+                }
+            }
+        },
         // 副标题只写「现在需要用户知道的那一件事」。
         // 顶栏上下留白收紧：对话页是全 App 信息密度最高的一页，16dp 上沿空白把消息区往下压
         // 底边 10→5dp：划线下面那段空白就是它（副标题行到消息列表之间）。

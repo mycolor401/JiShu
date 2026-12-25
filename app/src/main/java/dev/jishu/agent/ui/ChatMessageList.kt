@@ -265,7 +265,7 @@ internal fun MessageList(
                     EmptyState(
                         onPick = onPickQuick,
                         configured = state.prefs.isConfigured(),
-                        onOpenSettings = { state.shell.tabRequest = 3 },
+                        onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
                     )
                 }
             }

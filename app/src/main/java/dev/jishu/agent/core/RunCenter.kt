@@ -271,7 +271,9 @@ object RunCenter {
         }
 
         // ---- 最近完成：会话回合（同一会话正在跑时过滤掉旧记录） ----
-        input.finishes.filter { it.sid !in busySid }.forEach { f ->
+        input.finishes.filter { it.sid !in busySid }
+            .reversed().distinctBy { it.sid }.reversed()
+            .forEach { f ->
             cards.add(
                 RunCard(
                     key = "sid:${f.sid}",

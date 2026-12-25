@@ -25,8 +25,14 @@ class UiShellState {
     /** 中枢页「状态与自动化」旧卡片折叠区的展开态（切 tab 回来保持） */
     var hubLegacyOpen by mutableStateOf(false)
 
-    /** 切页请求：-1 表示无请求。分享进来时要跳到对话页。 */
-    var tabRequest by mutableStateOf(-1)
+    /**
+     * 跨页面跳转意图（取代旧的 tabRequest 数字约定）：App.kt 消费后置回 null。
+     * Home 为唯一一级页，其余页面一律压栈；具体栈形见 AppNavigator.apply。
+     */
+    var navIntent by mutableStateOf<NavIntent?>(null)
+
+    /** 会话管理弹窗（抽屉「管理全部会话」打开，由 ChatScreen 渲染 SessionDialog） */
+    var sessionManagerOpen by mutableStateOf(false)
 
     /** 任务审查子页（tab 9）当前查看的团队任务 id */
     var reviewTaskId by mutableStateOf("")

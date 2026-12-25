@@ -41,7 +41,7 @@ fun HubStrip(state: AppState) {
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable { state.shell.tabRequest = 1 },
+            .clickable { state.shell.navIntent = NavIntent(Screen.Hub) },
     ) {
         Text(
             text,

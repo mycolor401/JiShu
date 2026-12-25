@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -101,7 +102,7 @@ import java.io.File
  * 现在每张卡先讲清「这一块能干什么」，点了才展开具体动作，每个动作后面都跟一句说明。
  */
 @Composable
-fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
+fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -231,6 +232,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}) {
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
         JHeader(
             title = "能力",
+            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             subtitle = "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
                 when {
                     app.shell.a11yReady -> "无障碍已就绪"

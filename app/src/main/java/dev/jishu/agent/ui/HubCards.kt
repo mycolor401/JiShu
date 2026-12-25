@@ -361,14 +361,14 @@ private fun TeamDoneHubCard(card: RunCard, app: AppState) {
 /** 空状态「开始」卡：仿输入框文案，点主体一键开新对话 */
 @Composable
 fun HubStartCard(app: AppState) {
-    JCard(onClick = { app.newSession(); app.shell.tabRequest = 0 }) {
+    JCard(onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) }) {
         Text("问点什么，或把活交给机枢…", color = TextSub, fontSize = 14.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            JChip("新建对话", AccentDeep, AccentSoft, onClick = { app.newSession(); app.shell.tabRequest = 0 })
+            JChip("新建对话", AccentDeep, AccentSoft, onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) })
             JChip("新建团队", AccentDeep, AccentSoft, onClick = { app.openTeamBoard() })
             JChip("定时任务", TextSub, CardAlt, onClick = {
                 app.shell.settingsOpen = "auto"
-                app.shell.tabRequest = 3
+                app.shell.navIntent = NavIntent(Screen.Settings)
             })
         }
     }

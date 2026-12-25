@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +64,7 @@ private data class SessionTask(val sid: Long, val sessionTitle: String, val task
  * 秒级「已用时 / 剩余秒数」由本页一个独立秒针 tick 驱动，只影响中枢页自身重组。
  */
 @Composable
-fun HubScreen(app: AppState) {
+fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     // 进页刷一次：会话列表（置顶 / 标题）与团队任务（跨会话持久化）
     LaunchedEffect(Unit) {
@@ -92,6 +95,7 @@ fun HubScreen(app: AppState) {
         }
         JHeader(
             title = "中枢",
+            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
             fadeBottom = app.glassCfg.top,
             modifier = Modifier
@@ -156,7 +160,7 @@ fun HubScreen(app: AppState) {
             }
             if (done.isNotEmpty()) {
                 item { HubSectionHeader("最近完成", "${done.size} 条", TextSub) }
-                items(done, key = { it.key }) { card -> HubRunCard(card, app, tick) }
+                itemsIndexed(done, key = { i, c -> c.key + "#" + i }) { _, card -> HubRunCard(card, app, tick) }
             }
             item { HubLegacyToggle(app) }
             if (app.shell.hubLegacyOpen) {

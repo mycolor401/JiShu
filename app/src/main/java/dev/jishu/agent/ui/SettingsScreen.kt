@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Build
@@ -142,7 +143,7 @@ private object SectionTint {
 }
 
 @Composable
-fun SettingsScreen(app: AppState) {
+fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> Unit)? = null) {
     val p = app.prefs
     val ctx = LocalContext.current
     val verName = remember {
@@ -343,6 +344,7 @@ fun SettingsScreen(app: AppState) {
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
         JHeader(
             title = "设置",
+            leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             subtitle = when {
                 cfgCount == 0 -> "先配一个模型，机枢才能思考"
                 else -> "$cfgCount 个模型 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
@@ -368,6 +370,9 @@ fun SettingsScreen(app: AppState) {
         ) {
             val granted = perms.count { it.granted }
             val a11yOff = perms.any { it.key == "a11y" && !it.granted }
+
+            JGroupLabel("常用")
+
             SettingSection(
                 icon = Icons.Outlined.Psychology,
                 title = "模型",
@@ -561,7 +566,6 @@ fun SettingsScreen(app: AppState) {
             }
             }
 
-
             SettingSection(
                 icon = Icons.Outlined.Terminal,
                 title = "智能体与 Shell",
@@ -735,10 +739,6 @@ fun SettingsScreen(app: AppState) {
                 }
             }
 
-            BuildEnvSection(app = app)
-
-
-
             SettingSection(
                 icon = Icons.Outlined.Article,
                 title = "提示词",
@@ -837,7 +837,6 @@ fun SettingsScreen(app: AppState) {
             }
             }
 
-
             SettingSection(
                 icon = Icons.Outlined.Bolt,
                 title = "快捷指令",
@@ -896,105 +895,6 @@ fun SettingsScreen(app: AppState) {
                 JHint("开关只控制是否出现在对话页输入框上方，关掉不删。点条目可改内容。")
             }
             }
-
-
-            SettingSection(
-                icon = Icons.Outlined.Schedule,
-                title = "自动化",
-                tint = SectionTint.Auto,
-                summary = "${schedList.size} 个定时任务 · 到点自动跑",
-                expanded = app.shell.settingsOpen == "auto",
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
-            ) {
-            JCard {
-                JCardTitle("定时任务") {
-                    TextButton(onClick = { editSched = Schedule() }) {
-                        Text("添加", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                if (schedList.isEmpty()) {
-                    JHint("还没有定时任务。可让机枢每天备份相册、清缓存、抓数据。")
-                } else {
-                    schedList.forEach { s ->
-                        ScheduleRow(
-                            s = s,
-                            running = runningId == s.id,
-                            onRun = {
-                                runningId = s.id
-                                // 立即运行也挂前台服务：命令跑几十秒时切后台才不会被系统收走
-                                RunnerService.start(app.ctx, "定时任务：${s.name}")
-                                Thread {
-                                    runCatching { ScheduleRunner.run(app.ctx, p, s) }
-                                    RunnerService.stop(app.ctx)
-                                    uiHandler.post {
-                                        runningId = ""
-                                        schedList = p.schedules
-                                        logSchedId = s.id
-                                    }
-                                }.start()
-                            },
-                            onLog = { logSchedId = s.id },
-                            onToggle = { on ->
-                                val u = s.copy(enabled = on)
-                                p.upsertSchedule(u)
-                                schedList = p.schedules
-                                if (on) Scheduler.apply(app.ctx, u) else Scheduler.cancel(app.ctx, s.id)
-                            },
-                            onEdit = { editSched = s },
-                        )
-                        JDivider()
-                    }
-                }
-                JHint("定时跑 shell 命令，输出进日志并发通知。写 /sdcard 需开「用 root 执行」。")
-            }
-            JCard {
-                JCardTitle("已授权")
-                if (allowList.isEmpty()) {
-                    JHint("没有永久授权。审批弹窗里点「总是允许」的操作会记在这里。")
-                } else {
-                    /*
-                     * 列表会长：逐字命令按原文哈希建 key，每授权一条新命令就多一行。
-                     * 只在卡片里平铺会越堆越长、把整页设置顶得很长（实测截过 17 行还在涨）。
-                     * 所以：只渲染前 20 条 + 每行可单独删除 —— 长列表能自己收着。
-                     */
-                    val shown = allowList.sorted().take(20)
-                    val rest = allowList.size - shown.size
-                    Text(
-                        "共 ${allowList.size} 条",
-                        color = TextDim,
-                        fontSize = 11.sp,
-                    )
-                    shown.forEach { k ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                dev.jishu.agent.core.ApprovalPolicy.describeKey(k),
-                                color = TextSub,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f).padding(vertical = 2.dp),
-                            )
-                            TextButton(onClick = {
-                                p.removeAlwaysAllow(k)
-                                allowList = p.alwaysAllow
-                            }) {
-                                Text("删除", color = Danger, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    if (rest > 0) {
-                        Text("… 还有 $rest 条（用下面「清除全部」更省事）", color = TextDim, fontSize = 11.sp)
-                    }
-                    JDivider()
-                    TextButton(onClick = { app.clearAlwaysAllow(); allowList = p.alwaysAllow }) {
-                        Text("清除全部永久授权", color = Danger, fontSize = 12.5.sp)
-                    }
-                }
-                JHint("「逐字命令」只在命令一字不差时才自动通过，改一个字符就会重新弹窗确认。逐字命令最多存 40 条，超出会自动淘汰最早的。")
-            }
-            }
-
 
             SettingSection(
                 icon = Icons.Outlined.Notifications,
@@ -1187,44 +1087,140 @@ fun SettingsScreen(app: AppState) {
             }
 
             SettingSection(
-                icon = Icons.Outlined.Folder,
-                title = "备份",
-                tint = SectionTint.Data,
-                summary = "导出/导入全部会话与模型配置（整机数据，非代码回退）",
-                expanded = app.shell.settingsOpen == "backup",
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
+                icon = Icons.Outlined.Palette,
+                title = "主题外观",
+                tint = SectionTint.Look,
+                summary = "预设/颜色/栏板玻璃/文字布局，实时生效",
+                expanded = app.shell.settingsOpen == "theme",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "theme") "" else "theme" },
             ) {
-                JCard {
-                    JCardTitle("会话备份") {}
-                    JHint("导出全部会话与模型配置，可跨设备恢复；同名会话跳过不覆盖。")
-                    // 备份里的 apiKey 是明文（BackupManager 导出时 sealKey=false）：
-                    // 换来换机能直接恢复，代价是文件泄露即等于密钥公开，必须在按钮上方说清。
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "⚠ 备份文件里的模型 API Key 是明文：为了换机/重装能直接恢复，代价是文件一旦外泄密钥就等于公开。只存在自己的私有目录，别发群里、别传公开链接。",
-                        color = Warn, fontSize = 11.sp, lineHeight = 16.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        JButton("导出备份", small = true, kind = JBtn.Secondary, onClick = {
-                            exportLauncher.launch("jishu-backup-" + System.currentTimeMillis() + ".json")
-                        })
-                        Spacer(Modifier.width(10.dp))
-                        JButton("导入备份", small = true, kind = JBtn.Secondary, onClick = {
-                            importLauncher.launch(arrayOf("application/json", "*/*"))
-                        })
-                    }
-                    if (backupMsg.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(backupMsg, fontSize = 13.sp, color = TextSub)
+                ThemeSection(app)
+            }
+
+            JGroupLabel("任务与能力")
+
+            SettingSection(
+                icon = Icons.Outlined.Schedule,
+                title = "自动化",
+                tint = SectionTint.Auto,
+                summary = "${schedList.size} 个定时任务 · 到点自动跑",
+                expanded = app.shell.settingsOpen == "auto",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
+            ) {
+            JCard {
+                JCardTitle("定时任务") {
+                    TextButton(onClick = { editSched = Schedule() }) {
+                        Text("添加", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                 }
+                if (schedList.isEmpty()) {
+                    JHint("还没有定时任务。可让机枢每天备份相册、清缓存、抓数据。")
+                } else {
+                    schedList.forEach { s ->
+                        ScheduleRow(
+                            s = s,
+                            running = runningId == s.id,
+                            onRun = {
+                                runningId = s.id
+                                // 立即运行也挂前台服务：命令跑几十秒时切后台才不会被系统收走
+                                RunnerService.start(app.ctx, "定时任务：${s.name}")
+                                Thread {
+                                    runCatching { ScheduleRunner.run(app.ctx, p, s) }
+                                    RunnerService.stop(app.ctx)
+                                    uiHandler.post {
+                                        runningId = ""
+                                        schedList = p.schedules
+                                        logSchedId = s.id
+                                    }
+                                }.start()
+                            },
+                            onLog = { logSchedId = s.id },
+                            onToggle = { on ->
+                                val u = s.copy(enabled = on)
+                                p.upsertSchedule(u)
+                                schedList = p.schedules
+                                if (on) Scheduler.apply(app.ctx, u) else Scheduler.cancel(app.ctx, s.id)
+                            },
+                            onEdit = { editSched = s },
+                        )
+                        JDivider()
+                    }
+                }
+                JHint("定时跑 shell 命令，输出进日志并发通知。写 /sdcard 需开「用 root 执行」。")
             }
+            JCard {
+                JCardTitle("已授权")
+                if (allowList.isEmpty()) {
+                    JHint("没有永久授权。审批弹窗里点「总是允许」的操作会记在这里。")
+                } else {
+                    /*
+                     * 列表会长：逐字命令按原文哈希建 key，每授权一条新命令就多一行。
+                     * 只在卡片里平铺会越堆越长、把整页设置顶得很长（实测截过 17 行还在涨）。
+                     * 所以：只渲染前 20 条 + 每行可单独删除 —— 长列表能自己收着。
+                     */
+                    val shown = allowList.sorted().take(20)
+                    val rest = allowList.size - shown.size
+                    Text(
+                        "共 ${allowList.size} 条",
+                        color = TextDim,
+                        fontSize = 11.sp,
+                    )
+                    shown.forEach { k ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                dev.jishu.agent.core.ApprovalPolicy.describeKey(k),
+                                color = TextSub,
+                                fontSize = 13.sp,
+                                modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+                            )
+                            TextButton(onClick = {
+                                p.removeAlwaysAllow(k)
+                                allowList = p.alwaysAllow
+                            }) {
+                                Text("删除", color = Danger, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    if (rest > 0) {
+                        Text("… 还有 $rest 条（用下面「清除全部」更省事）", color = TextDim, fontSize = 11.sp)
+                    }
+                    JDivider()
+                    TextButton(onClick = { app.clearAlwaysAllow(); allowList = p.alwaysAllow }) {
+                        Text("清除全部永久授权", color = Danger, fontSize = 12.5.sp)
+                    }
+                }
+                JHint("「逐字命令」只在命令一字不差时才自动通过，改一个字符就会重新弹窗确认。逐字命令最多存 40 条，超出会自动淘汰最早的。")
+            }
+            }
+
+            SettingSection(
+                icon = Icons.Outlined.Extension,
+                title = "能力与工具",
+                tint = SectionTint.Runtime,
+                summary = "${app.registry.specs.size} 个工具 · ${mcpList.size} 个 MCP · 团队、技能与记忆",
+                expanded = app.shell.settingsOpen == "tools",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "tools") "" else "tools" },
+            ) {
+                JCard {
+                    JListRow(
+                        title = "工具、团队与技能",
+                        subtitle = "能力概览 · 界面操作 · 脚本库 · 角色 · 团队与 Git · 文件管理 · 改动回滚 · 技能与记忆 · MCP",
+                        trailing = { Text("›", color = TextDim, fontSize = 18.sp) },
+                        onClick = onOpenTools,
+                    )
+                }
+            }
+
+            JGroupLabel("设备与数据")
+
+            BuildEnvSection(app = app)
 
                 /* Git 分支隔离 + GitHub 远程协作合并成一个可展开分区：默认收起，
                    点标题行原地展开才见两个开关，避免一进设置就两坨开关堆屏。
                    图标用分支树 AccountTree，贴切「切分支/隔离」语义 */
-    
             SettingSection(
                 icon = Icons.Outlined.Security,
                 title = "权限",
@@ -1356,16 +1352,39 @@ fun SettingsScreen(app: AppState) {
                 }
             }
 
-
             SettingSection(
-                icon = Icons.Outlined.Palette,
-                title = "主题外观",
-                tint = SectionTint.Look,
-                summary = "预设/颜色/栏板玻璃/文字布局，实时生效",
-                expanded = app.shell.settingsOpen == "theme",
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "theme") "" else "theme" },
+                icon = Icons.Outlined.Folder,
+                title = "备份",
+                tint = SectionTint.Data,
+                summary = "导出/导入全部会话与模型配置（整机数据，非代码回退）",
+                expanded = app.shell.settingsOpen == "backup",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
             ) {
-                ThemeSection(app)
+                JCard {
+                    JCardTitle("会话备份") {}
+                    JHint("导出全部会话与模型配置，可跨设备恢复；同名会话跳过不覆盖。")
+                    // 备份里的 apiKey 是明文（BackupManager 导出时 sealKey=false）：
+                    // 换来换机能直接恢复，代价是文件泄露即等于密钥公开，必须在按钮上方说清。
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "⚠ 备份文件里的模型 API Key 是明文：为了换机/重装能直接恢复，代价是文件一旦外泄密钥就等于公开。只存在自己的私有目录，别发群里、别传公开链接。",
+                        color = Warn, fontSize = 11.sp, lineHeight = 16.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        JButton("导出备份", small = true, kind = JBtn.Secondary, onClick = {
+                            exportLauncher.launch("jishu-backup-" + System.currentTimeMillis() + ".json")
+                        })
+                        Spacer(Modifier.width(10.dp))
+                        JButton("导入备份", small = true, kind = JBtn.Secondary, onClick = {
+                            importLauncher.launch(arrayOf("application/json", "*/*"))
+                        })
+                    }
+                    if (backupMsg.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(backupMsg, fontSize = 13.sp, color = TextSub)
+                    }
+                }
             }
 
             SettingSection(
@@ -1449,6 +1468,7 @@ fun SettingsScreen(app: AppState) {
                         onShowChangelog = { showChangelog = true },
                     )
                 }
+
                 JHint("以上设置改完立即生效并自动保存，无需点保存。")
 
 
