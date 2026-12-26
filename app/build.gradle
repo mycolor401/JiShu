@@ -183,7 +183,7 @@ def externalEnvDir = "/sdcard/JiShu-env"
 
 android {
     namespace 'dev.jishu.agent'
-    compileSdk 35
+    compileSdk 37
     defaultConfig {
         applicationId 'dev.jishu.agent'
         minSdk 26
@@ -199,6 +199,7 @@ android {
         ndk { abiFilters 'arm64-v8a' }
     }
     buildFeatures { compose true }
+    // jvmTarget 改用 Kotlin 2.x compilerOptions DSL（见 android 块外）
 
     sourceSets {
         main {
@@ -217,7 +218,6 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = '17' }
     lint { abortOnError false; checkReleaseBuilds false }
 
     signingConfigs {
@@ -260,13 +260,21 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
-    implementation platform('androidx.compose:compose-bom:2025.06.01')
+    implementation platform('androidx.compose:compose-bom:2026.06.01')
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.ui:ui-graphics'
     implementation 'androidx.compose.foundation:foundation'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended'
+    // COUI 2.3.0 (ColorOS 17 风格组件库) -- 编译验证分支
+    implementation 'io.github.suqi8.coui.kmp:coui-ui:2.3.0'
     implementation 'androidx.activity:activity-compose:1.8.1'
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
