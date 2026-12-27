@@ -361,6 +361,48 @@ data class QuickCommand(
 }
 
 /**
+ * 常用功能收藏夹里的一项：一个内置功能的 id + 用户可选的自定义标题。
+ *
+ * 为什么只存 id 不存标题快照：功能目录（ui/FeatureCatalog.kt）是代码里的单一真源，
+ * 目录里改了标题，旧收藏自动跟着变；只有用户自己改过的名字才落到 label 里。
+ */
+data class FavoriteFeature(
+    /** 内置功能 id，对应 FeatureCatalog 里的条目 */
+    val id: String,
+    /** 用户改过的显示名；空串表示用目录里的默认标题 */
+    val label: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("label", label)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): FavoriteFeature = FavoriteFeature(
+            id = o.optString("id"),
+            label = o.optString("label"),
+        )
+
+        fun listFromJson(raw: String): List<FavoriteFeature> = runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { fromJson(it) } }
+        }.getOrElse { emptyList() }.filter { it.id.isNotBlank() }
+
+        fun listToJson(list: List<FavoriteFeature>): String = JSONArray().apply {
+            list.forEach { put(it.toJson()) }
+        }.toString()
+
+        /**
+         * 首次使用时的默认收藏。
+         * 这些 id 必须和 ui/FeatureCatalog.kt 里的条目对得上，否则面板会显示成空白行。
+         */
+        fun defaults(): List<FavoriteFeature> = listOf(
+            "model", "tools", "perm", "notify", "theme",
+        ).map { FavoriteFeature(id = it) }
+    }
+}
+
+/**
  * 一条系统提示词预设。多条可同时启用，全部启用的会在内置系统提示后拼接生效，
  * 让用户能按场景叠加多套风格约束（首次给几套常用的，可改、可关、可删）。
  */

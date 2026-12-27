@@ -70,11 +70,19 @@
         android:largeHeap="true"
         android:supportsRtl="true">
 
+        <!--
+            enableOnBackInvokedCallback：打开 predictive back，
+            右边缘那条系统返回手势区才交给「常用功能」面板用。
+            关着的时候系统独占这条边，右滑只会看到系统自己画的返回阴影动画，
+            并且在手指移动几像素时就把返回发给 App——面板根本来不及开，App 先被退出。
+            打开后 App 可以用 OnBackInvokedCallback 接管，右滑回来的返回手势
+            会被改写成「开常用功能面板」，系统也不再画那套阴影。
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:enableOnBackInvokedCallback="false"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

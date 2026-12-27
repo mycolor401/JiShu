@@ -58,6 +58,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Security
@@ -146,6 +147,7 @@ private object SectionTint {
 
 /** 设置分区 key → 管理中心分类 key：外部跳转（如中枢的「自动化」）直接落到对应分类 */
 private fun sectionCategory(section: String): String? = when (section) {
+    "fav" -> "fav"
     "model", "prompts", "quick", "voice", "media" -> "ai"
     "agent", "auto" -> "agent"
     "theme", "notify" -> "general"
@@ -356,6 +358,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     // 原先 14 个折叠卡混在 3 个弱分组里（「常用」塞了 7 张主题各异的卡），一屏扫不完也找不着。
     // 现在按用途拆成 5 个分类，顶部固定页名，分类内只列相关卡片，跨分类搜索兜底。
     val settingsTabs = listOf(
+        "fav" to "常用",
         "ai" to "模型与对话",
         "agent" to "智能体",
         "general" to "外观与通知",
@@ -449,25 +452,47 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 modifier = Modifier.fillMaxWidth(),
             )
             if (settingsQuery.isBlank()) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    settingsTabs.forEach { (key, label) ->
-                        val on = settingsTab == key
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (on) AccentDeep else Card,
-                            border = BorderStroke(1.dp, if (on) AccentDeep else Line),
-                            modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { switchTab(key) },
+                /*
+                 * 分类排成两行三列，不再用横向滚动。
+                 *
+                 * 1466 那版把五个分类标签横排一行，实测宽度约 430dp，
+                 * 而 360dp 屏扣掉内边距只剩 328dp——「关于」被挤到屏幕外，
+                 * 要横着滑才能看见，等于把版本/更新/作者这些最该一眼看到的东西藏起来了。
+                 * 两行三列后每一格都是满宽的一等公民，六个分类一眼扫完。
+                 */
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    settingsTabs.chunked(3).forEach { row ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                label,
-                                color = if (on) Color.White else TextSub,
-                                fontSize = 13.sp,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
-                            )
+                            row.forEach { (key, label) ->
+                                val on = settingsTab == key
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (on) AccentDeep else Card,
+                                    border = BorderStroke(1.dp, if (on) AccentDeep else Line),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { switchTab(key) },
+                                ) {
+                                    Box(
+                                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            label,
+                                            color = if (on) Color.White else TextSub,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                            // 补空位：最后一行不满三个时，不要让剩下的格被拉宽
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -476,6 +501,18 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             }
             Spacer(Modifier.height(2.dp))
 
+            if (catShow("fav", "常用 功能 收藏 收藏夹 面板 右侧 快捷入口 快捷功能")) {
+            SettingSection(
+                icon = Icons.Outlined.Star,
+                title = "常用功能收藏夹",
+                tint = SectionTint.Auto,
+                summary = "挑几个常用的，右滑面板里一点就走",
+                expanded = app.shell.settingsOpen == "fav",
+                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "fav") "" else "fav" },
+            ) {
+                FavoriteFeaturesSection(app)
+            }
+            }
             if (catShow("ai", "模型 密钥 api key 思考 推理 档案 model 连接 测试 上下文")) {
             SettingSection(
                 icon = Icons.Outlined.Psychology,

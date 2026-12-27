@@ -1,8 +1,16 @@
 package dev.jishu.agent.ui
 
 import android.app.Activity
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -18,6 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,11 +65,26 @@ fun JiShuApp(state: AppState) {
             @Suppress("DEPRECATION")
             w.navigationBarColor = bgArgb
         }
+        // 右边缘那条窄带从系统返回手势里划出来，交给「常用功能」面板用
+        hostActivity?.claimRightEdgeGesture()
     }
 
     val nav = remember { AppNavigator() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // 右侧「常用功能」面板：右缘往左拖滑出，跟左侧会话抽屉对称。
+    // progress 0 = 收在屏幕外，1 = 完全展开；拖动过程中面板跟着手指走。
+    val panelProgress = remember { mutableFloatStateOf(0f) }
+    var quickPanelOpen by remember { mutableStateOf(false) }
+    /*
+     * 右缘落指的时刻。
+     *
+     * 系统的返回手势和这个面板抢同一条边：手指在右边缘移动几像素，系统就发返回，
+     * 比面板自己的 48dp 触发阈值早得多——不记这一笔，用户右滑会被当成「退出 App」。
+     * 用时间戳而不是布尔量：布尔量在"只碰了一下没滑"之后会留成脏值，
+     * 时间戳天然过期。
+     */
+    val rightEdgeDownAt = remember { java.util.concurrent.atomic.AtomicLong(0) }
 
     // 外部意图：重建返回栈；section 非空时顺带展开对应分区（团队等）。
     LaunchedEffect(state.shell.navIntent) {
@@ -90,8 +114,24 @@ fun JiShuApp(state: AppState) {
     // dispose 掉这个 scope，正在跑的构建/下载/工具调用全部当场消失，而且没有任何提示。
     var askExitWhileBusy by remember { mutableStateOf(false) }
     BackHandler(enabled = true) {
+        // 800ms 窗口盖住"手指抬起后系统才把返回发出来"这一种时序
+        val fromRightEdge = SystemClock.uptimeMillis() - rightEdgeDownAt.get() < 800
         when {
+            fromRightEdge && nav.current == Screen.Home && !drawerState.isOpen -> {
+                // 右滑回来的系统返回手势：当成开「常用功能」面板，而不是退出 App。
+                // 面板已经开着就别再关一次——那正是同一次滑动刚打开的。
+                // 连进度一起推上去：只翻标志位的话面板还是 0 进度，等于没开
+                if (!quickPanelOpen) {
+                    quickPanelOpen = true
+                    scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
+                }
+            }
             drawerState.isOpen -> scope.launch { drawerState.close() }
+            // 右侧常用功能面板开着时，返回先收面板（和左侧抽屉同一口径）
+            quickPanelOpen -> {
+                quickPanelOpen = false
+                scope.launch { animatePanelProgress(panelProgress, 0f, 180) }
+            }
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
             // 设置页的分区展开态先收起，再弹栈（「展开的一层」优先于「返回上一页」）。
             nav.current == Screen.Settings && (state.shell.settingsOpen.isNotEmpty() || state.envOpenEnv) -> {
@@ -141,10 +181,81 @@ fun JiShuApp(state: AppState) {
         )
     }
 
+    /*
+     * 接管系统的返回手势（API 34+）。
+     *
+     * 为什么必须接管：右边缘是系统的返回手势区。手指落进去，系统就一边画自己的
+     * 返回阴影动画，一边在手指只移动几像素时把返回发给 App——右滑开面板会变成
+     * "先闪一下阴影，然后 App 被退出"。
+     *
+     * 接管之后：右边缘滑回来的返回手势改写成「开常用功能面板」；
+     * 其余方向（左侧返回、导航栏返回键）原样交回 Compose 的返回链，
+     * 那边的抽屉/面板/分区/页面栈/退出确认逻辑一个字都不用改。
+     */
+    DisposableEffect(hostActivity) {
+        val act = hostActivity as? ComponentActivity
+        if (act == null || Build.VERSION.SDK_INT < 34) return@DisposableEffect onDispose { }
+        var swipeEdge = 0
+        // OnBackAnimationCallback 是接口（javap 实证：public interface ... extends OnBackInvokedCallback），
+        // 所以是 object : OnBackAnimationCallback { }，带括号会报 "This type does not have a constructor"
+        val cb = object : OnBackAnimationCallback {
+            override fun onBackStarted(backEvent: BackEvent) {
+                swipeEdge = backEvent.swipeEdge
+            }
+
+            override fun onBackInvoked() {
+                val fromRight = swipeEdge == BackEvent.EDGE_RIGHT
+                swipeEdge = 0
+                if (fromRight && nav.current == Screen.Home && !drawerState.isOpen) {
+                    // 右滑回来的返回手势 = 开常用功能面板（面板已经开着就保持开着）
+                    // 同样要推进度，否则标志位变了但面板还是 0 进度，等于没开
+                    if (!quickPanelOpen) {
+                        quickPanelOpen = true
+                        scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
+                    }
+                } else {
+                    // 其余情况交回 Compose 的返回链
+                    try {
+                        act.onBackPressedDispatcher.onBackPressed()
+                    } catch (_: IllegalStateException) {
+                        act.finish()
+                    }
+                }
+            }
+
+            override fun onBackCancelled() {
+                swipeEdge = 0
+            }
+        }
+        act.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        onDispose { act.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }
+    }
+
+    /*
+     * 收藏夹里点一下之后的动作：跳页或当场执行。
+     * 面板先收再动导航，免得退出动画和页面切换动画叠在一起。
+     */
+    fun runFeatureAction(action: FeatureAction) {
+        quickPanelOpen = false
+        scope.launch { animatePanelProgress(panelProgress, 0f, 160) }
+        when (action) {
+            is FeatureAction.OpenSettings -> state.shell.navIntent = NavIntent(Screen.Settings, action.section)
+            FeatureAction.OpenTools -> state.shell.navIntent = NavIntent(Screen.Tools)
+            FeatureAction.OpenHub -> state.shell.navIntent = NavIntent(Screen.Hub)
+            is FeatureAction.OpenSub -> state.shell.navIntent = NavIntent(Screen.Sub(action.id))
+            is FeatureAction.Run -> when (action.kind) {
+                FeatureRun.CompressContext -> state.compressNow()
+                FeatureRun.NewChat -> state.newSession()
+                FeatureRun.EphemeralChat -> state.newEphemeralSession()
+            }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         // 手势只在主屏且键盘收起时生效：设置/中枢页里左滑返回不应误拉出抽屉，输入时也一样。
-        gesturesEnabled = nav.current == Screen.Home && !state.shell.keyboardOpen,
+        // 面板开着的时候把抽屉手势也关掉：否则在面板上往右拖，左抽屉会被一起带出来
+        gesturesEnabled = nav.current == Screen.Home && !state.shell.keyboardOpen && !quickPanelOpen,
         drawerContent = {
             SessionDrawer(
                 state = state,
@@ -158,7 +269,18 @@ fun JiShuApp(state: AppState) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Bg),
+                .background(Bg)
+                // 右缘往左滑 → 打开常用功能面板。只在主屏、键盘收起、抽屉没开时生效，
+                // 否则会和左侧抽屉手势、二级页的返回手势打架。
+                .panelSwipe(
+                    enabled = nav.current == Screen.Home && !state.shell.keyboardOpen &&
+                        !drawerState.isOpen && !quickPanelOpen,
+                    progress = panelProgress,
+                    scope = scope,
+                    onEdgeDown = { rightEdgeDownAt.set(SystemClock.uptimeMillis()) },
+                    onOpened = { quickPanelOpen = true },
+                    onClosed = { quickPanelOpen = false },
+                ),
         ) {
             /* 页面切换淡入淡出（180ms）。屏幕标识是 Screen 对象：Sub/Review 各自是独立实例。 */
             Crossfade(
@@ -167,7 +289,10 @@ fun JiShuApp(state: AppState) {
                 label = "screenSwitch",
             ) { current ->
                 when (current) {
-                    Screen.Home -> ChatScreen(state, onOpenDrawer = { scope.launch { drawerState.open() } })
+                    Screen.Home -> ChatScreen(
+                        state,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                    )
                     Screen.Hub -> HubScreen(state, onBack = { nav.back() })
                     Screen.Settings -> SettingsScreen(state, onOpenTools = { nav.open(Screen.Tools) }, onBack = { nav.back() })
                     Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
@@ -178,11 +303,33 @@ fun JiShuApp(state: AppState) {
                         6 -> FilesScreen(state, onBack = { nav.back() })
                         7 -> VirtualDisplayScreen(state, onBack = { nav.back() })
                         8 -> TerminalScreen(state, onBack = { nav.back() })
-                        else -> ChatScreen(state, onOpenDrawer = { scope.launch { drawerState.open() } })
+                        else -> ChatScreen(
+                            state,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                        )
                     }
                     is Screen.Review -> TaskReviewScreen(state, onBack = { nav.back() })
                 }
             }
+
+            /*
+             * 右侧「常用功能」面板：右缘往左滑滑出。
+             *
+             * 为什么叠在抽屉之上而不是抽屉里：抽屉管「有哪些会话」，
+             * 这块管「现在最常做的几件事」，两件事不该混在一张列表里。
+             * 面板只挂在主屏：二级页右滑应该是返回，不是开面板。
+             */
+            QuickPanel(
+                state = state,
+                progress = panelProgress,
+                scope = scope,
+                onClose = {
+                    quickPanelOpen = false
+                    scope.launch { animatePanelProgress(panelProgress, 0f, 256) }
+                },
+                onClosed = { quickPanelOpen = false },
+                onInvoke = { action -> runFeatureAction(action) },
+            )
         }
     }
 
@@ -196,4 +343,28 @@ fun JiShuApp(state: AppState) {
     // ask_user 的提问卡片不在这里：它已经搬进对话页的流内（消息流下方、输入框上方）。
     // 更新公告：升级/首次安装后进 App 弹一次，看过即记版本号，同版本不再弹。
     UpdateAnnounceDialog(state)
+}
+
+/**
+ * 把最右边一条窄带从系统返回手势里划出来，交给「常用功能」面板。
+ *
+ * 不做这一步，手指落在系统手势区（右边约 24dp）会被系统直接判成「返回」，
+ * App 连 down 事件都收不到——右滑面板的表现就是"怎么滑都没反应"。
+ * 这条窄带之外的地方照旧交给系统，左边缘的返回手势也保留，
+ * App 内二级页照样能右滑返回。
+ */
+private fun Activity.claimRightEdgeGesture(widthDp: Int = 26) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    val dv = window.decorView
+    val applyRect = {
+        val w = dv.width
+        val h = dv.height
+        if (w > 0 && h > 0) {
+            val px = (widthDp * dv.resources.displayMetrics.density).toInt()
+            dv.systemGestureExclusionRects = listOf(Rect(w - px, 0, w, h))
+        }
+    }
+    applyRect()
+    // 首帧 decorView 可能还没量出宽高，补一次
+    dv.post { applyRect() }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -47,7 +48,24 @@ import androidx.compose.ui.unit.sp
  *  3) **倒计时读 askRemainSec**，不是 q.timeoutSec —— 后者是初始值，永远不动。
  */
 @Composable
-internal fun AskCard(state: AppState, modifier: Modifier = Modifier) {
+internal fun AskCard(
+    state: AppState,
+    modifier: Modifier = Modifier,
+    /*
+     * 整张卡的总高度上限，由 ChatScreen 按「外层可用高度 − 顶栏 − 输入区」算出来传进来。
+     *
+     * 不传（Unspecified）时等于没有上限——那条路会踩下面这个坑，调用方一定要传。
+     *
+     * 【为什么必须有总高度上限】
+     * 对话页的列里，MessageList 是 weight(1f)（权重项最后测量），而 AskCard 与底部
+     * 输入区都是**非权重项，按声明顺序测量**，且 Compose 给后测子项的最大高度 =
+     * 父级剩余高度（RowColumn 的 fixedSpace 扣减法）——最后父约束会把子项 clamp 掉。
+     * 键盘一弹（adjustResize 把窗口压矮），卡片先把高度吃满，轮到 Composer 时剩余
+     * 高度只剩几十 dp，38dp 的按钮圈和里面的 Icon 就被压成扁条（用户实测截图）。
+     * 有了上限，卡片自己在内部收缩滚动，输入区永远拿到完整高度。
+     */
+    maxHeight: Dp = Dp.Unspecified,
+) {
     val q = state.approvalState.ask ?: return
     val sid = q.sessionId
     if (sid > 0L && sid != state.session.sessionId) return
@@ -61,13 +79,30 @@ internal fun AskCard(state: AppState, modifier: Modifier = Modifier) {
     val density = LocalDensity.current
     var optHeight by remember(q.id) { mutableStateOf(0.dp) }
 
+    // 用 isNaN 判 Unspecified：Dp.Unspecified 内部就是 NaN，别指望 == 比较
+    val bounded = !maxHeight.value.isNaN()
     Surface(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            // heightIn 写在 padding 之前：上限是「整张卡含 6+6=12dp 上下边距」的总高，
+            // 卡的实际内容区 = 上限 − 12dp。调用方按这个口径算 maxHeight 即可。
+            .then(if (bounded) Modifier.heightIn(max = maxHeight) else Modifier)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         color = Card,
         shape = RoundedCornerShape(16.dp),
         shadowElevation = 2.dp,
     ) {
-        Column(Modifier.padding(11.dp)) {
+        Column(
+            Modifier
+                .padding(11.dp)
+                /*
+                 * 有上限时整卡可滚：内容超出就滚动，绝不把高度转嫁给下面的输入区。
+                 * 这里会出现「外层滚动 + prompt / 选项内层滚动」的嵌套，是刻意接受的：
+                 * 只有窗口被键盘压到极矮（上限远小于内容）时外层才会真的滚动，
+                 * 平时内层 64dp / 两个选项的口径先吃掉，手感与改动前一致。
+                 */
+                .then(if (bounded) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+        ) {
             // ---- 头：状态标签 + 倒计时 ----
             Row(verticalAlignment = Alignment.CenterVertically) {
                 JChip("机枢想确认一下", AccentDeep, AccentSoft)

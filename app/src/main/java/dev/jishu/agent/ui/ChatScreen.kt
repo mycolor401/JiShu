@@ -34,6 +34,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -131,7 +132,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -203,7 +206,10 @@ internal fun ContinueRow(onContinue: () -> Unit) {
 
 @Composable
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
-fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
+fun ChatScreen(
+    state: AppState,
+    onOpenDrawer: () -> Unit = {},
+) {
     // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
     var attachMenu by remember { mutableStateOf(false) }
     // 对话页虚拟屏预览开关：持久化到 Prefs，重进 App 保持用户选择
@@ -644,9 +650,12 @@ fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
     @Composable
     fun ChatTopBar(modifier: Modifier = Modifier) {
         Column(
-            modifier.fillMaxWidth().then(
-                if (glassChat) Modifier.onSizeChanged { chatTopPx = it.height } else Modifier
-            )
+            /*
+             * 量高度不再只在玻璃模式做：AskCard 的高度上限要用它扣（chatTopPx 之前
+             * 只在 glassChat 时更新，非玻璃模式下一直是 84dp 的初值，顶栏里带任务面板
+             * 时真实高度远超这个值，算出来的上限会虚高）。
+             */
+            modifier.fillMaxWidth().onSizeChanged { chatTopPx = it.height }
         ) {
             ChatHeader(
                 state = state,
@@ -682,6 +691,42 @@ fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
         }
     }
 
+    /*
+     * 用 BoxWithConstraints 拿到「这一屏还剩多少高」——AskCard 的总高度上限必须由它算。
+     *
+     * 【为什么不能再让它自由长高（用户实测截图：输入框被压扁，图标变扁条）】
+     * 这个 Column 里 MessageList 是 weight(1f)（权重项最后量），AskCard 与底部输入区
+     * 都是非权重项、**按声明顺序量**，后量到的子项只拿到父级剩余高度（超出的会被
+     * clamp）。键盘一弹（adjustResize 把窗口压矮），卡片把高度吃满 → 轮到 Composer
+     * 只剩几十 dp → 38dp 的按钮圈连同里面的图标被压成扁条。
+     * 给卡片算一个上限，让它自己内部滚动，输入区就永远拿到完整高度。
+     */
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val stageAvailH = maxHeight
+    // 玻璃模式顶栏是浮层（align TopStart），不占 Column 的高度，不能再扣一次，
+    // 否则卡片上限被白扣一截、利用率变低。
+    val topBarDp = if (glassChat) 0.dp else with(chatDensity) { chatTopPx.toDp() }
+    /*
+     * 底部输入区的**自然高度**（语音条 + 快捷指令条 + 输入胶囊一起量）。
+     *
+     * 不写死常量：附件缩略图行、引用卡、多行输入（maxLines=5）、键盘开着时
+     * QuickBar 收起、字体缩放，哪一个都会改这块的高度，写死必然对不上。
+     *
+     * 注意量的是「无约束下的自然高度」而不是「被压扁后的实际高度」——
+     * 若量实际高度，压扁 → 上报变小 → 卡片上限变大 → 更扁，会自激振荡。
+     * 自然高度只跟内容有关，是稳定值，所以能收敛（见下方 unbounded 测量）。
+     */
+    var composerPx by remember { mutableStateOf(with(chatDensity) { 120.dp.roundToPx() }) }
+    val composerDp = with(chatDensity) { composerPx.toDp() }
+    /*
+     * 卡片上限 = 可用高 − 顶栏 − 输入区，地板 0（不是 72dp）。
+     *
+     * 不设 72dp 保底：窗口被键盘压到极矮时，硬留 72dp 给卡片会挤掉输入区，
+     * 那正是这个 bug 的原始症状。优先级就一条——输入区永远拿满自己那份，
+     * 卡片拿剩下的、自己在内部滚动；实在没剩就贴着 0 高（消息区此刻也早被压没了）。
+     */
+    val askCardMaxH = (stageAvailH - topBarDp - composerDp).coerceAtLeast(0.dp)
+
     Column(Modifier.fillMaxSize()) {
         if (!glassChat) ChatTopBar()
 
@@ -709,7 +754,7 @@ fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
          * 键盘一弹就消失等于把选项撤了。所以它由 ChatScreen 无条件渲染，
          * 卡片内部自己判断有没有提问、是不是当前会话的（见 AskCard）。
          */
-        AskCard(state)
+        AskCard(state, maxHeight = askCardMaxH)
 
         // 输入区与底部导航连成一块白色「操作面板」。
         // 原来输入框直接坐在页面灰底上，而底部导航是纯白 Card，两者硬碰一条边界，
@@ -717,7 +762,18 @@ fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
         // 输入区不再铺整块白底：改为透明，让页面灰底一直延续到底部，
         // 输入框本身做成白色胶囊浮在上面（见 Composer）。这样全局只有一种底色，
         // 不存在「灰消息区 / 白操作区」的色带分界。
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().layout { measurable, constraints ->
+                /*
+                 * 用 maxHeight=Infinity 量一次拿「内容自然高度」，再把结果按父约束摆——
+                 * 报给 AskCard 的是自然高度，不会被「已经被压扁」的高度污染。
+                 */
+                val p = measurable.measure(constraints.copy(maxHeight = Constraints.Infinity))
+                if (p.height != composerPx) composerPx = p.height
+                val h = p.height.coerceAtMost(constraints.maxHeight)
+                layout(p.width, h) { p.placeRelative(0, 0) }
+            }
+        ) {
         // 语音输入状态条（IDLE 时整条不渲染）
         VoiceBar(voice)
         if (!keyboardOpen) QuickBar(
@@ -791,6 +847,7 @@ fun ChatScreen(state: AppState, onOpenDrawer: () -> Unit = {}) {
             onSendModeChange = { state.composer.sendMode = it },
         )
         }
+    }
     }
 
     // 玻璃开：顶栏+任务面板浮到 Box 层（消息从下面滚过半透明栏，伪玻璃）；

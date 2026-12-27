@@ -111,7 +111,8 @@ fun SessionDrawer(
 
     Box {
         ModalDrawerSheet(
-            drawerShape = RoundedCornerShape(topEnd = 22.dp, bottomEnd = 22.dp),
+            // 圆角和右侧「常用功能」面板一致（16dp）：两边是同一套东西，角上不能一个圆一个方
+            drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
             drawerContainerColor = Card,
             modifier = Modifier.width(312.dp),
         ) {

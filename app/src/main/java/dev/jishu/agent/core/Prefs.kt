@@ -530,6 +530,52 @@ class Prefs(private val ctx: Context) {
         quickCommands = QuickCommand.upsertInto(quickCommands, c)
     }
 
+    /* ---------------- 常用功能收藏夹（右侧面板） ---------------- */
+
+    /**
+     * 右侧「常用功能」面板里的收藏夹：用户自己挑的有序列表。
+     * 从没写过时给一组默认项（开箱即用）；用户主动清空后就是真的空，不再回填。
+     */
+    var favoriteFeatures: List<FavoriteFeature>
+        get() {
+            if (!sp.contains("fav_features_json")) return FavoriteFeature.defaults()
+            val raw = FavoriteFeature.listFromJson(sp.getString("fav_features_json", "[]") ?: "[]")
+            // 迁移：早期默认收藏里带过「压缩上下文」，后来按要求撤掉了（三点菜单里本来就有）。
+            // 老设备存的还是那份 6 项，读出来顺手剔掉并落库，面板里才不会再冒出来。
+            val cleaned = raw.filterNot { it.id == "compress" }
+            if (cleaned.size != raw.size) {
+                sp.edit().putString("fav_features_json", FavoriteFeature.listToJson(cleaned)).apply()
+            }
+            return cleaned
+        }
+        set(v) {
+            sp.edit().putString("fav_features_json", FavoriteFeature.listToJson(v)).apply()
+        }
+
+    /** 加一项：已在收藏里就替换（保留原位置），否则追加到末尾。 */
+    fun upsertFavoriteFeature(f: FavoriteFeature) {
+        val list = favoriteFeatures.toMutableList()
+        val i = list.indexOfFirst { it.id == f.id }
+        if (i >= 0) list[i] = f else list.add(f)
+        favoriteFeatures = list
+    }
+
+    fun removeFavoriteFeature(id: String) {
+        favoriteFeatures = favoriteFeatures.filterNot { it.id == id }
+    }
+
+    /** 上下移动一项：delta = -1 上移，+1 下移。 */
+    fun moveFavoriteFeature(id: String, delta: Int) {
+        val list = favoriteFeatures.toMutableList()
+        val i = list.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val j = i + delta
+        if (j !in list.indices) return
+        val item = list.removeAt(i)
+        list.add(j, item)
+        favoriteFeatures = list
+    }
+
     /* ---------------- 语音（P2）：语音输入与朗读 ---------------- */
 
     /** 语音识别引擎：auto（默认，优先内置离线）/ offline（内置离线）/ system / api */
