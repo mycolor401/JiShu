@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
@@ -58,6 +59,8 @@ fun JiShuApp(state: AppState) {
     // 不同步的话状态栏会停留在旧底色上，和页面之间出现一条色差缝。
     val bgArgb = Bg.toArgb()
     val hostActivity = LocalContext.current as? Activity
+    val context = LocalContext.current
+    val nav = remember { AppNavigator() }
     androidx.compose.runtime.SideEffect {
         hostActivity?.window?.let { w ->
             @Suppress("DEPRECATION")
@@ -65,11 +68,12 @@ fun JiShuApp(state: AppState) {
             @Suppress("DEPRECATION")
             w.navigationBarColor = bgArgb
         }
-        // 右边缘那条窄带从系统返回手势里划出来，交给「常用功能」面板用
-        hostActivity?.claimRightEdgeGesture()
+        // 主页上左右两条边都划出来：左边给会话抽屉，右边给常用功能面板，
+        // 两边都是跟手拖动，谁也不比谁差；二级页上还给系统做返回手势。
+        val claimEdges = nav.current == Screen.Home && !state.shell.keyboardOpen
+        hostActivity?.claimEdgeGestures(claimLeft = claimEdges, claimRight = claimEdges)
     }
 
-    val nav = remember { AppNavigator() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     // 右侧「常用功能」面板：右缘往左拖滑出，跟左侧会话抽屉对称。
@@ -131,6 +135,12 @@ fun JiShuApp(state: AppState) {
             quickPanelOpen -> {
                 quickPanelOpen = false
                 scope.launch { animatePanelProgress(panelProgress, 0f, 180) }
+            }
+            // 键盘开着先把键盘收掉。手势返回被 App 接管之后，系统不再自动收键盘
+            // （以前是系统管的），不自己收的话，在输入框里往里滑一下键盘纹丝不动。
+            state.shell.keyboardOpen -> {
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(hostActivity?.window?.decorView?.windowToken, 0)
             }
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
             // 设置页的分区展开态先收起，再弹栈（「展开的一层」优先于「返回上一页」）。
@@ -205,6 +215,7 @@ fun JiShuApp(state: AppState) {
 
             override fun onBackInvoked() {
                 val fromRight = swipeEdge == BackEvent.EDGE_RIGHT
+                val fromLeft = swipeEdge == BackEvent.EDGE_LEFT
                 swipeEdge = 0
                 if (fromRight && nav.current == Screen.Home && !drawerState.isOpen) {
                     // 右滑回来的返回手势 = 开常用功能面板（面板已经开着就保持开着）
@@ -213,6 +224,10 @@ fun JiShuApp(state: AppState) {
                         quickPanelOpen = true
                         scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
                     }
+                } else if (fromLeft && nav.current == Screen.Home && !drawerState.isOpen) {
+                    // 左缘滑回来 = 拉出左侧会话抽屉，而不是把 App 退到桌面。
+                    // 左边本来就是抽屉的地盘，从边缘往里滑应该是打开抽屉。
+                    scope.launch { drawerState.open() }
                 } else {
                     // 其余情况交回 Compose 的返回链
                     try {
@@ -346,14 +361,20 @@ fun JiShuApp(state: AppState) {
 }
 
 /**
- * 把最右边一条窄带从系统返回手势里划出来，交给「常用功能」面板。
+ * 把屏幕左右两条边从系统返回手势里划出来，交给 App 自己用。
  *
- * 不做这一步，手指落在系统手势区（右边约 24dp）会被系统直接判成「返回」，
- * App 连 down 事件都收不到——右滑面板的表现就是"怎么滑都没反应"。
- * 这条窄带之外的地方照旧交给系统，左边缘的返回手势也保留，
- * App 内二级页照样能右滑返回。
+ * 主页上：左边归会话抽屉、右边归常用功能面板——两边都跟手拖动，方向完全对称。
+ * 二级页上：不划，系统返回手势照旧，从任意一条边往里滑都是返回。
+ *
+ * 不做这一步，手指落在系统手势区（左右各约 24dp）会被系统直接判成「返回」，
+ * App 连 down 事件都收不到：右边缘的表现是"怎么滑都没反应"；
+ * 左边缘更糟——想拉出会话抽屉，结果 App 被退到桌面。
  */
-private fun Activity.claimRightEdgeGesture(widthDp: Int = 26) {
+private fun Activity.claimEdgeGestures(
+    claimLeft: Boolean,
+    claimRight: Boolean,
+    widthDp: Int = 26,
+) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
     val dv = window.decorView
     val applyRect = {
@@ -361,7 +382,10 @@ private fun Activity.claimRightEdgeGesture(widthDp: Int = 26) {
         val h = dv.height
         if (w > 0 && h > 0) {
             val px = (widthDp * dv.resources.displayMetrics.density).toInt()
-            dv.systemGestureExclusionRects = listOf(Rect(w - px, 0, w, h))
+            val rects = ArrayList<Rect>(2)
+            if (claimLeft) rects.add(Rect(0, 0, px, h))
+            if (claimRight) rects.add(Rect(w - px, 0, w, h))
+            dv.systemGestureExclusionRects = rects
         }
     }
     applyRect()

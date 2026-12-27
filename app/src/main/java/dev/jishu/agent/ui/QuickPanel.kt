@@ -107,12 +107,13 @@ private class DragTracker {
     /** 方向在越过 slop 的那一刻锁定：纵向滚动带点横向抖动不会被误判 */
     var horizontal = false
     var velocityX = 0f
-    private var velT = 0L
-    private var velX = 0f
+    // 测速窗口的起点：取最近 100ms 的位移算平均速度
+    private var winT = 0L
+    private var winX = 0f
 
     fun begin(timeMillis: Long, x: Float) {
-        velT = timeMillis
-        velX = x
+        winT = timeMillis
+        winX = x
         velocityX = 0f
     }
 
@@ -120,12 +121,15 @@ private class DragTracker {
     fun feed(dxStep: Float, dyStep: Float, timeMillis: Long, x: Float, slop: Float) {
         dx += dxStep
         dy += dyStep
-        val dt = timeMillis - velT
-        if (dt > 0) {
-            val instant = (x - velX) / dt * 1000f
-            velocityX = velocityX * 0.5f + instant * 0.5f
-            velT = timeMillis
-            velX = x
+        // 末速度按 100ms 窗口算（和系统 VelocityTracker 一个思路）。
+        // 不能只看相邻两帧：一次快甩往往只落在两三帧上，单帧差值会被摊薄成
+        // "看起来很慢"，结果明明是甩一下却判不出速度，甩都甩不开。
+        if (timeMillis - winT >= 100) {
+            winT = timeMillis
+            winX = x
+        }
+        if (timeMillis > winT) {
+            velocityX = (x - winX) / (timeMillis - winT) * 1000f
         }
         if (!passed && (abs(dx) > slop || abs(dy) > slop)) {
             passed = true
