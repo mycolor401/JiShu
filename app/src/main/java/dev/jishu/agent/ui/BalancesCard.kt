@@ -112,12 +112,11 @@ fun BalancesCard(app: AppState) {
         loading = false
     }
 
-    JCard {
-        JCardTitle("订阅余额") {
-            TextButton(onClick = { refreshTick++ }, enabled = !loading) {
-                Text(if (loading) "查询中…" else "刷新", color = AccentDeep, fontSize = 12.sp)
-            }
+    JFlatSection(title = "订阅余额", trailing = {
+        TextButton(onClick = { refreshTick++ }, enabled = !loading) {
+            Text(if (loading) "查询中…" else "刷新", color = AccentDeep, fontSize = 12.sp)
         }
+    }) {
         if (vendors.isEmpty()) {
             JHint("还没有配置模型。设置 → 模型里添加后，这里按厂商显示余额")
         } else {

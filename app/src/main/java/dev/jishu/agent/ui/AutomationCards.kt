@@ -56,8 +56,7 @@ fun BriefingCard(app: AppState) {
         text = withContext(Dispatchers.IO) { BriefingRunner.readLatest(app.ctx) }
     }
 
-    JCard {
-        JCardTitle("每日简报") {
+    JFlatSection(title = "每日简报", trailing = {
             TextButton(
                 onClick = {
                     if (busy) return@TextButton
@@ -73,7 +72,7 @@ fun BriefingCard(app: AppState) {
                 },
                 enabled = !busy,
             ) { Text(if (busy) "生成中…" else "立即生成", color = AccentDeep, fontSize = 12.sp) }
-        }
+    }) {
         if (text.isBlank()) {
             JHint("还没有简报。点「立即生成」，或开启下面的定时推送", maxLines = 2)
         } else {
@@ -127,12 +126,11 @@ fun AutomationCard(app: AppState) {
 
     fun reload() { rules = app.prefs.autoRules }
 
-    JCard {
-        JCardTitle("自动化") {
-            TextButton(onClick = { editing = AutoRule() }) {
-                Text("+ 新建", color = AccentDeep, fontSize = 12.sp)
-            }
+    JFlatSection(title = "自动化", trailing = {
+        TextButton(onClick = { editing = AutoRule() }) {
+            Text("+ 新建", color = AccentDeep, fontSize = 12.sp)
         }
+    }) {
         if (rules.isEmpty()) {
             JHint("规则 = 触发器 → 动作。如「每天 8 点跑打卡脚本」「微信通知含『老板』就跑回复脚本」", maxLines = 2)
         } else {

@@ -419,29 +419,29 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                     MenuRow("还没有脚本", "进脚本库手写一套，或让模型用 script_save 存下来") { onOpenTab(4) }
                 } else {
                     val idle = app.script.runningScript == null
-                    JTwoCol(list.sortedByDescending { it.lastRunAt }.take(6)) { sc ->
-                        val running = app.script.runningScript == sc.name
-                        val ok = sc.lastStatus.startsWith("ok")
-                        JTile(
-                            title = sc.name,
-                            onCard = true,   // 在 CapabilityCard 的白卡内部，用 CardAlt 浅灰底
-                            // 元信息只留一个数字，失败原因太长会顶掉整格的标题行
-                            meta = when {
-                                running -> "运行中…"
-                                sc.runCount <= 0 -> "还没跑过"
-                                else -> "跑 ${sc.runCount} 次"
-                            },
-                            value = when {
-                                running -> "▶"
-                                sc.runCount <= 0 -> null
-                                ok -> "成功"
-                                else -> "失败"
-                            },
-                            valueColor = if (ok || running) AccentDeep else Danger,
-                            selected = running,
-                            // 有脚本在跑时不给点：并发跑两套点击流程会互相抢屏幕
-                            onClick = if (idle) ({ app.runScript(sc) }) else null,
-                        )
+                    Column(Modifier.fillMaxWidth()) {
+                        list.sortedByDescending { it.lastRunAt }.take(6).forEach { sc ->
+                            val running = app.script.runningScript == sc.name
+                            val ok = sc.lastStatus.startsWith("ok")
+                            CapFlatRow(
+                                title = sc.name,
+                                desc = when {
+                                    running -> "运行中…"
+                                    sc.runCount <= 0 -> "还没跑过"
+                                    else -> "跑 ${sc.runCount} 次"
+                                },
+                                trailing = when {
+                                    running -> "▶"
+                                    sc.runCount <= 0 -> null
+                                    ok -> "成功"
+                                    else -> "失败"
+                                },
+                                trailingColor = if (ok || running) AccentDeep else Danger,
+                                selected = running,
+                                // 有脚本在跑时不给点：并发跑两套点击流程会互相抢屏幕
+                                onClick = if (idle) ({ app.runScript(sc) }) else null,
+                            )
+                        }
                     }
                     MenuRow("打开脚本库", "管理 / 编辑 / 查看运行日志") { onOpenTab(4) }
                 }
@@ -462,17 +462,18 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 if (app.chars.characters.isEmpty()) {
                     MenuRow("还没有角色", "新建一张角色卡，或从剪贴板导入 JSON") { onOpenTab(5) }
                 } else {
-                    JTwoCol(app.chars.characters.take(6)) { c ->
-                        val active = app.chars.activeCharacterId == c.id
-                        JTile(
-                            title = c.avatar + " " + c.name,
-                            onCard = true,   // 在 CapabilityCard 的白卡内部
-                            meta = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
-                            value = if (active) "✓ 已绑定" else null,
-                            valueColor = AccentDeep,
-                            selected = active,
-                            onClick = { app.chars.setActiveCharacter(if (active) "" else c.id) },
-                        )
+                    Column(Modifier.fillMaxWidth()) {
+                        app.chars.characters.take(6).forEach { c ->
+                            val active = app.chars.activeCharacterId == c.id
+                            CapFlatRow(
+                                title = c.avatar + " " + c.name,
+                                desc = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
+                                trailing = if (active) "✓ 已绑定" else null,
+                                trailingColor = AccentDeep,
+                                selected = active,
+                                onClick = { app.chars.setActiveCharacter(if (active) "" else c.id) },
+                            )
+                        }
                     }
                     // 这里原来有两条都跳角色页（「另有 N 个角色」和「打开角色管理」），
                     // 点了结果一样，纯重复。合并成一条，多的数量并进副标题。
@@ -600,13 +601,14 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                     // 技能是同构集合（名字 + 一句说明，点了看全文）：两列方格，
                     // 一行放两个。原来每个技能占一整行且没有数量上限，技能一多
                     // 这张卡展开后能顶掉两屏。
-                    JTwoCol(if (showAllSkills) skills else skills.take(6)) { (name, desc) ->
-                        JTile(
-                            title = name,
-                            onCard = true,   // 在 CapabilityCard 的白卡内部
-                            meta = desc.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
-                            onClick = { viewSkillName = name; viewSkillOpen = true },
-                        )
+                    Column(Modifier.fillMaxWidth()) {
+                        (if (showAllSkills) skills else skills.take(6)).forEach { (name, desc) ->
+                            CapFlatRow(
+                                title = name,
+                                desc = desc.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
+                                onClick = { viewSkillName = name; viewSkillOpen = true },
+                            )
+                        }
                     }
                     if (!showAllSkills && skills.size > 6) {
                         MenuRow("另有 ${skills.size - 6} 个技能", "展开查看全部") { showAllSkills = true }
@@ -698,7 +700,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         onClick = { if (names.isNotEmpty()) app.shell.toolsExpanded = if (open) "mcp" else "mcp:" + cfg.id },
                     )
                     if (open && names.isNotEmpty()) {
-                        JCard(pad = 12.dp, gap = 6.dp) {
+                        Column(Modifier.fillMaxWidth().padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             names.forEach { full ->
                                 val tip = app.registry.specs.firstOrNull { it.name == full }?.description
                                     ?.substringAfter("] ", "")
@@ -780,30 +782,27 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
         /* ---------- 完整工具清单（默认折叠） ---------- */
         item {
             val open = app.shell.toolsExpanded == "all"
-            Surface(
-                color = Card,
-                shape = CardShape,
-                border = BorderStroke(1.dp, Line),
-                // clip 在 clickable 之前：Surface 自己的 clip 在 modifier 之后才生效，
-                // 不补这条，点这张卡时涟漪会在 CardShape 圆角外露出四个方角（用户反馈）
-                modifier = Modifier.fillMaxWidth().clip(CardShape).clickable {
-                    app.shell.toolsExpanded = if (open) null else "all"
-                },
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        app.shell.toolsExpanded = if (open) null else "all"
+                    }.padding(horizontal = 4.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
-                        Text("全部工具清单", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Text("全部工具清单", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Text(
                             "模型能调用的每一个工具，含风险等级。没有隐藏能力",
-                            color = TextDim, fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 3.dp),
+                            color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                     Icon(
                         if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        null, tint = TextDim, modifier = Modifier.size(18.dp),
+                        null, tint = TextDim, modifier = Modifier.size(20.dp),
                     )
                 }
+                Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(1.dp).background(Line.copy(alpha = 0.7f)))
             }
         }
 
@@ -825,22 +824,24 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                     // 工具清单是同构集合（名字 + 风险级 + 一句说明），最长的组有 20 多个工具：
                     // 单列时每个工具两行、整页要翻好几屏。两列后高度减半，
                     // 说明压到一行（格子里 160dp 也只放得下一行）。
-                    JTwoCol(specs, gap = 6.dp) { spec ->
-                        JTile(
-                            title = spec.name,
-                            titleMono = true,
-                            meta = spec.description.lineSequence().first().trim(),
-                            value = when (spec.risk) {
-                                Risk.LOW -> "只读"
-                                Risk.MEDIUM -> "需确认"
-                                Risk.HIGH -> "高危"
-                            },
-                            valueColor = when (spec.risk) {
-                                Risk.LOW -> TextDim
-                                Risk.MEDIUM -> Warn
-                                Risk.HIGH -> Danger
-                            },
-                        )
+                    Column(Modifier.fillMaxWidth()) {
+                        specs.forEach { spec ->
+                            CapFlatRow(
+                                title = spec.name,
+                                monoTitle = true,
+                                desc = spec.description.lineSequence().first().trim(),
+                                trailing = when (spec.risk) {
+                                    Risk.LOW -> "只读"
+                                    Risk.MEDIUM -> "需确认"
+                                    Risk.HIGH -> "高危"
+                                },
+                                trailingColor = when (spec.risk) {
+                                    Risk.LOW -> TextDim
+                                    Risk.MEDIUM -> Warn
+                                    Risk.HIGH -> Danger
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -868,6 +869,70 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                     editMcp = null
                 }
             } else null,
+        )
+    }
+}
+
+/* ---------------- 展开区扁平行 ---------------- */
+
+/** 展开区里的扁平行：标题 + 一句说明 + 右侧状态，底部细分割线（替代原来的两列 JTile 卡片）。 */
+@Composable
+private fun CapFlatRow(
+    title: String,
+    desc: String,
+    trailing: String? = null,
+    trailingColor: Color = TextDim,
+    selected: Boolean = false,
+    monoTitle: Boolean = false,
+    onClick: (() -> Unit)? = null,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() } else Modifier)
+                .background(if (selected) AccentSoft else Color.Transparent)
+                .padding(horizontal = 6.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = TextMain,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = if (monoTitle) FontFamily.Monospace else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (desc.isNotBlank()) {
+                    Text(
+                        desc,
+                        color = TextDim,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            if (trailing != null) {
+                Text(
+                    trailing,
+                    color = trailingColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp)
+                .height(1.dp)
+                .background(Line.copy(alpha = 0.55f)),
         )
     }
 }

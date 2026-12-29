@@ -178,16 +178,13 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
 
         Box(Modifier.height(10.dp))
 
-        Surface(
-            color = Card,
-            shape = CardShape,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
+        Column(
+            Modifier.weight(1f).fillMaxWidth().background(Card),
         ) {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state = listState,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 // 顶部状态条：当前 cwd 与执行模式。原来只有两行灰字说明，
@@ -312,7 +309,6 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = Card,
-                shadowElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
             ) {
             Row(

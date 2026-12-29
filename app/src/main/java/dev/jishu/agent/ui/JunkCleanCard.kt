@@ -84,12 +84,11 @@ fun JunkCleanCard(app: AppState) {
         }
     }
 
-    JCard {
-        JCardTitle("垃圾清理") {
-            TextButton(onClick = { scan() }, enabled = !busy) {
-                Text(if (busy) "处理中…" else "扫描", color = AccentDeep, fontSize = 12.sp)
-            }
+    JFlatSection(title = "垃圾清理", trailing = {
+        TextButton(onClick = { scan() }, enabled = !busy) {
+            Text(if (busy) "处理中…" else "扫描", color = AccentDeep, fontSize = 12.sp)
         }
+    }) {
         when {
             !scanned && msg.isBlank() ->
                 JHint("清理构建日志、代码备份、工具输出、过期检查点与历史截图；构建环境和项目仓库不碰", maxLines = 2)

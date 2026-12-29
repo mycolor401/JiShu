@@ -127,12 +127,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
     }
 
     // 摘要区：任务信息 + 结果 + 冲突文件（超出高度在区内滚动）
-    Surface(
-        color = Card,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Row(
                 Modifier.fillMaxWidth().clickable { summaryOpen = !summaryOpen },
                 verticalAlignment = Alignment.CenterVertically,
@@ -141,7 +137,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                     "任务信息 · " + task.title,
                     color = TextMain,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
@@ -244,16 +240,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                 }
             }
         }
+        JDivider(Modifier.padding(horizontal = 12.dp))
     }
 
     // diff 主区域
-    Surface(
-        color = Card,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, Line),
-        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-    ) {
-        Box(Modifier.fillMaxSize()) {
+    Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
             when {
                 loadingDiff -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("正在加载改动…", color = TextDim, fontSize = 12.sp)
@@ -273,14 +264,12 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                     onCopied = { p -> state.shell.notice = "已复制路径：" + p },
                 )
             }
-        }
     }
 
     // 底部操作栏
     Surface(
         color = Card,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        border = BorderStroke(1.dp, Line),
+        shape = RoundedCornerShape(0.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

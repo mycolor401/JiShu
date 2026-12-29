@@ -91,10 +91,9 @@ fun DeviceCard(app: AppState) {
 
     val warnings = deviceWarnings(snap.memPct, snap.tempC, snap.batteryPct, snap.charging, snap.storageFreeGb)
 
-    JCard {
-        JCardTitle("设备") {
-            if (snap.network.isNotBlank()) JChip(snap.network, TextSub, CardAlt)
-        }
+    JFlatSection(title = "设备", trailing = {
+        if (snap.network.isNotBlank()) JChip(snap.network, TextSub, CardAlt)
+    }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             JStat(
                 if (snap.memPct < 0) "—" else "${snap.memPct}%",

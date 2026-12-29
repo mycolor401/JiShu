@@ -461,11 +461,10 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             item {
-                JCard {
-                    JCardTitle(if (info == null) "开启虚拟屏" else "虚拟屏运行中")
+                JFlatSection(title = if (info == null) "开启虚拟屏" else "虚拟屏运行中") {
                     JHint(
                         if (info == null) {
                             "开启后系统会多出一块看不见的屏幕。应用在那块屏上跑，" +
@@ -511,17 +510,14 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
 
             if (info != null) {
                 item {
-                    JCard(pad = 12.dp) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            JCardTitle("画面", trailing = {
-                                JChip(
-                                    if (auto) "自动刷新" else "已暂停",
-                                    if (auto) AccentDeep else TextSub,
-                                    if (auto) AccentSoft else CardAlt,
-                                    onClick = { auto = !auto },
-                                )
-                            })
-                        }
+                    JFlatSection(title = "画面", trailing = {
+                        JChip(
+                            if (auto) "自动刷新" else "已暂停",
+                            if (auto) AccentDeep else TextSub,
+                            if (auto) AccentSoft else CardAlt,
+                            onClick = { auto = !auto },
+                        )
+                    }) {
                         val shown = bmp
                         /*
                          * 手势用 pointerInput(Unit) + rememberUpdatedState 取最新值。
@@ -710,8 +706,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 }
 
                 item {
-                    JCard(bg = CardAlt) {
-                        JChip("能力说明", AccentDeep, AccentSoft)
+                    JFlatSection(title = "能力说明") {
                         JHint(
                             "这块屏能截图、能读控件树、能按文字或控件 id 精确点击，" +
                                 "主屏的焦点、触控、键盘都不会受影响。"
@@ -723,8 +718,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 // 隔离：禁通知 + 拒音频焦点。
                 // 必须写明「按应用，不按屏幕」——这是 Android 的限制，不是实现偷懒。
                 item {
-                    JCard {
-                        JCardTitle("隔离这个应用")
+                    JFlatSection(title = "隔离这个应用") {
                         var isoOn by remember { mutableStateOf(false) }
                         var isoMsg by remember { mutableStateOf("") }
                         var isoPkg by remember { mutableStateOf("") }
@@ -793,8 +787,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 // 比例无级调节：按真机比例起步，拖动即可改变这块屏的分辨率。
                 // 走 VirtualDisplay.resize，屏上的应用不会被关掉（这点比销毁重建强）。
                 item {
-                    JCard {
-                        JCardTitle("画面比例")
+                    JFlatSection(title = "画面比例") {
                         JHint("拖动即改分辨率，比例跟着变；屏上正在跑的应用不会被打断。")
                         var scale by remember(info!!.width) { mutableStateOf(info!!.width.toFloat()) }
                         val real = remember { realScreen() }
@@ -825,8 +818,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 }
             } else {
                 item {
-                    JCard(bg = CardAlt) {
-                        JChip("提醒", TextSub, Card)
+                    JFlatSection(title = "提醒") {
                         JHint(
                             "关闭虚拟屏时会先把那块屏上的任务清掉再销毁。" +
                                 "否则系统会把那些任务搬到主屏，你正在用的界面会被突然顶掉。"

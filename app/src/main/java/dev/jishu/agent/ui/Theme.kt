@@ -365,6 +365,51 @@ fun JCardTitle(text: String, trailing: @Composable (() -> Unit)? = null) {
     }
 }
 
+/**
+ * 二级页扁平分组：一行标题 + 内容 + 1dp 细分割线。
+ *
+ * 替代「一屏十几个 JCard 叠在一起」的旧布局，和设置/工具页的 SettingSection 同一套视觉：
+ * 标题 15sp Medium，内容直接落在页面底色上，不再有整块白卡圆角。
+ */
+@Composable
+fun JFlatSection(
+    title: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                color = TextMain,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            trailing?.invoke()
+        }
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .height(1.dp)
+                .background(Line.copy(alpha = 0.7f)),
+        )
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
 @Composable
 fun JRawLabel(text: String) {
     Text(text, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)

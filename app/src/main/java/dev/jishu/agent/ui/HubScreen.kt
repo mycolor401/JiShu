@@ -262,16 +262,15 @@ private fun HubLegacyArea(app: AppState) {
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val idle = active.isEmpty() && busySessions.isEmpty()
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
         /* ---- 每日简报（自带生成/定时推送/解读入口） ---- */
         BriefingCard(app)
 
         /* ---- 今日用量与余额 ---- */
-        JCard {
-            JCardTitle("今日用量") {
-                if (balance != null) JChip(balance.display(), AccentDeep, AccentSoft)
-                else if (app.balanceState.balanceLoading) JChip("余额查询中", TextSub, CardAlt)
-            }
+        JFlatSection(title = "今日用量", trailing = {
+            if (balance != null) JChip(balance.display(), AccentDeep, AccentSoft)
+            else if (app.balanceState.balanceLoading) JChip("余额查询中", TextSub, CardAlt)
+        }) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 JStat(formatTokens(snap.todayTokens), "tokens", Modifier.weight(1f))
                 JStat(snap.todayRequests.toString(), "请求", Modifier.weight(1f))
@@ -288,14 +287,13 @@ private fun HubLegacyArea(app: AppState) {
         BalancesCard(app)
 
         /* ---- 进行中任务 ---- */
-        JCard {
-            JCardTitle("进行中") {
-                JChip(
-                    if (idle) "空闲" else "${active.size} 个任务",
-                    if (idle) TextSub else AccentDeep,
-                    if (idle) CardAlt else AccentSoft,
-                )
-            }
+        JFlatSection(title = "进行中", trailing = {
+            JChip(
+                if (idle) "空闲" else "${active.size} 个任务",
+                if (idle) TextSub else AccentDeep,
+                if (idle) CardAlt else AccentSoft,
+            )
+        }) {
             if (active.isEmpty()) {
                 JHint(
                     if (busySessions.isNotEmpty()) "有会话正在工作，但还没建任务清单"
@@ -320,10 +318,9 @@ private fun HubLegacyArea(app: AppState) {
         AutomationCard(app)
 
         /* ---- 定时任务 ---- */
-        JCard {
-            JCardTitle("定时任务") {
-                JChip("$enabledScheds 个启用", TextSub, CardAlt)
-            }
+        JFlatSection(title = "定时任务", trailing = {
+            JChip("$enabledScheds 个启用", TextSub, CardAlt)
+        }) {
             if (schedules.isEmpty()) {
                 JHint("还没有定时任务。设置 → 自动化里添加，或直接跟机枢说「每天 8 点…」")
             } else {
@@ -336,10 +333,9 @@ private fun HubLegacyArea(app: AppState) {
         }
 
         /* ---- 最近通知 ---- */
-        JCard {
-            JCardTitle("最近通知") {
-                JChip("${NotifyBus.size()} 条缓存", TextSub, CardAlt)
-            }
+        JFlatSection(title = "最近通知", trailing = {
+            JChip("${NotifyBus.size()} 条缓存", TextSub, CardAlt)
+        }) {
             if (notices.isEmpty()) {
                 JHint("暂无通知。开启通知读取权限后，这里显示最近几条")
             } else {

@@ -2,6 +2,7 @@ package dev.jishu.agent.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.MemoryRecall
@@ -127,7 +130,7 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
                     shown.isEmpty() -> JHint("没有匹配「$search」的记忆")
                     else -> LazyColumn(
                         Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         items(shown, key = { it.key }) { e ->
                             MemoryRow(
@@ -191,20 +194,52 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
 /** 单条记忆行：名字 + 类别/来源徽标 + 内容首行 + 时间。整行可点进编辑。 */
 @Composable
 private fun MemoryRow(entry: MemoryStore.Entry, timeText: String, onClick: () -> Unit) {
-    JTile(
-        title = entry.key,
-        meta = entry.value.lineSequence().firstOrNull()?.trim().orEmpty(),
-        value = timeText,
-        onCard = true,
-        compact = true,
-        trailing = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                JChip(kindLabel(entry.kind), AccentDeep, AccentSoft)
-                if (entry.source == "auto") JChip("自动", Warn, WarnSoft)
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        entry.key,
+                        color = TextMain,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    JChip(kindLabel(entry.kind), AccentDeep, AccentSoft)
+                    if (entry.source == "auto") {
+                        Spacer(Modifier.width(4.dp))
+                        JChip("自动", Warn, WarnSoft)
+                    }
+                }
+                val first = entry.value.lineSequence().firstOrNull()?.trim().orEmpty()
+                if (first.isNotBlank()) {
+                    Text(
+                        first,
+                        color = TextDim,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Text(
+                    timeText,
+                    color = TextDim,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
             }
-        },
-        onClick = onClick,
-    )
+        }
+        JDivider(Modifier.padding(horizontal = 2.dp))
+    }
 }
 
 private fun kindLabel(kind: String): String = when (kind) {
