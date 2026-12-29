@@ -169,8 +169,9 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
         // 终端从底栏 tab 降级成子页后补返回箭头（tab 时代不需要，子页要能逐级退）。
         JHeader(
             title = "终端",
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            subtitle = "手动敲 shell 命令 · 日常直接跟机枢说就行",
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
         )

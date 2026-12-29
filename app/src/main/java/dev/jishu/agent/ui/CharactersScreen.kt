@@ -175,7 +175,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Bg)) {
         JHeader(
             title = "角色",
-            subtitle = "${app.chars.characters.size} 个角色 · 专家可被自动委派",
+            subtitle = "${app.chars.characters.size} 个角色",
             titleSize = 22.sp,
             titleWeight = FontWeight.Bold,
             titleEllipsize = true,
