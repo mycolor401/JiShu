@@ -566,7 +566,7 @@ class AppState(val ctx: Context) {
     /** 会话加载中标志已随 reload 搬入 SessionState（拆分第二轮第 10 步），此处只转发。 */
     var loading: Boolean
         get() = session.loading
-        set(v) { session.loading = v }
+        set(v) { session.setLoading(v) }
 
     /** 会话管理领域（拆分第二轮第 11 步，见 SessionManager.kt）：逻辑已搬走，此处只转发。 */
     val sessionManager = SessionManager(
