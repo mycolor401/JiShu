@@ -155,7 +155,7 @@ class SessionManager(
         session.replaceMessages(emptyList())
         // 新会话确实是空的，该显示空会话引导。若沿用上一次的 loading=true，
         // 界面会停在「既没消息也不显示引导」的空白状态。
-        session.setLoading(false)
+        session.updateLoading(false)
         session.reloadTasks()
         // 放行表按会话分桶（AgentEngine.allowedBySession）：新会话是一张空表，
         // 不必也不该清全局——并行会话里别人的放行不能被新建会话清掉。
@@ -236,7 +236,7 @@ class SessionManager(
         // 先清空再异步加载。reload() 内部的清空发生在查库返回之后，
         // 不在这里补一刀，旧会话的消息会一直挂在屏幕上，等新会话加载完才被替换——看起来像内容串台。
         session.replaceMessages(emptyList())
-        session.setLoading(true)
+        session.updateLoading(true)
         /*
          * 加载完成后：若这个会话还有排队的插话、而且它没在跑，就接着把那条发出去。
          *
@@ -279,7 +279,7 @@ class SessionManager(
         // 放行表按会话分桶，切会话/进角色会话都不清（同 switchSession）
         refreshSessionModel()
         session.replaceMessages(emptyList())
-        session.setLoading(true)
+        session.updateLoading(true)
         session.reload()
         refreshSessions()
         refreshGitStatus()

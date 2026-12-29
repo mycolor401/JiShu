@@ -54,7 +54,7 @@ class SessionState(
         private set
 
     /** 会话切换/新建时由 SessionManager 置位（原 AppState 直写 loading 的等价入口） */
-    fun setLoading(v: Boolean) { loading = v }
+    fun updateLoading(v: Boolean) { loading = v }
 
     /** 会话加载任务：切会话时取消上一个，避免旧会话的消息晚一步写进新会话 */
     private var reloadJob: Job? = null
