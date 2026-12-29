@@ -557,15 +557,16 @@ private fun StreamMeta(state: AppState) {
     if (tok <= 0 && spd <= 0) return
     Text(
         buildString {
-            if (spd > 0) append(spd).append(" tok/s")
-            if (tok > 0) {
+            if (tok > 0) append("输出 ≈").append(formatTokens(tok.toLong()))
+            if (spd > 0) {
                 if (isNotEmpty()) append(" · ")
-                append("≈ ").append(formatTokens(tok.toLong())).append(" tok")
+                append(spd).append(" tok/s")
             }
         },
         color = TextDim.copy(alpha = 0.85f),
         fontSize = 10.sp,
-        modifier = Modifier.fillMaxWidth().padding(start = 2.dp, top = 4.dp),
+        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 2.dp),
     )
 }
 
@@ -726,6 +727,8 @@ internal fun MessageRow(
                 ) {
                     var userExpanded by remember(m.text) { mutableStateOf(false) }
                     val userLong = m.text.length > 600
+                    // 长按命中判定：这段文字登记到当前 CopyLongPressBox 的文本表里
+                    val bubbleHit = rememberTextHitTarget()
                     Column(
                         Modifier
                             .widthIn(max = 300.dp)
@@ -741,6 +744,8 @@ internal fun MessageRow(
                             letterSpacing = 0.2.sp,
                             maxLines = if (userLong && !userExpanded) 12 else Int.MAX_VALUE,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.textHitTarget(bubbleHit),
+                            onTextLayout = { bubbleHit?.layout = it },
                         )
                         if (userLong) {
                             Text(
@@ -754,14 +759,24 @@ internal fun MessageRow(
                         }
                     }
                 }
-                MsgIcons(
-                    onCopy = onCopy?.let { c -> { c(m.text) } },
-                    onEdit = onEdit,
-                    onRetry = null,
-                    onDelete = onDelete,
-                    onFork = onFork,
-                )
-                MsgStamp(m.createdAt, "", alignEnd = true)
+                // 操作图标与时间并成一排，省掉单独一行
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MsgIcons(
+                        onCopy = onCopy?.let { c -> { c(m.text) } },
+                        onEdit = onEdit,
+                        onRetry = null,
+                        onDelete = onDelete,
+                        onFork = onFork,
+                    )
+                    MsgStamp(
+                        m.createdAt, "", alignEnd = true,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
             }
         }
 
@@ -818,34 +833,45 @@ internal fun MessageRow(
                     )
                 }
             }
+            // 操作图标与「时间 · 用量」并成同一排：图标在左、统计在右，省掉单独一行。
             // 正文为空时也不画操作条：没有东西可复制，图标只是噪音。
-            // liveTail（当前轮里、还没收尾）也先不画：流式气泡没有它，交接时冒出来会顶高一行。
-            if (m.text.isNotBlank() && !liveTail) {
-                val actions = LocalChatActions.current
-                MsgIcons(
-                    onCopy = onCopy?.let { c -> { c(m.text) } },
-                    onEdit = null,
-                    onRetry = onRetry,
-                    onSpeak = if (streaming) null else actions?.let { a -> { a.onSpeak(m.text) } },
-                    speakActive = !streaming && actions != null && actions.speakingText == m.text.trim(),
-                    onFullscreen = actions
-                        ?.takeIf { index >= 0 && !streaming && dev.jishu.agent.core.AnnotationFormat.shouldOfferFullscreen(m.text) }
-                        ?.let { a -> { a.onOpenDoc(m.text, index) } },
-                )
-            }
-            // 发送时间 + 模型名 + 这条回复的 token / 生成速度：平时一行淡灰小字，
-            // 点一下展开完整日期、模型名与输入/缓存明细。
-            // createdAt<=0（流式中）不渲染：流式阶段的实时统计由 StreamMeta 负责。
-            // 时间/用量行在 liveTail 下照样画：流式气泡底下的实时统计行（StreamMeta）
-            // 与它同高，交接时一进一出正好抵消，不会因为少一行而往上抽一下。
-            if (m.createdAt > 0L) {
-                val usage = remember(
-                    m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
-                ) { msgUsageText(m) }
-                MsgStamp(
-                    m.createdAt, m.model, alignEnd = false,
-                    usageShort = usage.first, usageFull = usage.second,
-                )
+            // liveTail（当前轮里、还没收尾）也先不画图标：流式气泡没有它，交接时冒出来会顶高。
+            // createdAt<=0（流式中）不渲染统计：流式阶段的实时统计由 StreamMeta 负责。
+            // 统计行在 liveTail 下照样画：与流式气泡底下的 StreamMeta 同高，交接时抵消不跳动。
+            val showActions = m.text.isNotBlank() && !liveTail
+            if (showActions || m.createdAt > 0L) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (showActions) {
+                        val actions = LocalChatActions.current
+                        MsgIcons(
+                            onCopy = onCopy?.let { c -> { c(m.text) } },
+                            onEdit = null,
+                            onRetry = onRetry,
+                            onSpeak = if (streaming) null else actions?.let { a -> { a.onSpeak(m.text) } },
+                            speakActive = !streaming && actions != null && actions.speakingText == m.text.trim(),
+                            onFullscreen = actions
+                                ?.takeIf { index >= 0 && !streaming && dev.jishu.agent.core.AnnotationFormat.shouldOfferFullscreen(m.text) }
+                                ?.let { a -> { a.onOpenDoc(m.text, index) } },
+                        )
+                    }
+                    if (m.createdAt > 0L) {
+                        val usage = remember(
+                            m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
+                        ) { msgUsageText(m) }
+                        Box(
+                            Modifier.weight(1f).padding(start = if (showActions) 8.dp else 0.dp),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
+                            MsgStamp(
+                                m.createdAt, m.model, alignEnd = true,
+                                usageShort = usage.first, usageFull = usage.second,
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1053,29 +1079,29 @@ internal fun MsgStamp(
     createdAt: Long,
     model: String,
     alignEnd: Boolean,
-    /** 收起态附在时间后面的用量摘要（如「入 33.8k · 出 356 tok · 142 tok/s」）；空 = 不显示 */
+    /** 收起态附在时间后面的用量摘要（如「输入 28.0k · 输出 601 · 105 tok/s」）；空 = 不显示 */
     usageShort: String = "",
     /** 展开态附在完整日期+模型名后面的用量明细（多带缓存命中数） */
     usageFull: String = "",
+    modifier: Modifier = Modifier,
 ) {
     if (createdAt <= 0L) return
     var open by remember { mutableStateOf(false) }
     val now = remember(createdAt) { System.currentTimeMillis() }
     val short = remember(createdAt, now, usageShort) {
-        dev.jishu.agent.core.formatMsgTime(createdAt, now) +
+        // 当天省掉「今天」前缀：这一行要和操作图标挤在同一排，越短越好
+        dev.jishu.agent.core.formatMsgTime(createdAt, now).removePrefix("今天 ") +
             if (usageShort.isNotBlank()) " · $usageShort" else ""
     }
     val full = remember(createdAt, model, usageFull) {
         dev.jishu.agent.core.formatMsgTimeFull(createdAt, model) +
             if (usageFull.isNotBlank()) " · $usageFull" else ""
     }
-    Row(
-        Modifier.fillMaxWidth().padding(top = 2.dp)
+    Box(
+        modifier
             .clip(RoundedCornerShape(6.dp))
             .clickable { open = !open }
             .padding(horizontal = 2.dp, vertical = 2.dp),
-        horizontalArrangement = if (alignEnd) Arrangement.End else Arrangement.Start,
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             if (open) full else short,
@@ -1084,6 +1110,8 @@ internal fun MsgStamp(
             // 展开态带输入/缓存明细，窄屏会超一行；收起态保持单行省略
             maxLines = if (open) 3 else 1,
             overflow = TextOverflow.Ellipsis,
+            textAlign = if (alignEnd) androidx.compose.ui.text.style.TextAlign.End
+            else androidx.compose.ui.text.style.TextAlign.Start,
         )
     }
 }
@@ -1105,27 +1133,29 @@ internal fun msgUsageText(m: UiMessage): Pair<String, String> {
     } else 0
     val short = buildString {
         if (m.promptTokens > 0) {
-            append("入 ").append(formatTokens(m.promptTokens.toLong()))
+            append("输入 ").append(formatTokens(m.promptTokens.toLong()))
             if (outTok > 0 || speed > 0) append(" · ")
         }
         if (outTok > 0) {
+            append("输出 ")
             if (!real) append("≈")
-            append("出 ").append(formatTokens(outTok.toLong())).append(" tok")
+            append(formatTokens(outTok.toLong()))
             if (speed > 0) append(" · ")
         }
         if (speed > 0) append(speed).append(" tok/s")
     }
     val full = buildString {
         if (m.promptTokens > 0) {
-            append("入 ").append(formatTokens(m.promptTokens.toLong())).append(" tok")
+            append("输入 ").append(formatTokens(m.promptTokens.toLong())).append(" tok")
             if (m.cachedTokens > 0) {
-                append("（缓存 ").append(formatTokens(m.cachedTokens.toLong())).append("）")
+                append("（缓存命中 ").append(formatTokens(m.cachedTokens.toLong())).append("）")
             }
         }
         if (outTok > 0) {
             if (isNotEmpty()) append(" · ")
+            append("输出 ")
             if (!real) append("≈")
-            append("出 ").append(formatTokens(outTok.toLong())).append(" tok")
+            append(formatTokens(outTok.toLong())).append(" tok")
         }
         if (speed > 0) {
             if (isNotEmpty()) append(" · ")

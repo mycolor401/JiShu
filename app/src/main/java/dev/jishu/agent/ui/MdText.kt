@@ -85,7 +85,15 @@ fun MdText(
 
     if (blocks.isEmpty()) {
         if (text.isNotBlank() || cursor) {
-            Text(if (cursor) "▍" else text, color = color, fontSize = fontSize, lineHeight = line)
+            val hit = rememberTextHitTarget()
+            Text(
+                if (cursor) "▍" else text,
+                color = color,
+                fontSize = fontSize,
+                lineHeight = line,
+                modifier = Modifier.textHitTarget(hit),
+                onTextLayout = { hit?.layout = it },
+            )
         }
         return
     }
@@ -170,31 +178,42 @@ fun MdText(
                         2 -> 16.5.sp
                         else -> 15.sp
                     }
+                    val hit = rememberTextHitTarget()
                     Text(
                         spans(b.text, b.spans, color, size, FontWeight.Bold),
                         color = color,
                         fontSize = size,
                         lineHeight = size * 1.45f,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(top = if (idx == 0) 0.dp else 3.dp),
+                        modifier = Modifier
+                            .padding(top = if (idx == 0) 0.dp else 3.dp)
+                            .textHitTarget(hit),
+                        onTextLayout = { hit?.layout = it },
                     )
                 }
 
                 is Markdown.MdBlock.Item -> Row(Modifier.fillMaxWidth()) {
+                    val markerHit = rememberTextHitTarget()
                     Text(
                         b.marker,
                         color = TextSub,
                         fontSize = fontSize,
                         lineHeight = line,
-                        modifier = Modifier.padding(start = (b.depth * 12).dp).width(if (b.marker.length > 2) 26.dp else 18.dp),
+                        modifier = Modifier
+                            .padding(start = (b.depth * 12).dp)
+                            .width(if (b.marker.length > 2) 26.dp else 18.dp)
+                            .textHitTarget(markerHit),
+                        onTextLayout = { markerHit?.layout = it },
                     )
                     Box(modifier = Modifier.weight(1f)) {
+                        val itemHit = rememberTextHitTarget()
                         Text(
                             spans(b.text, b.spans, color, fontSize, FontWeight.SemiBold),
                             color = color,
                             fontSize = fontSize,
                             lineHeight = line,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().textHitTarget(itemHit),
+                            onTextLayout = { itemHit?.layout = it },
                         )
                     }
                 }
@@ -202,12 +221,14 @@ fun MdText(
                 is Markdown.MdBlock.Quote -> Row(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
                     Box(Modifier.width(3.dp).height(if (b.text.length > 40) 40.dp else 20.dp).background(Accent.copy(alpha = 0.35f)))
                     Box(modifier = Modifier.weight(1f)) {
+                        val quoteHit = rememberTextHitTarget()
                         Text(
                             spans(b.text, b.spans, TextSub, fontSize, FontWeight.SemiBold),
                             color = TextSub,
                             fontSize = fontSize,
                             lineHeight = line,
-                            modifier = Modifier.fillMaxWidth().padding(start = 9.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 9.dp).textHitTarget(quoteHit),
+                            onTextLayout = { quoteHit?.layout = it },
                         )
                     }
                 }
@@ -249,11 +270,14 @@ private fun ParaText(
     // 不裁的话 addStyle 的区间会超出截短后的文本长度，直接抛越界异常。
     val shownText = if (revealChars in 0 until b.text.length) b.text.substring(0, revealChars) else b.text
     val shownSpans = if (revealChars in 0 until b.text.length) dev.jishu.agent.core.clipSpans(b.spans, revealChars) else b.spans
+    val hit = rememberTextHitTarget()
     Text(
         spans(shownText, shownSpans, color, fontSize, FontWeight.SemiBold, tail),
         color = color,
         fontSize = fontSize,
         lineHeight = lineHeight,
+        modifier = Modifier.textHitTarget(hit),
+        onTextLayout = { hit?.layout = it },
     )
 }
 
@@ -288,12 +312,14 @@ private fun CodeBox(lang: String, code: String) {
     ) {
         Column(Modifier.padding(end = 44.dp)) {
             if (lang.isNotBlank()) {
+                val langHit = rememberTextHitTarget()
                 Text(
                     lang.lowercase(),
                     color = TextDim,
                     fontSize = 9.5.sp,
                     fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(bottom = 5.dp),
+                    modifier = Modifier.padding(bottom = 5.dp).textHitTarget(langHit),
+                    onTextLayout = { langHit?.layout = it },
                 )
             }
             // 代码块也改折行：早先 softWrap=false + horizontalScroll，超宽代码/日志被截断、
@@ -302,6 +328,7 @@ private fun CodeBox(lang: String, code: String) {
             //
             // 字号乘 codeScale（设置→外观「代码字号」）：它不受对话字号影响——
             // 正文调大时没必要把代码也一起放大，两者是独立的阅读参数。
+            val codeHit = rememberTextHitTarget()
             Text(
                 code,
                 color = TextMain,
@@ -309,6 +336,8 @@ private fun CodeBox(lang: String, code: String) {
                 lineHeight = 18.sp * codeScale,
                 fontFamily = FontFamily.Monospace,
                 softWrap = true,
+                modifier = Modifier.textHitTarget(codeHit),
+                onTextLayout = { codeHit?.layout = it },
             )
         }
         // 复制按钮固定右上角，不随代码长度移动
@@ -357,6 +386,7 @@ private fun TableBox(lines: List<String>) {
             // 每列 weight 均分屏宽：列等宽即对齐，长内容 softWrap 换行，不用左右滑
             Row(Modifier.fillMaxWidth()) {
                 (0 until cols).forEach { c ->
+                    val cellHit = rememberTextHitTarget()
                     Text(
                         cells.getOrElse(c) { "" },
                         color = if (i == 0) TextMain else TextSub,
@@ -367,7 +397,9 @@ private fun TableBox(lines: List<String>) {
                         softWrap = true,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(horizontal = 3.dp),
+                            .padding(horizontal = 3.dp)
+                            .textHitTarget(cellHit),
+                        onTextLayout = { cellHit?.layout = it },
                     )
                 }
             }

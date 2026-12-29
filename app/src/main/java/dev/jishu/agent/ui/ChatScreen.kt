@@ -258,9 +258,8 @@ fun ChatScreen(
         }
     }
     val clipboard = LocalClipboardManager.current
-    // 长按复制：选区由气泡里的 SelectionContainer 管（字符级 + 原生高亮），
-    // 浮条由页面层自绘 —— 不用系统的 ActionMode 工具条（会截边、会残留、会吃返回键）。
-    var copyTarget by remember { mutableStateOf<CopyTarget?>(null) }
+    // 长按复制：选区与工具条都交给气泡里的 SelectionContainer + 系统自带 ActionMode，
+    // 自绘浮条已移除（它导致空白长约也会冒出复制条）。
     // 待引用的摘录：点浮条「引用」时填，输入框上方显示成一张可取消的小卡。
     // 放在 ComposerState 里（不是页面本地 remember）：切 tab、被 ROM 回收后重进不该丢。
 
@@ -628,9 +627,6 @@ fun ChatScreen(
 
     androidx.compose.runtime.CompositionLocalProvider(
         LocalReasoningTranslator provides translator,
-        // 浮条开着 = 有气泡处于选中态；浮条一关（返回键 / 点空白 / 复制完）
-        // 气泡里的 CopyLongPressBox 就靠这个信号清掉原生高亮
-        LocalCopySelectionActive provides (copyTarget != null),
         // 键盘开着时选区容器不许抢焦点（保键盘）；键盘没开时让它拿焦点换回原生拖动手柄
         LocalKeyboardOpen provides keyboardOpen,
         // 浮条「复制」走这个 sink，复制的是真实选区
@@ -745,7 +741,7 @@ fun ChatScreen(
             modifier = Modifier.weight(1f),
             focusMgr = focusMgr,
             clipboard = clipboard,
-            onSetCopyTarget = { copyTarget = it },
+            onSetCopyTarget = {},
             onPickQuick = { state.composer.chatInput = it },
             onPreviewImages = { paths, idx -> viewer = paths to idx },
             onOpenFile = { openAttachment(it) },
@@ -913,40 +909,6 @@ fun ChatScreen(
         }
     }
 
-    // 长按浮条：锚在气泡上沿中点，位置自算并做双侧钳制；
-    // 全屏遮罩点空白即收（无涟漪），点浮条里的按钮先被按钮消费。
-    // 只留「复制 / 全选」两项：选区本身已经能在气泡里拖柄调整，不需要再开面板；
-    // 分享要走系统分享面板、也只认整段，放在这里是误操作源，已去掉。
-    copyTarget?.let { t ->
-        CopyToolbar(
-            anchorInRoot = Offset(t.anchor.x.toFloat(), t.anchor.y.toFloat()),
-            onCopy = {
-                // 直接读 registrar 里的真实选区（与焦点无关，键盘开着的长按也能读到），
-                // 读不到（选区没建起来 / 反射失效）才退回整条消息。
-                val sel = SelectionBridge.selectedText()
-                if (sel != null) {
-                    clipboard.setText(AnnotatedString(sel))
-                    state.shell.notice = "已复制 ${sel.length} 字（选中部分）"
-                } else {
-                    clipboard.setText(AnnotatedString(t.text))
-                    state.shell.notice = "已复制 ${t.text.length} 字（整条）"
-                }
-                copyTarget = null
-            },
-            onSelectAll = { SelectionBridge.selectAll() },
-            onQuote = { sel ->
-                state.composer.quote = Quote(sel.trim(), fromUser = t.user)
-                state.shell.notice = "已引用 ${sel.trim().length} 字"
-                copyTarget = null
-            },
-            onDismiss = { copyTarget = null },
-        )
-    }
-
-    // 返回键：浮条开着就先收浮条（顺带清选区高亮），不再往下退页。
-    // 挂在 ChatScreen 而不是 App.kt 根级：根级那个只认系统 TextToolbar 状态，
-    // 对自绘浮条一无所知；BackHandler 后注册者优先，这里的注册晚于根级。
-    BackHandler(enabled = copyTarget != null) { copyTarget = null }
     }
 
     if (state.shell.showStopConfirm) {
