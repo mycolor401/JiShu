@@ -401,8 +401,8 @@ internal fun ExpandableDesc(
     modifier: Modifier = Modifier,
     maxLines: Int = 2,
     color: Color = TextDim,
-    fontSize: TextUnit = 11.sp,
-    lineHeight: TextUnit = 15.sp,
+    fontSize: TextUnit = 12.sp,
+    lineHeight: TextUnit = 17.sp,
 ) {
     var open by remember(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
@@ -479,8 +479,8 @@ fun JButton(
         modifier = modifier.scale(pressScale),
         shape = ButtonShape,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            horizontal = if (small) 16.dp else 24.dp,
-            vertical = if (small) 8.dp else 12.dp,
+            horizontal = if (small) 18.dp else 24.dp,
+            vertical = if (small) 10.dp else 13.dp,
         ),
         colors = ButtonDefaults.buttonColors(
             containerColor = container,
@@ -491,7 +491,7 @@ fun JButton(
     ) {
         Text(
             text,
-            fontSize = if (small) 12.sp else 14.sp,
+            fontSize = if (small) 13.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -523,8 +523,8 @@ fun JIconButton(
         border = BorderStroke(1.dp, border),
         modifier = modifier.scale(pressScale),
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(38.dp), interactionSource = interactionSource) {
-            Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(18.dp))
+        IconButton(onClick = onClick, modifier = Modifier.size(40.dp), interactionSource = interactionSource) {
+            Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -616,8 +616,8 @@ fun JPill(
     ) {
         Box(
             Modifier
-                .heightIn(min = 34.dp)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .heightIn(min = 36.dp)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -726,17 +726,18 @@ fun JSwitchRow(
     onChange: (Boolean) -> Unit,
     accent: Color = Accent,
 ) {
-    // 垂直 9dp 与 JNavRow / JListRow 对齐：三种行混排时节奏才一致
-    // 副标题限 2 行：开关的解释写到五六行时，一行开关就占满一屏，
-    // 一屏放不下两个开关就失去扫读意义。超出的省略号，完整文案应当压到 2 行内。
-    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             if (title.isNotEmpty()) {
-                Text(title, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
             }
             if (subtitle != null) {
-                // 截断时点说明文字本身展开全文；点标题/开关仍是原来的行为
-                ExpandableDesc(subtitle, modifier = Modifier.padding(top = 2.dp))
+                ExpandableDesc(
+                    subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
             }
         }
         Switch(
@@ -766,8 +767,8 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
             // 固定最小高度 + 上下对称内边距：数值位数变化（52 / 128000）时卡片不会跳，
             // 数字与标签之间留足 5dp——原来只有 2dp，两位数字就已经贴到一起了。
             Modifier
-                .heightIn(min = 68.dp)
-                .padding(horizontal = 6.dp, vertical = 12.dp)
+                .heightIn(min = 74.dp)
+                .padding(horizontal = 8.dp, vertical = 14.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -775,7 +776,7 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
             Text(
                 value,
                 color = TextMain,
-                fontSize = 20.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -783,7 +784,7 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
             Text(
                 label,
                 color = TextDim,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 5.dp),
@@ -813,19 +814,23 @@ fun JNavRow(
         Modifier
             .fillMaxWidth()
             .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 9.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 title,
                 color = if (enabled) TextMain else TextDim,
-                fontSize = 13.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
             )
             if (!subtitle.isNullOrBlank()) {
-                // 截断时点说明文字本身展开全文，不会触发整行的 onClick
-                ExpandableDesc(subtitle, modifier = Modifier.padding(top = 2.dp))
+                ExpandableDesc(
+                    subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
             }
         }
         if (trailing != null) {
@@ -835,7 +840,7 @@ fun JNavRow(
                 Icons.Filled.ChevronRight,
                 null,
                 tint = TextDim,
-                modifier = Modifier.padding(start = 6.dp).size(16.dp),
+                modifier = Modifier.padding(start = 6.dp).size(18.dp),
             )
         }
     }
@@ -846,10 +851,14 @@ fun JNavRow(
 fun JInfoRow(title: String, subtitle: String? = null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = TextSub, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
-                // 截断时点说明文字本身展开全文，不会触发整行的 onClick
-                ExpandableDesc(subtitle, modifier = Modifier.padding(top = 2.dp))
+                ExpandableDesc(
+                    subtitle,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
             }
         }
     }
@@ -868,14 +877,14 @@ fun JListRow(
         Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 9.dp),
+            .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text(
                 title,
                 color = TextMain,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.Medium,
                 fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.Default,
             )
@@ -883,9 +892,9 @@ fun JListRow(
                 Text(
                     subtitle,
                     color = TextDim,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    modifier = Modifier.padding(top = 2.dp),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
         }
@@ -997,7 +1006,7 @@ fun JTile(
 ) {
     // 圆角统一走 CardShape：原来 compact（提示词十层）单独用 10dp，和外面那层分区卡
     // 的 18dp 圆角并排看明显不是一套，改成和外面一致。
-    val shape = CardShape
+    val shape = RoundedCornerShape(18.dp)
     Surface(
         shape = shape,
         color = when {
@@ -1017,17 +1026,17 @@ fun JTile(
     ) {
         // compact 上下 5dp（更矮）、左右 10dp（文字往格里收一点，不再贴边）
         Column(
-            if (compact) Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            else Modifier.padding(12.dp)
+            if (compact) Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            else Modifier.padding(13.dp)
         ) {
             Row(verticalAlignment = Alignment.Top) {
                 Text(
                     title,
                     color = titleColor,
-                    fontSize = if (titleMono) 12.sp else 13.sp,
-                    fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = if (titleMono) 12.5.sp else 14.sp,
+                    fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.SemiBold,
                     fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.Default,
-                    lineHeight = if (compact) 15.sp else 17.sp,
+                    lineHeight = if (compact) 16.sp else 19.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -1069,8 +1078,8 @@ fun JGroupLabel(text: String) {
         text,
         color = TextSub,
         fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 0.dp),
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp),
     )
 }
 
@@ -1284,7 +1293,7 @@ fun JSegmented(
                 val on = i == selectedIndex
                 // 颜色平滑过渡，点击仍有即时刻度感；不引入持续动画
                 val segBg by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (on) AccentSoft else Color.Transparent,
+                    targetValue = if (on) Card else Color.Transparent,
                     animationSpec = spring(stiffness = Spring.StiffnessMedium),
                     label = "seg_bg_$i",
                 )
@@ -1299,13 +1308,13 @@ fun JSegmented(
                         .clip(RoundedCornerShape(999.dp))
                         .background(segBg)
                         .clickable { onSelect(i) }
-                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         label,
                         color = segFg,
-                        fontSize = 12.sp,
+                        fontSize = 13.sp,
                         fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
