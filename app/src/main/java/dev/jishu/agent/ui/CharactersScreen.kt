@@ -19,6 +19,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -200,7 +201,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
         )
         if (msg.isNotBlank()) Text(msg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         JSearchField(query, { query = it }, placeholder = "搜索名称或标签", modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-        JCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             JSwitchRow(
                 "自动委派（专家）",
                 if (app.chars.autoDelegate) "已开启：主 Agent 可把专业子任务派发给「可委派」角色执行" else "关闭：所有角色仅作对话，不参与自动委派",
@@ -208,50 +209,89 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                 onChange = { app.chars.setAutoDelegateEnabled(it) },
             )
         }
-        Spacer(Modifier.height(8.dp))
-        // 角色是同构集合（头像+名字+一句简介+是否专家），两列方格：
-        // 单列大卡时一屏只看得到两张半，二十个角色要翻七八屏。
-        LazyColumn(state = app.charsList, modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(list.chunked(2)) { pair ->
-                Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    pair.forEach { c ->
-                        Box(Modifier.weight(1f).fillMaxHeight()) {
-                            JTile(
-                                title = c.avatar + " " + c.name,
-                                // 简介压到一行首句；作者/版本收进详情页，格子里放不下三层字
-                                meta = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
-                                value = if (c.delegatable) "专家" else null,
-                                valueColor = AccentDeep,
-                                onClick = { detail = c },
-                            )
+        Spacer(Modifier.height(4.dp))
+        LazyColumn(
+            state = app.charsList,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        ) {
+            items(list, key = { it.id }) { c ->
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { detail = c }.padding(horizontal = 4.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = CardAlt,
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(c.avatar.ifBlank { "🙂" }, fontSize = 19.sp)
+                            }
                         }
+                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    c.name,
+                                    color = TextMain,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (c.delegatable) {
+                                    Text(
+                                        "专家",
+                                        color = AccentDeep,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    )
+                                }
+                            }
+                            val oneLine = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+                            if (oneLine.isNotBlank()) {
+                                Text(
+                                    oneLine,
+                                    color = TextDim,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 2.dp),
+                                )
+                            }
+                        }
+                        Icon(Icons.Outlined.ChevronRight, null, tint = TextDim, modifier = Modifier.size(20.dp))
                     }
-                    if (pair.size == 1) Box(Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp)
+                            .height(1.dp)
+                            .background(Line.copy(alpha = 0.7f)),
+                    )
                 }
             }
             item {
                 Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.fillMaxWidth().padding(top = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        JTile(
-                            title = "+ 新建角色",
-                            titleColor = AccentDeep,
-                            onClick = { creating = true },
-                        )
-                    }
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        JTile(
-                            title = "👤 我的人设",
-                            meta = if (app.chars.persona.isBlank()) "未设置" else app.chars.persona.replace("\n", " ").take(24),
-                            onClick = { persona = true },
-                        )
-                    }
+                    JButton("+ 新建角色", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { creating = true })
+                    JButton("我的人设", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { persona = true })
                 }
+                val personaLine = if (app.chars.persona.isBlank()) "未设置" else app.chars.persona.replace("\n", " ").take(40)
+                Text(
+                    "我的人设：$personaLine",
+                    color = TextDim,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                )
             }
         }
     }

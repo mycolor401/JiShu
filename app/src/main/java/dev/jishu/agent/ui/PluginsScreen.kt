@@ -64,7 +64,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                 top = with(density) { headerPx.toDp() } + 8.dp,
                 bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             if (app.plugin.pluginMsg.isNotBlank()) {
                 item(key = "msg") {
@@ -88,24 +88,26 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                 val busy = app.plugin.pluginBusy == b.id
                 val frac = if (b.skills.isEmpty()) 0f else done.toFloat() / b.skills.size
                 val allDone = b.skills.isNotEmpty() && done == b.skills.size
-                JCard {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        // 大圆角图标块：和设置中心分区卡同一套语言
                         Surface(
-                            shape = RoundedCornerShape(15.dp),
-                            color = if (allDone) Accent else AccentSoft,
-                            modifier = Modifier.size(48.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            color = AccentSoft,
+                            modifier = Modifier.size(32.dp),
                         ) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(b.icon, fontSize = 24.sp)
+                                Text(b.icon, fontSize = 17.sp)
                             }
                         }
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
                             Text(
                                 b.name,
                                 color = TextMain,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -113,8 +115,8 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                                 b.desc,
                                 maxLines = 2,
                                 fontSize = 12.sp,
-                                lineHeight = 17.sp,
-                                modifier = Modifier.padding(top = 3.dp),
+                                lineHeight = 16.sp,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                         Spacer(Modifier.width(8.dp))
@@ -143,7 +145,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         b.skills.forEach { sk ->
                             val has = sk.name in installed
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(9.dp),
                                 color = if (has) AccentSoft.copy(alpha = 0.55f) else CardAlt,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -206,6 +208,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         enabled = app.plugin.pluginBusy == null,
                         onClick = { app.installBundle(b) },
                     )
+                    JDivider()
                 }
             }
         }

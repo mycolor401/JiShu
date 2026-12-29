@@ -200,18 +200,24 @@ private fun HubNotifyHintCard() {
 @Composable
 private fun HubLegacyToggle(app: AppState) {
     val open = app.shell.hubLegacyOpen
-    JCard(onClick = { app.shell.hubLegacyOpen = !open }, pad = 10.dp) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clickable { app.shell.hubLegacyOpen = !open }.padding(horizontal = 4.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Column(Modifier.weight(1f)) {
-                Text("状态与自动化", color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text("状态与自动化", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(
                     "每日简报 / 用量余额 / 进行中任务 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
                     color = TextDim,
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
             Text(if (open) "收起" else "展开", color = AccentDeep, fontSize = 12.sp)
         }
+        JDivider(Modifier.padding(horizontal = 4.dp))
     }
 }
 

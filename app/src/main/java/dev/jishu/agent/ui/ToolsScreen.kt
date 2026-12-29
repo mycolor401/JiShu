@@ -896,65 +896,62 @@ private fun CapabilityCard(
     tint: Color = Accent,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
-        color = Card,
-        shape = CardShape,
-        border = if (expanded) BorderStroke(1.dp, AccentLine) else null,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
-            Row(
-                // 与设置页 SettingSection 的 pad=10dp 对齐：两页分区卡内边距差 4dp，
-                // 标题/图表位置一眼就能看出高低不齐（用户反馈「能力页卡大小和设置页有点不同」）。
-                Modifier.fillMaxWidth().clickable { onToggle() }.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onToggle() }
+                .padding(horizontal = 4.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = tint.copy(alpha = 0.13f),
+                modifier = Modifier.size(30.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (expanded) tint else tint.copy(alpha = 0.12f),
-                    modifier = Modifier.size(42.dp),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            icon, null,
-                            tint = if (expanded) Color.White else tint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
                 }
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    // 描述限一行：原来 2-4 行灰字占了卡片六成高度，
-                    // 六张卡就是二十来行，扫读时反而看不出这页有哪些功能。
-                    // 完整说明移到展开区顶部（见下方 expanded 分支）。
-                    Text(
-                        desc,
-                        color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
-                        maxLines = if (expanded) Int.MAX_VALUE else 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-                Box(Modifier.width(6.dp))
-                badge()
-                Icon(
-                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    null, tint = TextDim,
-                    modifier = Modifier.padding(start = 4.dp).size(22.dp),
+            }
+            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                Text(
+                    title,
+                    color = TextMain,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    desc,
+                    color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
-
-            if (expanded) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                Column(
-                    // 与设置页 SettingSection 展开区同值（10/8）：两页分区卡除了内边距，
-                    // 展开后的横向缩进与行间距也要一致，否则并排看还是「不一样大」。
-                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    content = content,
-                )
-            }
+            Box(Modifier.width(6.dp))
+            badge()
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                null, tint = TextDim,
+                modifier = Modifier.padding(start = 4.dp).size(20.dp),
+            )
         }
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content,
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .height(1.dp)
+                .background(Line.copy(alpha = 0.7f)),
+        )
     }
 }
 

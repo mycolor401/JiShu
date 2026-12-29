@@ -363,7 +363,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             // top = 6dp：根切换胶囊行紧贴第一条卡片，给一条缝把「筛选区」和「列表」分开。
             // 原来 top 是 0，胶囊圆角和卡片圆角几乎贴在一起，看着像糊成一块。
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             // 上级目录：做成一行轻量条目，和普通文件行同构（不再是一张独立卡片，
             // 那张卡片和文件条目看起来完全一样，用户分不清哪个是真目录）。
@@ -415,8 +415,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(if (picked) AccentSoft else Card)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (picked) AccentSoft else Color.Transparent)
                         .combinedClickable(
                             onClick = {
                                 if (selecting) {
@@ -437,9 +437,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                                 selected = if (picked) selected - f.path else selected + f.path
                             },
                         )
-                        // 条目卡片再压一档：垂直 8→6、图标 30→26、行间距 7→6。
-                        // 一屏能多看到两三条，翻目录少滑几次。
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 勾选框：用图标而不是 ☑/☐ 文字，和系统多选一致，也不受字体影响对齐
@@ -457,8 +455,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     // 换成同族线性图标，颜色按类型区分，文件夹统一用主色实心。
                     Box(
                         Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
                             .background(if (isDir) AccentSoft else CardAlt),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -466,14 +464,14 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                             if (isDir) Icons.Outlined.Folder else fileIcon(f),
                             contentDescription = null,
                             tint = if (isDir) AccentDeep else TextSub,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                     }
                     Column(Modifier.weight(1f).padding(start = 11.dp)) {
                         Text(
                             f.name,
                             color = TextMain,
-                            fontSize = 13.sp,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -486,7 +484,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         } else {
                             "${fmtFileSize(f.length())} · ${fmtFileTime(f.lastModified())}"
                         }
-                        Text(meta, color = TextDim, fontSize = 10.5.sp, maxLines = 1, modifier = Modifier.padding(top = 1.dp))
+                        Text(meta, color = TextDim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
                     }
                     if (!selecting) {
                         Icon(

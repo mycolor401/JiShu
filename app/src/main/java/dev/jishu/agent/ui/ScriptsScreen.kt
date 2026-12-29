@@ -97,7 +97,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             Modifier.weight(1f).fillMaxWidth(),
             state = app.scriptsList,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             // 运行中的实时日志置顶，跑的时候不用来回找
             if (app.script.runningScript != null || app.script.scriptLog.isNotBlank()) {
@@ -224,7 +224,11 @@ private fun ScriptRow(
     val lines = remember(script.body) { script.body.lines().count { it.isNotBlank() } }
     val failed = script.lastStatus.startsWith("fail")
 
-    JCard(border = if (running) Accent else Line) {
+    Column(Modifier.fillMaxWidth()) {
+      Column(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
         Row(
             Modifier.fillMaxWidth().clickable { onToggle() },
             verticalAlignment = Alignment.CenterVertically,
@@ -233,8 +237,8 @@ private fun ScriptRow(
                 Text(
                     script.name,
                     color = TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -242,9 +246,9 @@ private fun ScriptRow(
                     Text(
                         script.description,
                         color = TextDim,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 3.dp),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
             }
@@ -304,6 +308,8 @@ private fun ScriptRow(
                 Text(script.lastStatus, color = Warn, fontSize = 11.sp)
             }
         }
+      }
+      JDivider()
     }
 }
 
