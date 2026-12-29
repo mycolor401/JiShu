@@ -446,8 +446,9 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         JHeader(
             title = "虚拟屏",
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            subtitle = "独立第二屏 · 不打断主屏",
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
@@ -510,7 +511,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
 
             if (info != null) {
                 item {
-                    JCard(pad = 10.dp) {
+                    JCard(pad = 12.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             JCardTitle("画面", trailing = {
                                 JChip(
@@ -543,7 +544,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 180.dp, max = 420.dp)
-                                .background(Color(0xFF14161A), RoundedCornerShape(10.dp))
+                                .background(Color(0xFF14161A), RoundedCornerShape(18.dp))
                                 .onSizeChanged { boxW = it.width; boxH = it.height }
                                 .pointerInput(Unit) {
                                     /*

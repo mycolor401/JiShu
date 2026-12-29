@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -173,9 +174,10 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         JHeader(
-            title = "${app.chars.characters.size} 个角色",
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            title = "角色",
+            subtitle = "${app.chars.characters.size} 个角色 · 专家可被自动委派",
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleEllipsize = true,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             actions = {
@@ -281,17 +283,18 @@ fun CharacterDetailScreen(
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() }
-            Text("角色详情", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
-            Text("编辑", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable { onEdit() }.padding(6.dp))
-            Text("删除", color = Danger, fontSize = 12.5.sp, modifier = Modifier.clickable { confirmDel = true }.padding(6.dp))
+            Text("角色详情", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
+            JButton("编辑", small = true, kind = JBtn.Secondary, onClick = onEdit)
+            Spacer(Modifier.width(6.dp))
+            JButton("删除", small = true, kind = JBtn.Danger) { confirmDel = true }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(shape = RoundedCornerShape(24.dp), color = AccentSoft, modifier = Modifier.size(96.dp)) {
-                Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 48.sp) }
+            Surface(shape = RoundedCornerShape(30.dp), color = AccentSoft, border = BorderStroke(1.dp, AccentLine), modifier = Modifier.size(108.dp)) {
+                Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 54.sp) }
             }
-            Spacer(Modifier.height(10.dp))
-            Text(c.name, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(12.dp))
+            Text(c.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             val sub = buildString {
                 if (c.creator.isNotBlank()) append("作者 ${c.creator}")
                 if (c.characterVersion.isNotBlank()) { if (isNotEmpty()) append(" · "); append("v${c.characterVersion}") }
@@ -335,7 +338,7 @@ fun CharacterDetailScreen(
             JRawLabel("开场白")
             greetings.forEachIndexed { i, g ->
                 JCard(bg = if (i == picked) AccentSoft else Card, border = if (i == picked) Accent else Line, onClick = { picked = i }) {
-                    Text("开场白 ${i + 1}", color = TextSub, fontSize = 11.sp)
+                    Text("开场白 ${i + 1}", color = if (i == picked) AccentDeep else TextSub, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     JHint(g.take(140))
                 }
                 Spacer(Modifier.height(6.dp))
@@ -404,8 +407,8 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "取消", tint = TextMain) }
-            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            JIconButton(Icons.Outlined.Close, "取消") { onClose() }
+            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         JField("名称", name, { name = it }, placeholder = "必填")
         // 近似重复提示：只警示不阻断，避免同名角色/同一专家重复入库
@@ -495,7 +498,7 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() }
-            Text("我的人设", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            Text("我的人设", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         Spacer(Modifier.height(10.dp))
         JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")

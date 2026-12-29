@@ -109,9 +109,10 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
         val density = LocalDensity.current
         var headerPx by remember { mutableStateOf(with(density) { 56.dp.roundToPx() }) }
         JHeader(
-            title = summary,
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            title = "会话管理",
+            subtitle = summary,
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },

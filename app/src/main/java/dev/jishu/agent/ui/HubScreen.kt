@@ -94,16 +94,17 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
             if (isEmpty()) append("一切安静")
         }
         JHeader(
-            // 去大标题：状态摘要直接当顶栏主文字（需要你=红 / 运行中=主色 / 安静=正文色）。
-            title = subtitle,
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
-            titleEllipsize = true,
-            titleColor = when {
+            title = "任务中枢",
+            subtitle = subtitle,
+            subtitleColor = when {
                 snap.needYouCount > 0 -> Danger
                 snap.runningCount > 0 -> AccentDeep
-                else -> TextMain
+                else -> TextDim
             },
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
+            titleEllipsize = true,
+            titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
             fadeBottom = app.glassCfg.top,

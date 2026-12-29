@@ -64,15 +64,15 @@ fun TaskReviewScreen(state: AppState, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         JHeader(
-            // 去大标题：项目 · 分支直接当顶栏主文字。
-            title = if (task == null) "任务不存在或已删除"
-            else {
+            title = "任务审查",
+            subtitle = if (task == null) "任务不存在或已删除" else {
                 val proj = task.projectDir.trimEnd('/').substringAfterLast('/').ifBlank { "未设置项目" }
                 val br = task.branch.ifBlank { "无分支" }
                 proj + " · " + br
             },
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            subtitleColor = if (task == null) Warn else TextDim,
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleEllipsize = true,
             titleColor = if (task == null) Warn else TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },

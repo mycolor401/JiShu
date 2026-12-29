@@ -111,7 +111,7 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "记忆宫殿",
-                    color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                    color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
                 JChip("${entries.size} 条", TextSub, CardAlt)
@@ -234,7 +234,7 @@ private fun MemoryEditDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("编辑记忆", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("编辑记忆", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.fillMaxWidth()) {
                 JField("记忆名", key, { key = it }, placeholder = "短而有辨识度，2~60 字")

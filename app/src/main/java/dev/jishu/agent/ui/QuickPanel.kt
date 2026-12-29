@@ -54,7 +54,7 @@ import kotlin.math.abs
  * 宽度、圆角、投影、遮罩全部一致，两边的手感才像同一套东西。
  */
 private val PanelWidth = 312.dp
-private val PanelCorner = 16.dp
+private val PanelCorner = 28.dp
 
 /**
  * 松手之后的落位参数：照抄 Material3 左侧抽屉（DrawerState）那一套，

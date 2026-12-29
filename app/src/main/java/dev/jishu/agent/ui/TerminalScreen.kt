@@ -225,9 +225,9 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                                 line.startsWith("机枢 Shell") || line.startsWith("输入 help") -> TextDim
                                 else -> TextMain
                             },
-                            fontSize = 11.5.sp,
+                            fontSize = 12.5.sp,
                             fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
+                            lineHeight = 19.sp,
                             fontWeight = if (line.startsWith("❯")) FontWeight.SemiBold else FontWeight.Normal,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -264,18 +264,18 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                             Text(
                                 label,
                                 color = TextSub,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 cmds.forEach { (cmd, note) ->
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .clip(RoundedCornerShape(14.dp))
                                             .clickable { term.run(scope, cmd) }
-                                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                                            .padding(horizontal = 11.dp, vertical = 9.dp),
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text("❯", color = Accent, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
@@ -291,8 +291,8 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                                         Text(
                                             note,
                                             color = TextDim,
-                                            fontSize = 10.5.sp,
-                                            modifier = Modifier.padding(start = 16.dp, top = 1.dp),
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(start = 16.dp, top = 2.dp),
                                         )
                                     }
                                 }
@@ -309,7 +309,7 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
         // 原来是一条通栏白底 + 虚线分隔，和对话页的胶囊风格不统一。
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = Card,
                 shadowElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
@@ -422,8 +422,8 @@ private fun RootCard(
                 if (available) "可读写 /data、改系统设置、跨应用 dump；root 下无沙箱，命令出错没人拦，工具审批照常生效。"
                 else "未检测到可用的 su，开关保持禁用；命令仍以 app 身份执行。",
                 color = if (available) TextSub else Danger,
-                fontSize = 10.5.sp, lineHeight = 14.sp,
-                modifier = Modifier.padding(top = 7.dp),
+                fontSize = 12.sp, lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 8.dp),
             )
         }
     }

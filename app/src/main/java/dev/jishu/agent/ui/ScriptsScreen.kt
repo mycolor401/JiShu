@@ -73,16 +73,17 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         JHeader(
-            // 去大标题：运行状态 / 脚本计数直接当顶栏主文字。
-            title = if (app.script.runningScript != null) {
+            title = "脚本库",
+            subtitle = if (app.script.runningScript != null) {
                 "正在运行「${app.script.runningScript}」…"
             } else {
-                "${list.size} 个脚本"
+                "${list.size} 个脚本 · 把点击流程存下来，一点就重放"
             },
-            titleSize = 15.sp,
-            titleWeight = FontWeight.SemiBold,
+            subtitleColor = if (app.script.runningScript != null) AccentDeep else TextDim,
+            titleSize = 22.sp,
+            titleWeight = FontWeight.Bold,
             titleEllipsize = true,
-            titleColor = if (app.script.runningScript != null) AccentDeep else TextMain,
+            titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
                 JButton("新建", small = true, kind = JBtn.Secondary) {
@@ -232,8 +233,8 @@ private fun ScriptRow(
                 Text(
                     script.name,
                     color = TextMain,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -241,8 +242,9 @@ private fun ScriptRow(
                     Text(
                         script.description,
                         color = TextDim,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 2.dp),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
             }
@@ -285,16 +287,16 @@ private fun ScriptRow(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .background(CardAlt, RoundedCornerShape(10.dp))
+                    .heightIn(max = 280.dp)
+                    .background(CardAlt, RoundedCornerShape(16.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(10.dp),
+                    .padding(12.dp),
             ) {
                 Text(
                     script.body,
                     color = TextMain,
-                    fontSize = 11.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
                     fontFamily = FontFamily.Monospace,
                 )
             }
@@ -336,8 +338,8 @@ private fun RunLogCard(app: AppState) {
             Text(
                 log.ifBlank { "（无输出）" },
                 color = if (bad) Warn else TextMain,
-                fontSize = 11.sp,
-                lineHeight = 17.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
                 fontFamily = FontFamily.Monospace,
             )
         }
@@ -392,7 +394,7 @@ private fun ScriptEditorDialog(
                     placeholder = { Text("脚本名字，如「微信发消息」", color = TextDim, fontSize = 13.sp) },
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = FieldShape,
                     colors = fieldColors(),
                 )
                 OutlinedTextField(
@@ -400,9 +402,9 @@ private fun ScriptEditorDialog(
                     onValueChange = { desc = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     placeholder = { Text("一句话说明（可留空）", color = TextDim, fontSize = 13.sp) },
-                    textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
+                    textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = FieldShape,
                     colors = fieldColors(),
                 )
                 OutlinedTextField(
@@ -416,13 +418,13 @@ private fun ScriptEditorDialog(
                         lineHeight = 18.sp,
                         fontFamily = FontFamily.Monospace,
                     ),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = FieldShape,
                     colors = fieldColors(),
                 )
                 when {
-                    error.isNotBlank() -> Text(error, color = Warn, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    syntax.isNotBlank() -> Text(syntax, color = Warn, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    body.isNotBlank() -> Text("语法检查通过", color = AccentDeep, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    error.isNotBlank() -> Text(error, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
+                    syntax.isNotBlank() -> Text(syntax, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
+                    body.isNotBlank() -> Text("语法检查通过", color = AccentDeep, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
                 }
             }
         },
