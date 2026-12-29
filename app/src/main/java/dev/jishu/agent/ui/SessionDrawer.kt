@@ -134,18 +134,18 @@ fun SessionDrawer(
                     )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = AccentSoft,
+                        color = Accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { onClose(); state.newSession() },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Outlined.Edit, null, tint = AccentDeep, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Outlined.Edit, null, tint = Color.White, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("新对话", color = AccentDeep, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                            Text("新对话", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -153,21 +153,20 @@ fun SessionDrawer(
 
                 // 任务中枢：按需全屏页，这里给常驻入口 + 计数（原底栏角标）。
                 Surface(
-                    color = if (badge > 0) AccentSoft else CardAlt,
-                    shape = RoundedCornerShape(20.dp),
-                    border = BorderStroke(1.dp, if (badge > 0) AccentLine else Color.Transparent),
+                    color = Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .clickable { onOpenHub() },
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+                        Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (badge > 0) Accent else Card,
+                            color = if (badge > 0) Accent else CardAlt,
                             modifier = Modifier.size(38.dp),
                         ) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -209,7 +208,7 @@ fun SessionDrawer(
                 }
                 Spacer(Modifier.height(12.dp))
 
-                JField("搜索会话", q, { q = it }, placeholder = "标题或聊天内容里的关键词")
+                JSearchField(q, { q = it }, placeholder = "搜索会话")
                 Spacer(Modifier.height(8.dp))
 
                 // 会话 / 已归档 切换 + 行尾 ⋮ 操作提示
@@ -218,17 +217,9 @@ fun SessionDrawer(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JChip(
-                        "会话 " + activeCount,
-                        fg = if (!viewArchived) Color.White else TextSub,
-                        bg = if (!viewArchived) AccentDeep else CardAlt,
-                    ) { showArchived = false }
+                    JPill("会话 " + activeCount, !viewArchived) { showArchived = false }
                     if (archivedCount > 0) {
-                        JChip(
-                            "已归档 " + archivedCount,
-                            fg = if (viewArchived) Color.White else TextSub,
-                            bg = if (viewArchived) AccentDeep else CardAlt,
-                        ) { showArchived = true }
+                        JPill("已归档 " + archivedCount, viewArchived) { showArchived = true }
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -260,17 +251,16 @@ fun SessionDrawer(
                             val active = s.id == state.session.sessionId
                             var menuOpen by remember(s.id) { mutableStateOf(false) }
                             Surface(
-                                color = if (active) AccentSoft else CardAlt.copy(alpha = 0.62f),
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, if (active) AccentLine else Color.Transparent),
+                                color = if (active) CardAlt else Color.Transparent,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp)),
+                                    .clip(RoundedCornerShape(12.dp)),
                             ) {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 13.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
+                                        .padding(start = 8.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(
@@ -282,9 +272,9 @@ fun SessionDrawer(
                                     ) {
                                         Text(
                                             (if (s.pinned) "📌 " else "") + s.title.ifBlank { "未命名会话" },
-                                            color = if (active) AccentDeep else TextMain,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = TextMain,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -357,8 +347,8 @@ fun SessionDrawer(
 
                 HorizontalDivider(color = Line.copy(alpha = 0.6f))
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = CardAlt.copy(alpha = 0.62f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -377,8 +367,8 @@ fun SessionDrawer(
                 }
                 Spacer(Modifier.height(6.dp))
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = CardAlt.copy(alpha = 0.62f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(

@@ -379,7 +379,6 @@ internal fun Composer(
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = Card,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
             modifier = Modifier.fillMaxWidth()
                 .drawBehind {
                     drawLine(

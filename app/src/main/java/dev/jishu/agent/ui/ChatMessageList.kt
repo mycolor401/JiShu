@@ -711,8 +711,7 @@ internal fun MessageRow(
                         Modifier
                             .widthIn(max = 300.dp)
                             .background(Card, BubbleShape)
-                            .border(1.dp, Line, BubbleShape)
-                            .padding(horizontal = 15.dp, vertical = 11.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
                             m.text,

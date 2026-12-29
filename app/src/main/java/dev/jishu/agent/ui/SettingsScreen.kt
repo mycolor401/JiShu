@@ -417,7 +417,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     bottom = 24.dp,
                 )
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val granted = perms.count { it.granted }
             val a11yOff = perms.any { it.key == "a11y" && !it.granted }
@@ -2524,70 +2524,68 @@ private fun SettingSection(
     tint: Color = Accent,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // ChatGPT 式扁平分组：一行一个设置分区，不再套大描边卡片；仅保留细分割线
     Column(Modifier.fillMaxWidth()) {
-        JCard(
-            pad = 10.dp,
-            gap = 0.dp,
-            border = if (expanded) AccentLine else Line.copy(alpha = 0f),
-            onClick = onToggle,
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onToggle() }
+                .padding(horizontal = 4.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                // 图标与能力页 CapabilityCard 完全一致：36dp 圆角方块 + 19dp 图标，
-                // 展开时反色（主色底白图标），收起时浅色底深色图标，保证两页视觉统一。
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (expanded) tint else tint.copy(alpha = 0.12f),
-                    modifier = Modifier.size(42.dp),
-                ) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            icon, null,
-                            tint = if (expanded) Color.White else tint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = tint.copy(alpha = 0.13f),
+                modifier = Modifier.size(30.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
                 }
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(
-                        title,
-                        color = if (warn) Warn else TextMain,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        summary,
-                        color = if (warn) Warn else TextDim,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-                if (warn) {
-                    // 需要处理的状态用独立小标签标出，不再只靠整张卡的文字变色提醒
-                    JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
-                    Spacer(Modifier.width(6.dp))
-                }
-                Icon(
-                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    null,
-                    tint = TextDim,
-                    modifier = Modifier.size(22.dp),
+            }
+            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                Text(
+                    title,
+                    color = if (warn) Warn else TextMain,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    summary,
+                    color = if (warn) Warn else TextDim,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            if (warn) {
+                JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
+                Spacer(Modifier.width(6.dp))
+            }
+            Icon(
+                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                null,
+                tint = TextDim,
+                modifier = Modifier.size(20.dp),
+            )
         }
-
         if (expanded) {
-            Spacer(Modifier.height(10.dp))
             Column(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
             )
         }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .height(1.dp)
+                .background(Line.copy(alpha = 0.7f)),
+        )
     }
 }
 
@@ -2600,49 +2598,55 @@ private fun JumpSection(
     tint: Color,
     onClick: () -> Unit,
 ) {
-    JCard(
-        pad = 10.dp,
-        gap = 0.dp,
-        border = Line.copy(alpha = 0f),
-        onClick = onClick,
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 4.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = tint.copy(alpha = 0.12f),
-                modifier = Modifier.size(42.dp),
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
-                }
+        Surface(
+            shape = RoundedCornerShape(9.dp),
+            color = tint.copy(alpha = 0.13f),
+            modifier = Modifier.size(30.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
             }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(
-                    title,
-                    color = TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    summary,
-                    color = TextDim,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
-            Icon(
-                Icons.Outlined.ChevronRight,
-                null,
-                tint = TextDim,
-                modifier = Modifier.size(22.dp),
+        }
+        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+            Text(
+                title,
+                color = TextMain,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                summary,
+                color = TextDim,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp),
             )
         }
+        Icon(
+            Icons.Outlined.ChevronRight,
+            null,
+            tint = TextDim,
+            modifier = Modifier.size(20.dp),
+        )
     }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .height(1.dp)
+            .background(Line.copy(alpha = 0.7f)),
+    )
 }
 
 /* ---------------- 权限行 ---------------- */

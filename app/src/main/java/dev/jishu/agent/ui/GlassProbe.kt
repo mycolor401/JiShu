@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -190,7 +191,7 @@ private fun GlassProbeCard() {
                     renderEffect = effect
                 }
                 .drawBehind {
-                    drawLayer(bgLayer, topLeft = Offset(-gxPx, -gyPx))
+                    translate(left = -gxPx, top = -gyPx) { drawLayer(bgLayer) }
                     drawRect(Color.White.copy(alpha = 0.16f))
                     drawRect(
                         Brush.verticalGradient(
