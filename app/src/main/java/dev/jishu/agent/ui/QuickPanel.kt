@@ -1,5 +1,6 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -43,6 +44,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -283,6 +285,11 @@ fun QuickPanel(
     var vendors by remember { mutableStateOf(groupVendorBalances(profiles)) }
     var loading by remember { mutableStateOf(false) }
     var refreshedAt by remember { mutableStateOf(System.currentTimeMillis()) }
+    // 打开面板时图表从 0 长出，避免一掀开就是静态堆叠
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        enter.animateTo(1f, tween(700, easing = FastOutSlowInEasing))
+    }
 
     LaunchedEffect(tick) {
         loading = true
@@ -435,6 +442,22 @@ fun QuickPanel(
                             fontSize = 13.sp,
                             modifier = Modifier.padding(bottom = 7.dp),
                         )
+                        val todayT = daily.lastOrNull()?.second ?: 0L
+                        val yestT = daily.dropLast(1).lastOrNull()?.second ?: 0L
+                        if (yestT > 0L) {
+                            val pct = (((todayT - yestT) * 100) / yestT).toInt()
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                "较昨日 " + (if (pct >= 0) "+" else "") + pct + "%",
+                                color = when {
+                                    pct > 0 -> AccentDeep
+                                    pct < 0 -> Warn
+                                    else -> TextDim
+                                },
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(bottom = 8.dp),
+                            )
+                        }
                     }
                     Text(
                         buildString {
@@ -446,14 +469,14 @@ fun QuickPanel(
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 4.dp),
                     )
-                    UsageMixBar(snap.todayPrompt, snap.todayCached, snap.todayCompletion)
+                    UsageMixBar(snap.todayPrompt, snap.todayCached, snap.todayCompletion, enter.value)
                 }
 
                 Spacer(Modifier.height(10.dp))
 
                 /* ---- 近 7 天趋势 ---- */
                 JFlatSection(title = "近 7 天") {
-                    TrendAreaChart(daily)
+                    TrendAreaChart(daily, enter.value)
                 }
 
                 /* ---- 按供应商 ---- */
@@ -471,7 +494,7 @@ fun QuickPanel(
                             if (rest > 0L) add(DonutSlice("其他", rest, palette[5 % palette.size]))
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            DonutChart(slices, formatTokens(totalAll), "累计")
+                            DonutChart(slices, formatTokens(totalAll), "累计 tokens", enter.value)
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 slices.forEach { sl ->
@@ -500,7 +523,8 @@ fun QuickPanel(
                         val maxV = vendorUsage.maxOf { it.total }.coerceAtLeast(1L)
                         vendorUsage.take(4).forEach { v ->
                             val cache = if (v.prompt > 0L) (v.cached * 100 / v.prompt).toInt() else -1
-                            Column(Modifier.fillMaxWidth()) {
+                            val barColor = slices.firstOrNull { it.label == v.label }?.color ?: Accent
+                            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         v.label,
@@ -527,16 +551,16 @@ fun QuickPanel(
                                 ) {
                                     Box(
                                         Modifier
-                                            .fillMaxWidth((v.total.toFloat() / maxV.toFloat()).coerceIn(0.02f, 1f))
+                                            .fillMaxWidth(((v.total.toFloat() / maxV.toFloat()).coerceIn(0.02f, 1f)) * enter.value.coerceIn(0.02f, 1f))
                                             .height(6.dp)
-                                            .background(Accent, RoundedCornerShape(999.dp)),
+                                            .background(barColor, RoundedCornerShape(999.dp)),
                                     )
                                 }
                                 Text(
                                     buildString {
-                                        append("${v.requests} 次请求")
-                                        if (v.today > 0L) append(" · 今日 ${formatTokens(v.today)}")
-                                        if (cache >= 0) append(" · 缓存 $cache%")
+                                        append("" + v.requests + " 次请求 · 占比 " + (v.total * 100 / totalAll) + "%")
+                                        if (v.today > 0L) append(" · 今日 " + formatTokens(v.today))
+                                        if (cache >= 0) append(" · 缓存 " + cache + "%")
                                         if (v.cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", v.cost))
                                     },
                                     color = TextDim,
@@ -589,9 +613,9 @@ fun QuickPanel(
                                 ) {
                                     Box(
                                         Modifier
-                                            .fillMaxWidth((m.totalTokens.toFloat() / maxM.toFloat()).coerceIn(0.02f, 1f))
-                                            .height(4.dp)
-                                            .background(TextMain.copy(alpha = 0.55f), RoundedCornerShape(999.dp)),
+                                            .fillMaxWidth(((m.totalTokens.toFloat() / maxM.toFloat()).coerceIn(0.02f, 1f)) * enter.value.coerceIn(0.02f, 1f))
+                                            .height(5.dp)
+                                            .background(TextMain.copy(alpha = 0.7f), RoundedCornerShape(999.dp)),
                                     )
                                 }
                                 Text(
@@ -625,7 +649,8 @@ fun QuickPanel(
                     if (vendors.isEmpty()) {
                         JHint("还没有配置模型档案")
                     } else {
-                        vendors.forEach { v ->
+                        vendors.forEachIndexed { vi, v ->
+                            if (vi > 0) JDivider(Modifier.padding(vertical = 2.dp))
                             val res = v.result
                             val sub = when {
                                 res == null -> "待查询"
@@ -679,11 +704,11 @@ fun QuickPanel(
                                         else -> "—"
                                     },
                                     color = when {
-                                        okBal != null && okBal.available -> if (low) Warn else AccentDeep
+                                        okBal != null && okBal.available -> if (low) Warn else TextMain
                                         okBal != null -> Danger
                                         else -> TextDim
                                     },
-                                    fontSize = 16.sp,
+                                    fontSize = 17.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
@@ -761,19 +786,38 @@ private fun hostOr(url: String): String =
 
 private data class DonutSlice(val label: String, val value: Long, val color: Color)
 
-/** 近 7 天消耗面积折线：平滑曲线 + 渐变填充 + 末点高亮。 */
+/** 近 7 天消耗面积折线：平滑曲线 + 渐变填充 + 均线 + 今日高亮。 */
 @Composable
-private fun TrendAreaChart(daily: List<Pair<String, Long>>) {
+private fun TrendAreaChart(daily: List<Pair<String, Long>>, progress: Float) {
     val maxDay = daily.maxOfOrNull { it.second } ?: 0L
+    val total7 = daily.sumOf { it.second }
+    val avg = if (daily.isNotEmpty()) total7 / daily.size else 0L
     val accent = Accent
     val grid = Line
     val dim = TextDim
     Column(Modifier.fillMaxWidth()) {
-        Canvas(Modifier.fillMaxWidth().height(104.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "7 天合计 " + formatTokens(total7),
+                color = TextMain,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.weight(1f))
+            if (maxDay > 0L) {
+                Text(
+                    "日均 " + formatTokens(avg) + " · 峰值 " + formatTokens(maxDay),
+                    color = dim,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
             val w = size.width
             val h = size.height
-            val top = 18.dp.toPx()
-            val bottom = 8.dp.toPx()
+            val top = 16.dp.toPx()
+            val bottom = 10.dp.toPx()
             val plotH = h - top - bottom
             for (i in 0..2) {
                 val y = top + plotH * i / 2f
@@ -785,6 +829,17 @@ private fun TrendAreaChart(daily: List<Pair<String, Long>>) {
             fun px(i: Int): Float = if (n <= 1) w / 2f else w * i / (n - 1).toFloat()
             fun py(v: Long): Float = top + plotH - (v.toFloat() / maxV.toFloat()) * plotH
             val pts = daily.mapIndexed { i, pair -> Offset(px(i), py(pair.second)) }
+            // 均线：虚线横贯图表，一眼看出今天是高于还是低于日均
+            if (maxDay > 0L && avg > 0L) {
+                val ay = py(avg)
+                drawLine(
+                    dim.copy(alpha = 0.5f),
+                    Offset(0f, ay),
+                    Offset(w, ay),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                )
+            }
             val line = Path()
             val fill = Path()
             line.moveTo(pts.first().x, pts.first().y)
@@ -802,54 +857,55 @@ private fun TrendAreaChart(daily: List<Pair<String, Long>>) {
             drawPath(
                 fill,
                 Brush.verticalGradient(
-                    listOf(accent.copy(alpha = 0.26f), accent.copy(alpha = 0.02f)),
+                    listOf(accent.copy(alpha = 0.28f * progress), accent.copy(alpha = 0.02f * progress)),
                     startY = top,
                     endY = h - bottom,
                 ),
             )
-            drawPath(line, accent, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(line, accent, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
             pts.forEachIndexed { i, pt ->
                 val last = i == pts.lastIndex
-                drawCircle(accent, radius = if (last) 4.5.dp.toPx() else 2.6.dp.toPx(), center = pt)
-                if (last) drawCircle(Color.White, radius = 1.8.dp.toPx(), center = pt)
+                if (last) {
+                    drawCircle(accent.copy(alpha = 0.18f * progress), radius = 8.dp.toPx() * progress, center = pt)
+                    drawCircle(accent, radius = 4.6.dp.toPx(), center = pt)
+                    drawCircle(Color.White, radius = 1.9.dp.toPx(), center = pt)
+                } else {
+                    drawCircle(Color.White, radius = 3.2.dp.toPx(), center = pt)
+                    drawCircle(accent, radius = 2.2.dp.toPx(), center = pt)
+                }
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             daily.forEachIndexed { i, pair ->
                 val last = i == daily.lastIndex
                 Text(
-                    pair.first.takeLast(5).replace("-", "/"),
+                    if (last) "今天" else pair.first.takeLast(5).replace("-", "/"),
                     color = if (last) TextMain else dim,
                     fontSize = 10.sp,
+                    fontWeight = if (last) FontWeight.Medium else FontWeight.Normal,
                 )
             }
-        }
-        if (maxDay > 0L) {
-            Text(
-                "峰值 ${formatTokens(maxDay)} tokens",
-                color = dim,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 2.dp),
-            )
         }
     }
 }
 
 /** 今日消耗结构条：缓存命中 / 新增输入 / 输出 三段比例。 */
 @Composable
-private fun UsageMixBar(prompt: Long, cached: Long, completion: Long) {
+private fun UsageMixBar(prompt: Long, cached: Long, completion: Long, progress: Float = 1f) {
     if (prompt + completion <= 0L) return
     val total = (prompt + completion).coerceAtLeast(1L)
     val hit = cached.coerceIn(0L, prompt)
     val cachedP = (hit.toFloat() / total).coerceIn(0f, 1f)
     val uncachedP = ((prompt - hit).toFloat() / total).coerceIn(0f, 1f)
     val outP = (completion.toFloat() / total).coerceIn(0f, 1f)
+    fun pct(v: Float): String = (v * 100f + 0.5f).toInt().toString() + "%"
     Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .height(8.dp)
-                .clip(RoundedCornerShape(999.dp)),
+                .clip(RoundedCornerShape(999.dp))
+                .graphicsLayer { alpha = 0.35f + 0.65f * progress.coerceIn(0f, 1f) },
         ) {
             if (cachedP > 0f) Box(Modifier.weight(cachedP).fillMaxHeight().background(Accent))
             if (uncachedP > 0f) Box(Modifier.weight(uncachedP).fillMaxHeight().background(Accent.copy(alpha = 0.32f)))
@@ -857,11 +913,11 @@ private fun UsageMixBar(prompt: Long, cached: Long, completion: Long) {
         }
         Row(
             Modifier.fillMaxWidth().padding(top = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            MixLegend("缓存命中", Accent)
-            MixLegend("新增输入", Accent.copy(alpha = 0.32f))
-            MixLegend("输出", TextMain.copy(alpha = 0.42f))
+            MixLegend("缓存 " + pct(cachedP), Accent)
+            MixLegend("输入 " + pct(uncachedP), Accent.copy(alpha = 0.32f))
+            MixLegend("输出 " + pct(outP), TextMain.copy(alpha = 0.42f))
         }
     }
 }
@@ -875,13 +931,13 @@ private fun MixLegend(label: String, color: Color) {
     }
 }
 
-/** 环形占比图：中心放总量，弧段按占比切分。 */
+/** 环形占比图：中心放总量，弧段按占比切分，入场时从 12 点方向依次张开。 */
 @Composable
-private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom: String) {
-    val track = Line.copy(alpha = 0.6f)
-    Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
+private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom: String, progress: Float = 1f) {
+    val track = Line.copy(alpha = 0.65f)
+    Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 18.dp.toPx()
+            val stroke = 19.dp.toPx()
             val r = (size.minDimension - stroke) / 2f
             val c = Offset(size.width / 2f, size.height / 2f)
             val arcSize = Size(r * 2f, r * 2f)
@@ -889,15 +945,18 @@ private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom
             drawArc(track, 0f, 360f, false, topLeft, arcSize, style = Stroke(stroke))
             val total = slices.sumOf { it.value }.coerceAtLeast(1L)
             var start = -90f
-            val gap = if (slices.size > 1) 2.5f else 0f
+            val gap = if (slices.size > 1) 3f else 0f
+            val visible = 360f * progress.coerceIn(0f, 1f)
             slices.forEach { sl ->
                 val sweep = (sl.value.toFloat() / total) * 360f
-                if (sweep > 0f) {
-                    val sw = (sweep - gap).coerceAtLeast(1f)
+                val arcStart = start + gap / 2f
+                val arcEnd = start + sweep - gap / 2f
+                val revealEnd = (-90f + visible).coerceAtMost(arcEnd)
+                if (arcEnd > arcStart && revealEnd > arcStart) {
                     drawArc(
                         sl.color,
-                        start + gap / 2f,
-                        sw,
+                        arcStart,
+                        (revealEnd - arcStart).coerceAtLeast(0f),
                         false,
                         topLeft,
                         arcSize,
@@ -908,8 +967,8 @@ private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(centerTop, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(centerBottom, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 1.dp))
+            Text(centerTop, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(centerBottom, color = TextDim, fontSize = 10.5.sp, modifier = Modifier.padding(top = 1.dp))
         }
     }
 }

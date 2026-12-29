@@ -212,7 +212,7 @@ internal fun SessionDialog(
         title = {
             // 条数只报一次（放在筛选行里，跟着当前筛选变）——
             // 原来标题行和筛选行各写一个，同一屏出现两个「N 个」，语义还不同
-            Text("会话", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text("会话", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
         },
         text = {
             Column(Modifier.fillMaxWidth()) {
@@ -229,8 +229,8 @@ internal fun SessionDialog(
                         val on = filter == v
                         JChip(
                             label,
-                            fg = if (on) Color.White else TextSub,
-                            bg = if (on) AccentDeep else CardAlt,
+                            fg = if (on) TextMain else TextSub,
+                            bg = if (on) Line else CardAlt,
                         ) { filter = v }
                     }
                     Spacer(Modifier.weight(1f))
@@ -261,7 +261,7 @@ internal fun SessionDialog(
                             val active = s.id == current
                             var menuOpen by remember(s.id) { mutableStateOf(false) }
                             Surface(
-                                color = if (active) AccentSoft else CardAlt,
+                                color = if (active) Line else CardAlt,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onPick(s.id) },
                             ) {
@@ -285,9 +285,9 @@ internal fun SessionDialog(
                                     Column(Modifier.weight(1f)) {
                                         Text(
                                             s.title.ifBlank { "未命名会话" },
-                                            color = if (active) AccentDeep else TextMain,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = TextMain,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -360,7 +360,7 @@ internal fun SessionDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onNew) { Text("新建会话", color = AccentDeep, fontSize = 13.sp) }
+            TextButton(onClick = onNew) { Text("新建会话", color = TextMain, fontSize = 13.sp) }
         },
         dismissButton = {
             TextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
@@ -520,10 +520,10 @@ internal fun TaskPanel(
                 // 不用 ImageVector 图标：避免为一个小图标引 icons 依赖，
                 // 一个着色圆角块足以承担「这是任务区」的视觉锚点。
                 Box(
-                    Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(AccentSoft),
+                    Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(Line),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(5.dp).background(AccentDeep, RoundedCornerShape(2.5.dp)))
+                    Box(Modifier.size(5.dp).background(TextSub, RoundedCornerShape(2.5.dp)))
                 }
                 Spacer(Modifier.width(7.dp))
                 Text(
@@ -562,16 +562,16 @@ internal fun TaskPanel(
                             .clickable { onAdd() }.padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("＋", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("＋", color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(3.dp))
                         Text(
-                            "添加任务", color = AccentDeep, fontSize = 13.sp,
+                            "添加任务", color = TextMain, fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                 } else {
-                    Text("${tasks.size}", fontSize = 13.sp, color = AccentDeep, fontWeight = FontWeight.Medium)
+                    Text("${tasks.size}", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.width(5.dp))
                     Text("✓${history.size}", fontSize = 11.sp, color = TextDim)
                     Spacer(Modifier.width(6.dp))
@@ -615,10 +615,10 @@ internal fun TaskPanel(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("＋", color = AccentDeep, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("＋", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    "添加未来任务", color = AccentDeep, fontSize = 12.5.sp,
+                                    "添加未来任务", color = TextMain, fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
@@ -684,7 +684,7 @@ internal fun TaskTab(
         Spacer(Modifier.height(1.dp))
         Box(
             Modifier.width(22.dp).height(2.dp).background(
-                if (selected) Accent else Color.Transparent,
+                if (selected) TextMain else Color.Transparent,
                 RoundedCornerShape(1.dp),
             ),
         )
@@ -730,7 +730,7 @@ internal fun TaskCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = if (task.finished && !bad) CardAlt else AccentSoft,
+        color = CardAlt,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
     ) {
         // 内边距 10dp → 6dp：用户反馈子任务框「留白太多、占太高」。
@@ -771,7 +771,7 @@ internal fun TaskCard(
                     progress = task.progress,
                     modifier = Modifier.weight(1f).height(4.dp),
                     color = if (bad) Danger else Accent,
-                    trackColor = Color.White.copy(alpha = 0.75f),
+                    trackColor = Line,
                 )
                 if (running || task.failedCount > 0) {
                     Spacer(Modifier.width(8.dp))
@@ -779,7 +779,7 @@ internal fun TaskCard(
                         TaskAction("取消", Danger) { onCancel(task.id) }
                     }
                     if (task.failedCount > 0) {
-                        TaskAction("重试", AccentDeep) { onRetry(task.id) }
+                        TaskAction("重试", TextMain) { onRetry(task.id) }
                     }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -865,7 +865,7 @@ internal fun TaskCard(
                                                 onStepState(task.id, i, StepState.FAILED)
                                             }
                                         }
-                                        StepState.PENDING -> StepBtn("开始", AccentDeep) {
+                                        StepState.PENDING -> StepBtn("开始", TextMain) {
                                             onStepState(task.id, i, StepState.RUNNING)
                                         }
                                         else -> StepBtn("重做", TextDim) {
@@ -1020,7 +1020,7 @@ internal fun StepStatRow(
         Spacer(Modifier.weight(1f))
         Text(
             if (open) "收起" else "详情",
-            color = AccentDeep,
+            color = TextMain,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Medium,
         )

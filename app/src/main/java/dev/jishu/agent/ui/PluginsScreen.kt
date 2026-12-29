@@ -95,7 +95,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             shape = RoundedCornerShape(9.dp),
-                            color = AccentSoft,
+                            color = CardAlt,
                             modifier = Modifier.size(32.dp),
                         ) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -122,8 +122,8 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         Spacer(Modifier.width(8.dp))
                         JChip(
                             if (allDone) "已装全" else "$done/${b.skills.size}",
-                            if (allDone) AccentDeep else TextSub,
-                            if (allDone) AccentSoft else CardAlt,
+                            if (allDone) TextMain else TextSub,
+                            if (allDone) Line else CardAlt,
                         )
                     }
 
@@ -146,7 +146,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                             val has = sk.name in installed
                             Surface(
                                 shape = RoundedCornerShape(9.dp),
-                                color = if (has) AccentSoft.copy(alpha = 0.55f) else CardAlt,
+                                color = if (has) Line else CardAlt,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -155,7 +155,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (has) Accent else Track,
+                                        color = if (has) TextMain else Track,
                                         modifier = Modifier.size(18.dp),
                                     ) {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

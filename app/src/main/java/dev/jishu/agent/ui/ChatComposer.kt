@@ -576,7 +576,7 @@ internal fun Composer(
                                         text = {
                                             Text(
                                                 m.label,
-                                                color = if (cur) AccentDeep else TextMain,
+                                                color = TextMain,
                                                 fontSize = 14.sp,
                                                 fontWeight = if (cur) FontWeight.Medium else FontWeight.Normal,
                                             )
@@ -586,7 +586,7 @@ internal fun Composer(
                                                 Icon(
                                                     Icons.Filled.Check,
                                                     contentDescription = "当前",
-                                                    tint = AccentDeep,
+                                                    tint = TextMain,
                                                     modifier = Modifier.size(17.dp),
                                                 )
                                             }
@@ -669,15 +669,15 @@ internal fun QuickBar(quicks: List<QuickCommand>, onPick: (QuickCommand) -> Unit
         items(quicks.size) { i ->
             val q = quicks[i]
             Surface(
-                color = AccentSoft,
+                color = Card,
                 shape = RoundedCornerShape(999.dp),
                 modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable { onPick(q) },
             ) {
                 Text(
                     q.label.ifBlank { "未命名" },
-                    color = AccentDeep,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = TextMain,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal,
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 )
             }
@@ -726,7 +726,7 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
-        title = { Text("本会话用量", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("本会话用量", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -755,7 +755,7 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("关闭", color = AccentDeep, fontSize = 13.sp)
+                Text("关闭", color = TextSub, fontSize = 13.sp)
             }
         },
     )
@@ -825,12 +825,12 @@ private fun QuoteChip(q: Quote, onRemove: () -> Unit) {
                 .padding(top = 2.dp, bottom = 2.dp)
                 .width(3.dp)
                 .height(34.dp)
-                .background(Accent, RoundedCornerShape(2.dp))
+                .background(TextMain.copy(alpha = 0.25f), RoundedCornerShape(2.dp))
         )
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
             Text(
                 "引用" + if (q.fromUser) " · 你的提问" else " · 我的回答",
-                color = AccentDeep,
+                color = TextSub,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -891,7 +891,7 @@ internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: (() -> U
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(Icons.Outlined.Description, null, tint = AccentDeep, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Description, null, tint = TextSub, modifier = Modifier.size(18.dp))
                     // 第一行真名(截断)，第二行扩展名+大小——选没选错一眼能确认
                     Text(
                         a.name,
@@ -945,7 +945,7 @@ internal fun AttachmentDialog(
         containerColor = Card,
         shape = CardShape,
         title = {
-            Text("添加内容", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text("添加内容", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
         },
         text = {
             Column {
@@ -998,18 +998,18 @@ internal fun AttachOption(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick() },
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(shape = CircleShape, color = AccentSoft, modifier = Modifier.size(34.dp)) {
+            Surface(shape = CircleShape, color = Line, modifier = Modifier.size(34.dp)) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = AccentDeep, modifier = Modifier.size(17.dp))
+                    Icon(icon, null, tint = TextSub, modifier = Modifier.size(17.dp))
                 }
             }
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Text(title, color = TextMain, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Normal)
                 Text(
                     desc,
-                    color = TextDim,
-                    fontSize = 10.5.sp,
-                    lineHeight = 15.sp,
+                    color = TextSub,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }

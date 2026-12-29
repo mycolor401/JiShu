@@ -1,8 +1,10 @@
 package dev.jishu.agent.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -76,55 +78,52 @@ fun DocReader(state: AppState, req: DocRequest, onClose: () -> Unit) {
                         Text(
                             req.title,
                             color = TextMain,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             blocks.size.toString() + " 个段落 · 逐块批注后发给机枢",
                             color = TextDim,
-                            fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 1.dp),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }
                 LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    itemsIndexed(blocks, key = { i, b -> i.toString() + "-" + b.text.hashCode() }) { _, block ->
-                        Surface(
-                            color = Card,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Line),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
-                                MdText(block.text, fontSize = 14.sp, lineHeight = 21.sp)
-                                Row(
-                                    Modifier.fillMaxWidth().padding(top = 6.dp),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    Text(
-                                        "＋ 批注",
-                                        color = AccentDeep,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                                            .clickable { target = block }
-                                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                                    )
-                                }
+                    // 去掉一段一张白卡：扁平正文 + 内缩细分割线，和对话流 / 设置子页保持同一视觉
+                    itemsIndexed(blocks, key = { i, b -> i.toString() + "-" + b.text.hashCode() }) { idx, block ->
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
+                            if (idx > 0) {
+                                Box(Modifier.fillMaxWidth().padding(bottom = 10.dp).height(1.dp).background(Line))
+                            }
+                            MdText(block.text, fontSize = 15.sp, lineHeight = 24.sp)
+                            Row(
+                                Modifier.fillMaxWidth().padding(top = 2.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                Text(
+                                    "＋ 批注",
+                                    color = TextSub,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                                        .clickable { target = block }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
                             }
                         }
                     }
                 }
-                Surface(color = Card, border = BorderStroke(1.dp, Line)) {
+                Column(Modifier.fillMaxWidth().background(Card)) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
                     Row(
                         Modifier.fillMaxWidth().navigationBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -193,7 +192,7 @@ private fun AnnotationDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
-        title = { Text("添加批注", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("添加批注", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
@@ -204,8 +203,8 @@ private fun AnnotationDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentDeep,
-                        cursorColor = AccentDeep,
+                        focusedBorderColor = TextMain.copy(alpha = 0.35f),
+                        cursorColor = Accent,
                     ),
                 )
                 Spacer(Modifier.height(8.dp))
@@ -218,8 +217,8 @@ private fun AnnotationDialog(
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentDeep,
-                        cursorColor = AccentDeep,
+                        focusedBorderColor = TextMain.copy(alpha = 0.35f),
+                        cursorColor = Accent,
                     ),
                 )
             }
@@ -231,7 +230,7 @@ private fun AnnotationDialog(
             ) {
                 Text(
                     "添加",
-                    color = if (note.isNotBlank()) AccentDeep else TextDim,
+                    color = if (note.isNotBlank()) TextMain else TextDim,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )

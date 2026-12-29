@@ -484,8 +484,8 @@ fun VoiceBar(c: VoiceController) {
         }
     }
     if (s.phase == VoicePhase.IDLE) return
-    val fg = if (s.phase == VoicePhase.ERROR) Danger else AccentDeep
-    val bg = if (s.phase == VoicePhase.ERROR) DangerSoft else AccentSoft
+    val fg = if (s.phase == VoicePhase.ERROR) Danger else TextMain
+    val bg = if (s.phase == VoicePhase.ERROR) DangerSoft else CardAlt
     val title: String
     val sub: String
     when (s.phase) {

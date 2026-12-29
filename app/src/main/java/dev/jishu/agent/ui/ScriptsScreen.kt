@@ -80,8 +80,8 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                 "${list.size} 个脚本 · 把点击流程存下来，一点就重放"
             },
             subtitleColor = if (app.script.runningScript != null) AccentDeep else TextDim,
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
@@ -182,7 +182,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             onDismissRequest = { deleting = null },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("删除脚本？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("删除脚本？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Text(
                     "「${s.name}」会被删除，不能恢复。",
@@ -391,8 +391,8 @@ private fun ScriptEditorDialog(
             Text(
                 if (initial == null) "新建脚本" else "编辑脚本",
                 color = TextMain,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Normal,
             )
         },
         text = {

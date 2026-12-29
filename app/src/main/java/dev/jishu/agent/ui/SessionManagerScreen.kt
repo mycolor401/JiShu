@@ -289,7 +289,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
             onDismissRequest = { deleteTarget = null },
             containerColor = Card,
             shape = CardShape,
-            title = { Text("删除会话？", color = Danger, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("删除会话？", color = Danger, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Text(
                     "会删除「${target?.title?.ifBlank { "未命名会话" } ?: "该会话"}」的全部消息，并清理它的 git 分支与工作副本，" +

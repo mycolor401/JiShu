@@ -147,11 +147,16 @@ private object SectionTint {
 
 /** 设置分区 key → 管理中心分类 key：外部跳转（如中枢的「自动化」）直接落到对应分类 */
 private fun sectionCategory(section: String): String? = when (section) {
-    "model", "prompts", "quick", "voice", "media" -> "ai"
-    "agent", "auto" -> "agent"
-    "theme", "notify" -> "general"
-    "perm", "backup", "diag" -> "device"
+    "model", "prompts", "voice", "media", "theme", "notify", "about" -> "cap"
+    "agent", "quick", "auto", "tools", "env", "perm", "backup", "diag" -> "tools"
     else -> null
+}
+
+/** 把旧版本存下来的分类值归一成两类（ai/general/about → 能力，其余 → 工具） */
+private fun normalizeSettingsTab(tab: String): String = when (tab) {
+    "tools", "cap" -> tab
+    "ai", "general", "about" -> "cap"
+    else -> "tools"
 }
 
 @Composable
@@ -357,16 +362,12 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     // 原先 14 个折叠卡混在 3 个弱分组里（「常用」塞了 7 张主题各异的卡），一屏扫不完也找不着。
     // 现在按用途拆成 5 个分类，顶部固定页名，分类内只列相关卡片，跨分类搜索兜底。
     val settingsTabs = listOf(
-        "all" to "全部",
-        "ai" to "模型与对话",
-        "agent" to "智能体",
-        "general" to "外观与通知",
-        "device" to "设备与数据",
-        "about" to "关于",
+        "tools" to "工具",
+        "cap" to "能力",
     )
     var settingsTab by remember {
-        val initTab = sectionCategory(app.shell.settingsOpen) ?: app.shell.settingsTab.ifBlank { "all" }
-        mutableStateOf(if (initTab == "fav") "all" else initTab)
+        val initTab = sectionCategory(app.shell.settingsOpen) ?: app.shell.settingsTab.ifBlank { "tools" }
+        mutableStateOf(normalizeSettingsTab(initTab))
     }
     var settingsQuery by remember { mutableStateOf("") }
     fun switchTab(tab: String) {
@@ -395,21 +396,14 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         "diag" to "运行与诊断 诊断 评测 日志 排查 报告 调试 导出日志",
         "about" to "关于 版本 更新 作者 发布 公告 检查更新 更新日志",
     )
-    fun catOf(id: String): String = when (id) {
-        "model", "prompts", "quick", "voice", "media" -> "ai"
-        "agent", "auto", "tools" -> "agent"
-        "theme", "notify" -> "general"
-        "env", "perm", "backup", "diag" -> "device"
-        "about" -> "about"
-        else -> "ai"
-    }
+    fun catOf(id: String): String = sectionCategory(id) ?: "tools"
     val settingsQ = settingsQuery.trim().lowercase()
     val matchedIds = if (settingsQ.isEmpty()) emptyList()
         else searchIndex.filter { it.second.lowercase().contains(settingsQ) }.map { it.first }
-    // 搜索时只显示命中的分区（按真实子功能名匹配）；平时「全部」显示所有分区，或按分类筛选
+    // 搜索时只显示命中的分区（按真实子功能名匹配）；平时只显示当前分类（工具 / 能力）
     fun catShow(id: String): Boolean {
         if (settingsQ.isNotEmpty()) return matchedIds.contains(id)
-        return settingsTab == "all" || catOf(id) == settingsTab
+        return catOf(id) == settingsTab
     }
     // 搜索只剩一个命中分区时自动展开，省掉再点一下
     fun secExpanded(id: String): Boolean =
@@ -423,7 +417,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             // 1466：顶栏恢复为固定页标题「管理中心」，模型/MCP 状态摘要挪到副标题
             title = "管理中心",
             subtitle = when {
-                cfgCount == 0 -> "还没有可用模型，先到「模型与对话」里添加"
+                cfgCount == 0 -> "还没有可用模型，先到「能力」里添加"
                 else -> "$cfgCount 个模型可用 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
             },
             subtitleColor = if (cfgCount == 0) Warn else TextDim,
@@ -463,16 +457,9 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 placeholder = "搜索设置：模型、权限、语音…",
             )
             if (settingsQuery.isBlank()) {
-                /*
-                 * 分类排成两行三列，不再用横向滚动。
-                 *
-                 * 1466 那版把五个分类标签横排一行，实测宽度约 430dp，
-                 * 而 360dp 屏扣掉内边距只剩 328dp——「关于」被挤到屏幕外，
-                 * 要横着滑才能看见，等于把版本/更新/作者这些最该一眼看到的东西藏起来了。
-                 * 两行三列后每一格都是满宽的一等公民，六个分类一眼扫完。
-                 */
+                // 只保留「工具 / 能力」两个分类，等宽并排，不再有六个胶囊挤占首屏
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    settingsTabs.chunked(4).forEach { row ->
+                    settingsTabs.chunked(2).forEach { row ->
                         Row(
                             Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -502,7 +489,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                     }
                                 }
                             }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                            repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
@@ -934,7 +921,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     title = {
                         Text(
                             if (editing.name.isBlank() && editing.content.isBlank()) "新增提示词" else "编辑提示词",
-                            color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                            color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
                         )
                     },
                     text = {
@@ -1834,7 +1821,7 @@ private fun ScheduleEditorDialog(
         title = {
             Text(
                 if (isNew) "新建定时任务" else "编辑定时任务",
-                color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
             )
         },
         text = {
@@ -1970,7 +1957,7 @@ private fun ModelEditorDialog(
         title = {
             Text(
                 if (isNew) "添加模型" else "编辑模型",
-                color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
             )
         },
         text = {
@@ -2272,7 +2259,7 @@ internal fun McpEditorDialog(
         title = {
             Text(
                 if (isNew) "添加 MCP 服务器" else "编辑 MCP 服务器",
-                color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
             )
         },
         text = {
@@ -2381,7 +2368,7 @@ private fun QuickEditorDialog(
         title = {
             Text(
                 if (isNew) "添加快捷指令" else "编辑快捷指令",
-                color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
             )
         },
         text = {
@@ -2831,7 +2818,7 @@ private fun BuildEnvSection(app: AppState) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // ① 主状态卡(图1/2：Debian 13 + 普通模式·PRoot + 状态 + 大按钮)
             JCard {
-                Text(curEnv.name, color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(curEnv.name, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
                 JHint("普通模式 · PRoot")
                 if (running) {
                     Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Line)) {

@@ -105,7 +105,7 @@ internal fun AskCard(
         ) {
             // ---- 头：状态标签 + 倒计时 ----
             Row(verticalAlignment = Alignment.CenterVertically) {
-                JChip("机枢想确认一下", AccentDeep, AccentSoft)
+                JChip("机枢想确认一下", TextSub, CardAlt)
                 if (remain > 0) {
                     Text(
                         "  ${remain}s 后自动跳过",
@@ -161,11 +161,11 @@ internal fun AskCard(
                         val (title, desc) = dev.jishu.agent.core.AskBus.splitOption(raw)
                         Surface(
                             color = CardAlt,
-                            shape = RoundedCornerShape(11.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 // clip 在 clickable 之前：否则涟漪会露出圆角外的方角
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 // 量第一个选项的高度，用来算「正好两个」的上限
                                 .then(
                                     if (optIdx == 0) Modifier.onGloballyPositioned { p ->
@@ -179,16 +179,16 @@ internal fun AskCard(
                             Column(Modifier.padding(horizontal = 11.dp, vertical = 7.dp)) {
                                 Text(
                                     title,
-                                    color = AccentDeep,
-                                    fontSize = 13.5.sp,
+                                    color = TextMain,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 if (desc.isNotEmpty()) {
                                     Text(
                                         desc,
                                         color = TextSub,
-                                        fontSize = 11.5.sp,
-                                        lineHeight = 15.sp,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp,
                                         modifier = Modifier.padding(top = 1.dp),
                                     )
                                 }
@@ -220,9 +220,9 @@ internal fun AskCard(
                     maxLines = 3,
                     shape = RoundedCornerShape(11.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentDeep,
+                        focusedBorderColor = TextMain.copy(alpha = 0.35f),
                         unfocusedBorderColor = Line,
-                        cursorColor = AccentDeep,
+                        cursorColor = Accent,
                         focusedContainerColor = CardAlt,
                         unfocusedContainerColor = CardAlt,
                     ),

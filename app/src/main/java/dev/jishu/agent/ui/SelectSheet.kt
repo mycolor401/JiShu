@@ -176,11 +176,11 @@ fun TextSelectSheet(
                         Text(
                             "选择文本",
                             color = TextMain,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("长按拖动可自由选择", color = TextDim, fontSize = 11.sp)
+                        Text("长按拖动可自由选择", color = TextDim, fontSize = 11.5.sp)
                         Spacer(Modifier.weight(1f))
                         Text(
                             "关闭",
@@ -253,11 +253,11 @@ private fun SheetBtn(
     onClick: () -> Unit,
 ) {
     Surface(
-        color = if (primary) AccentDeep else CardAlt,
-        shape = RoundedCornerShape(12.dp),
+        color = if (primary) TextMain else CardAlt,
+        shape = RoundedCornerShape(999.dp),
         modifier = Modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .height(36.dp)
+            .clip(RoundedCornerShape(999.dp))
             .clickable { onClick() },
     ) {
         Box(
@@ -267,7 +267,7 @@ private fun SheetBtn(
             Text(
                 text,
                 color = if (primary) Color.White else TextMain,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
             )
         }

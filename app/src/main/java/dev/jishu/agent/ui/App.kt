@@ -161,7 +161,7 @@ fun JiShuApp(state: AppState) {
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
             title = {
-                Text("机枢还在工作", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("机枢还在工作", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
             },
             text = {
                 Column {

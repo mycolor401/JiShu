@@ -284,7 +284,7 @@ private fun UpdateDialog(
         title = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("发现新版本", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("发现新版本", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
                     // 版本号来自 git tag，可能很长：占剩余宽并单行省略，别把标题挤成竖排。
                     Text(
                         "  ${rel.versionLabel}",

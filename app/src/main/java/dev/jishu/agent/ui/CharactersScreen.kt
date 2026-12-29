@@ -390,7 +390,7 @@ fun CharacterDetailScreen(
             onDismissRequest = { confirmDel = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("删除角色", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("删除角色", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column(Modifier.fillMaxWidth()) {
                     JHint("确定删除「${c.name}」？角色设定会一起删掉，无法撤销。")

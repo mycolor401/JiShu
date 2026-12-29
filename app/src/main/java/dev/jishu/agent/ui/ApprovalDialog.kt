@@ -83,8 +83,8 @@ fun ApprovalDialog(state: AppState) {
                         Risk.LOW -> "操作确认"
                     },
                     color = TextMain,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Normal,
                 )
                 Row(
                     Modifier.padding(top = 8.dp),
@@ -99,12 +99,12 @@ fun ApprovalDialog(state: AppState) {
                         when (req.risk) {
                             Risk.HIGH -> Danger
                             Risk.MEDIUM -> Warn
-                            Risk.LOW -> AccentDeep
+                            Risk.LOW -> TextSub
                         },
                         when (req.risk) {
                             Risk.HIGH -> DangerSoft
                             Risk.MEDIUM -> WarnSoft
-                            Risk.LOW -> AccentSoft
+                            Risk.LOW -> CardAlt
                         },
                     )
                     // 宽度分配（踩过）：这一行有「chip + 工具名 + 倒计时 + 排队数」四样，

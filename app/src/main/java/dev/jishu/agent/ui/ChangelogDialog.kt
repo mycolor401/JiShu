@@ -140,12 +140,12 @@ fun ChangelogGroups(
     ) {
         groups.forEach { g ->
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Surface(shape = RoundedCornerShape(8.dp), color = AccentSoft) {
+                Surface(shape = RoundedCornerShape(8.dp), color = Line) {
                     Text(
                         g.name,
-                        color = AccentDeep,
+                        color = TextSub,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -185,14 +185,14 @@ fun ChangelogDialog(
                     Text(
                         "更新公告",
                         color = TextMain,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Normal,
                     )
                     // 版本号取自变更记录的 tag，可能很长：占剩余宽并单行省略，
                     // 与 UpdateUi 的新版弹窗保持一致，避免把标题挤成竖排。
                     Text(
                         "  v${note.version}",
-                        color = AccentDeep,
+                        color = TextSub,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

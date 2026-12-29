@@ -217,7 +217,7 @@ private fun RuleEditDialog(
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
         title = {
-            Text(if (isNew) "新建规则" else "编辑规则", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (isNew) "新建规则" else "编辑规则", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
         },
         text = {
             Column(
@@ -227,10 +227,10 @@ private fun RuleEditDialog(
                 Spacer(Modifier.height(8.dp))
                 Text("触发器", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    JChip("每天定点", if (trigger == "schedule") AccentDeep else TextSub,
-                        if (trigger == "schedule") AccentSoft else CardAlt, onClick = { trigger = "schedule" })
-                    JChip("通知到达", if (trigger == "notify") AccentDeep else TextSub,
-                        if (trigger == "notify") AccentSoft else CardAlt, onClick = { trigger = "notify" })
+                    JChip("每天定点", if (trigger == "schedule") TextMain else TextSub,
+                        if (trigger == "schedule") Line else CardAlt, onClick = { trigger = "schedule" })
+                    JChip("通知到达", if (trigger == "notify") TextMain else TextSub,
+                        if (trigger == "notify") Line else CardAlt, onClick = { trigger = "notify" })
                 }
                 Spacer(Modifier.height(8.dp))
                 if (trigger == "schedule") {
@@ -244,10 +244,10 @@ private fun RuleEditDialog(
                 Spacer(Modifier.height(8.dp))
                 Text("动作", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    JChip("跑脚本", if (action == "script") AccentDeep else TextSub,
-                        if (action == "script") AccentSoft else CardAlt, onClick = { action = "script" })
-                    JChip("跑命令", if (action == "command") AccentDeep else TextSub,
-                        if (action == "command") AccentSoft else CardAlt, onClick = { action = "command" })
+                    JChip("跑脚本", if (action == "script") TextMain else TextSub,
+                        if (action == "script") Line else CardAlt, onClick = { action = "script" })
+                    JChip("跑命令", if (action == "command") TextMain else TextSub,
+                        if (action == "command") Line else CardAlt, onClick = { action = "command" })
                 }
                 Spacer(Modifier.height(6.dp))
                 JField(
@@ -277,7 +277,7 @@ private fun RuleEditDialog(
                     )
                 },
                 enabled = ready,
-            ) { Text("保存", color = if (ready) AccentDeep else TextDim, fontSize = 13.sp) }
+            ) { Text("保存", color = if (ready) TextMain else TextDim, fontSize = 13.sp) }
         },
         dismissButton = {
             Row {

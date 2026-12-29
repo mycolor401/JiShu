@@ -834,7 +834,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { pickerOpen = false },
             containerColor = Card,
-            title = { Text("选一个应用丢进虚拟屏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("选一个应用丢进虚拟屏", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column {
                     OutlinedTextField(

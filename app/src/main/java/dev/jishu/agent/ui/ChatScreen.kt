@@ -917,7 +917,7 @@ fun ChatScreen(
             onDismissRequest = { state.shell.showStopConfirm = false },
             containerColor = Card,
             shape = CardShape,
-            title = { Text("停止这一轮？", color = Danger, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("停止这一轮？", color = Danger, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Text(
                     "已经执行过的步骤会保留在会话记录里，但这一轮不会继续往下跑。" +
@@ -947,7 +947,7 @@ fun ChatScreen(
             onDismissRequest = { showModelPick = false },
             containerColor = Card,
             shape = CardShape,
-            title = { Text("本会话模型", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("本会话模型", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
                     // 最近用过的排前面：模型一多，按配置顺序排等于每次都要在十几项里找同一个
@@ -996,7 +996,7 @@ fun ChatScreen(
                                 color = TextDim, fontSize = 11.sp, maxLines = 1,
                             )
                         }
-                        if (followsGlobal || dangling) JChip("当前", Color.White, AccentDeep)
+                        if (followsGlobal || dangling) JChip("当前", TextMain, Line)
                     }
 
                     if (dangling) {
@@ -1063,13 +1063,13 @@ fun ChatScreen(
                                     // shown 已提到 Column 外（子模型列表共用）
                                     Text(shown, color = TextDim, fontSize = 11.sp, maxLines = 1)
                                 }
-                                if (on) JChip("本会话", Color.White, AccentDeep)
+                                if (on) JChip("本会话", TextMain, Line)
                                 // 「设为默认」只改全局，不动本会话绑定。放在行尾而不是合并进点击：
                                 // 两个动作影响范围差一个数量级，混在一次点击里迟早误伤。
                                 if (!isGlobalDefault) {
                                     Text(
                                         "设为默认",
-                                        color = AccentDeep,
+                                        color = TextMain,
                                         fontSize = 11.sp,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
@@ -1115,7 +1115,7 @@ fun ChatScreen(
                                         if (m == p.model) {
                                             Text("默认", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
                                         }
-                                        if (subOn) JChip("当前", Color.White, AccentDeep)
+                                        if (subOn) JChip("当前", TextMain, Line)
                                     }
                                 }
                             }
@@ -1140,7 +1140,7 @@ fun ChatScreen(
             onDismissRequest = { showThinkPick = false },
             containerColor = Card,
             shape = CardShape,
-            title = { Text("思考等级", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("思考等级", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     // 六档：档位与说明都集中在这里，顺序与 Thinking.LEVELS 一致。
@@ -1179,7 +1179,7 @@ fun ChatScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (beyond) JChip("会被夹", TextSub, CardAlt)
-                            if (on) JChip("当前", Color.White, AccentDeep)
+                            if (on) JChip("当前", TextMain, Line)
                         }
                     }
                     // 协议层不生效时说实话：切了档位请求体没变，光靠界面勾选会给假预期
@@ -1257,7 +1257,7 @@ fun ChatScreen(
             },
             confirmButton = {
                 TextButton(onClick = { filePreview = null }) {
-                    Text("关闭", color = AccentDeep, fontSize = 13.sp)
+                    Text("关闭", color = TextSub, fontSize = 13.sp)
                 }
             },
         )
@@ -1277,7 +1277,7 @@ fun ChatScreen(
             containerColor = Card,
             shape = CardShape,
             title = {
-                Text("添加未来任务", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("添加未来任务", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
             },
             text = {
                 JField(
@@ -1291,7 +1291,7 @@ fun ChatScreen(
                 TextButton(onClick = {
                     state.addFutureTask(title)
                     showAddTask = false
-                }) { Text("添加", color = AccentDeep, fontWeight = FontWeight.Medium) }
+                }) { Text("添加", color = TextMain, fontWeight = FontWeight.Medium) }
             },
             dismissButton = {
                 TextButton(onClick = { showAddTask = false }) { Text("取消", color = TextDim) }
@@ -1457,7 +1457,7 @@ internal fun ChatHeader(
         },
     ) {
         if (state.turn.stepPaused) {
-            JIconButton(Icons.Filled.PlayArrow, "继续", tint = AccentDeep, bg = AccentSoft, border = Color.Transparent) {
+            JIconButton(Icons.Filled.PlayArrow, "继续", tint = TextMain, bg = Card, border = Line) {
                 state.continueStep()
             }
         }
@@ -1558,7 +1558,7 @@ internal fun ChatHeader(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = Card,
             shape = CardShape,
-            title = { Text("删除当前会话？", color = Danger, fontSize = 17.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("删除当前会话？", color = Danger, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Text(
                     "会删除「${currentSessionTitle ?: "当前会话"}」的全部消息，并清理它的 git 分支与工作副本，" +
@@ -1655,7 +1655,7 @@ internal fun ChatSkeleton(rows: Int = 3) {
                         .width(if (mine) 132.dp else 208.dp)
                         .height(12.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background((if (mine) AccentSoft else CardAlt).copy(alpha = alpha)),
+                        .background((if (mine) Line else CardAlt).copy(alpha = alpha)),
                 )
                 Box(
                     Modifier
@@ -1663,7 +1663,7 @@ internal fun ChatSkeleton(rows: Int = 3) {
                         .width(if (mine) 96.dp else 168.dp)
                         .height(12.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background((if (mine) AccentSoft else CardAlt).copy(alpha = alpha)),
+                        .background((if (mine) Line else CardAlt).copy(alpha = alpha)),
                 )
             }
         }
@@ -1720,7 +1720,7 @@ internal fun EmptyState(
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Surface(
-                        color = Accent,
+                        color = TextMain,
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(999.dp)).clickable { onOpenSettings() },
                     ) {
