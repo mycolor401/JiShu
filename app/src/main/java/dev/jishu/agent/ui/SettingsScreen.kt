@@ -484,7 +484,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                 val on = settingsTab == key
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (on) Accent else CardAlt,
+                                    color = if (on) Line else CardAlt,
                                     border = BorderStroke(1.dp, Color.Transparent),
                                     modifier = Modifier
                                         .weight(1f)
@@ -497,9 +497,9 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                     ) {
                                         Text(
                                             label,
-                                            color = if (on) Color.White else TextSub,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (on) TextMain else TextSub,
+                                            fontSize = 13.sp,
+                                            fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                                             maxLines = 1,
                                         )
                                     }
@@ -547,7 +547,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
                     }
                 }
-                JHint("点卡片切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
+                JHint("点一行切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
 
                 Spacer(Modifier.height(2.dp))
                 // 扁平模型列表：去掉彩色卡片与字母圆头像，名字 16sp + 纯文字标记 + 灰色模型名
@@ -595,6 +595,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                     color = TextDim,
                                     fontSize = 11.5.sp,
                                     fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 2.dp),
                                 )
                                 // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
