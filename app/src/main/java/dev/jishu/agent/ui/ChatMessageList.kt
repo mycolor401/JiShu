@@ -198,6 +198,13 @@ internal fun MessageList(
     // 对整条列表线性扫描，而它被调了两次、又被每个 Step 组各调两次——流式输出时
     // 每 60ms 一次重组，列表 N 条就是 O(N²)。这里提到列表外只算一次，列表增长时
     // 单帧成本从平方降到线性。
+    // 正在进行的轮次：列表里最后一个 Turn 组 + 回合确实在跑。它的内容按「流式形态」渲染
+    // （思考块保持尾部预览、过程暂不折叠、不画操作图标与时间戳），让「流式气泡 → 落库消息」
+    // 的交接在高度上零变化；整轮结束（busy=false）时统一收尾折叠。
+    // 判据必须是「最后一个组就是本轮的 Turn 组」：新一轮刚发出、助手还没落第一条消息时，
+    // 列表末尾是这个提问的 One 组——此时不能把上一轮当成在跑（否则上一轮的思考块会突然展开）。
+    val busyNow = state.turn.busy
+    val runningGroupIdx = if (busyNow && groups.lastOrNull() is MsgGroup.Turn) groups.lastIndex else -1
     val lastAssistantIdx = remember(groups) {
         var last = -1
         // 跳过本地提示行：否则「已手动停止」会被当成最后一条助手回复，
@@ -287,13 +294,14 @@ internal fun MessageList(
                 is MsgGroup.Turn -> "turn"
                 else -> "one"
             }
-        }) { _, g ->
+        }) { gIdx, g ->
             when (g) {
                 is MsgGroup.Turn -> {
                     TurnBlock(
                         g = g,
                         state = state,
                         lastAssistantIdx = lastAssistantIdx,
+                        running = gIdx == runningGroupIdx,
                         focusMgr = focusMgr,
                         clipboard = clipboard,
                         onPreviewImages = onPreviewImages,
@@ -498,9 +506,11 @@ private fun LiveStreamSlot(state: AppState) {
     if (text.isEmpty() && reasoning.isEmpty()) return
     Column(Modifier.fillMaxWidth()) {
         MessageRow(
+            // 思考块已经写着「思考中…」时不再补一行「（推理中…）」：
+            // 落库后的纯思考消息没有这行文字，留着它交接瞬间会多一行高度、把屏幕顶一下。
             UiMessage(
                 Role.ASSISTANT,
-                text.ifEmpty { "（推理中…）" },
+                text,
                 reasoning = reasoning,
             ),
             streaming = true,
@@ -523,7 +533,7 @@ internal fun StreamingRow(state: AppState) {
         MessageRow(
             UiMessage(
                 Role.ASSISTANT,
-                text.ifEmpty { "（推理中…）" },
+                text,
                 reasoning = reasoning,
             ),
             streaming = true,
@@ -572,6 +582,12 @@ internal fun thinkLabel(v: String): String = when (v) {
 internal fun MessageRow(
     m: UiMessage,
     streaming: Boolean = false,
+    /**
+     * 正在进行的这一轮里的消息：思考块保持「尾部窗口」预览，与流式气泡同高，
+     * 交接（流式条目 → 落库消息）在视觉上零变化；同时不画操作图标条与时间戳——
+     * 流式气泡本来就没有它们，交接时冒出来多出一截高度，正是屏幕上下晃的来源。
+     */
+    liveTail: Boolean = false,
     index: Int = -1,
     cfg: ThemeConfig = ThemeConfig(),
     selected: Boolean = false,
@@ -756,6 +772,7 @@ internal fun MessageRow(
                     translated = LocalReasoningTranslator.current?.zhOf(m.reasoning),
                     translating = LocalReasoningTranslator.current?.translating(m.reasoning) == true,
                     onTranslate = LocalReasoningTranslator.current?.let { t -> { t.translate(m.reasoning) } },
+                    live = liveTail,
                 )
             }
             // ColorOS 助手气泡：纯白、无描边，靠对称大圆角和留白跟页面分开。
@@ -801,8 +818,9 @@ internal fun MessageRow(
                     )
                 }
             }
-            // 正文为空时也不画操作条：没有东西可复制，图标只是噪音
-            if (m.text.isNotBlank()) {
+            // 正文为空时也不画操作条：没有东西可复制，图标只是噪音。
+            // liveTail（当前轮里、还没收尾）也先不画：流式气泡没有它，交接时冒出来会顶高一行。
+            if (m.text.isNotBlank() && !liveTail) {
                 val actions = LocalChatActions.current
                 MsgIcons(
                     onCopy = onCopy?.let { c -> { c(m.text) } },
@@ -818,6 +836,8 @@ internal fun MessageRow(
             // 发送时间 + 模型名 + 这条回复的 token / 生成速度：平时一行淡灰小字，
             // 点一下展开完整日期、模型名与输入/缓存明细。
             // createdAt<=0（流式中）不渲染：流式阶段的实时统计由 StreamMeta 负责。
+            // 时间/用量行在 liveTail 下照样画：流式气泡底下的实时统计行（StreamMeta）
+            // 与它同高，交接时一进一出正好抵消，不会因为少一行而往上抽一下。
             if (m.createdAt > 0L) {
                 val usage = remember(
                     m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
@@ -1192,6 +1212,12 @@ internal fun ReasoningBlock(
     translating: Boolean = false,
     /** 点「译成中文」时回调；为 null 则不显示翻译入口 */
     onTranslate: (() -> Unit)? = null,
+    /**
+     * 当前进行中轮次里的「落库后、整轮未结束」状态：思考已完成但保持尾部 4 行预览。
+     * 和 streaming=true 的区别只在标题文案（「思考过程 · N 字 · 想了 X 秒」而不是「思考中…」），
+     * 高度与排版完全一致，所以流式块换成落库消息的那一帧不会跳。
+     */
+    live: Boolean = false,
 ) {
     // 三态（借鉴 Eta 的思考展示）：
     //  - 折叠：非流式默认（用户主动展开才占版面）
@@ -1201,7 +1227,7 @@ internal fun ReasoningBlock(
     var expanded by remember { mutableStateOf(false) }
     // 用户手动点过就尊重用户选择：流式结束不强收、流式开始不强开
     var userToggled by remember { mutableStateOf(false) }
-    val tailMode = streaming && !userToggled && !expanded
+    val tailMode = (streaming || live) && !userToggled && !expanded
     // 译文/原文切换：译过之后默认显示中文，但原文不能藏——
     // 代码路径、专有名词可能被意译走样，要能对照
     var showOriginal by remember { mutableStateOf(false) }
@@ -1977,6 +2003,8 @@ internal fun TurnBlock(
     g: MsgGroup.Turn,
     state: AppState,
     lastAssistantIdx: Int,
+    /** 这一轮还在跑（列表里最后一个 Turn 组 + 回合 busy） */
+    running: Boolean = false,
     focusMgr: FocusManager,
     // 复制必须真的写剪贴板。之前这个块的 onCopy 只写了「已复制 N 字」的提示，
     // 消息一从 One 重编成 Turn，复制图标就变成只弹提示、剪贴板不动——
@@ -2031,11 +2059,17 @@ internal fun TurnBlock(
         // remember(proc)：过程列表没变时不必每帧重算切分（组合期重算本身是小开销，
         // 但这段在 TurnBlock 里、流式期间会跟着列表整体重组，能省就省）。
         val steps = remember(proc) { dev.jishu.agent.core.stepRanges(proc.map { it.role }) }
-        val segments = remember(proc) {
+        val segments = remember(proc, running) {
             val hasText = steps.map { r ->
                 r.any { proc[it].role == Role.ASSISTANT && proc[it].text.isNotBlank() }
             }
-            dev.jishu.agent.core.planProcess(steps, hasText)
+            // 运行中不折叠：折叠会把上一步平铺的思考收进卡片（高度骤降），下一步的流式思考
+            // 又把它长回来——每步一次「旧思考消失、新思考出现」的上下晃动就是这么来的。
+            // 折叠统一放到整轮结束后一次完成（那时 running 变 false）。
+            dev.jishu.agent.core.planProcess(
+                steps, hasText,
+                minFold = if (running) Int.MAX_VALUE else 3,
+            )
         }
         segments.forEach { seg ->
             when (seg) {
@@ -2051,6 +2085,7 @@ internal fun TurnBlock(
                     to = seg.end,
                     state = state,
                     copy = copy,
+                    liveTail = running,
                     onPreviewImages = onPreviewImages,
                     onOpenFile = onOpenFile,
                     onSetCopyTarget = onSetCopyTarget,
@@ -2065,6 +2100,8 @@ internal fun TurnBlock(
             MessageRow(
                 m = a,
                 index = g.answerIndex,
+                // 运行中的结论保持「流式形态」（思考尾部预览、不画图标/时间戳），收尾统一恢复
+                liveTail = running,
                 // 这里**绝不能**传 streaming = true。
                 //
                 // 曾经写成 state.turn.busy && g.answerIndex == lastAssistantIdx，
@@ -2116,6 +2153,7 @@ private fun ProcFlatRange(
     to: Int,
     state: AppState,
     copy: (String) -> Unit,
+    liveTail: Boolean = false,
     onPreviewImages: ((List<String>, Int) -> Unit)?,
     onOpenFile: ((Attachment) -> Unit)?,
     onSetCopyTarget: (CopyTarget?) -> Unit,
@@ -2138,6 +2176,7 @@ private fun ProcFlatRange(
                     MessageRow(
                         m = item,
                         index = -1,
+                        liveTail = liveTail,
                         cfg = state.themeConfig,
                         // 中间进展也要能长按复制：内容同样是模型说的话。
                         // index 传 -1（这类消息不在可编辑列表里），复制本身不需要下标。
