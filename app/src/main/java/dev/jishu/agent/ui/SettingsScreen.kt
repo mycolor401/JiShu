@@ -422,34 +422,14 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             val granted = perms.count { it.granted }
             val a11yOff = perms.any { it.key == "a11y" && !it.granted }
 
-            OutlinedTextField(
+            JSearchField(
                 value = settingsQuery,
-                onValueChange = { v ->
+                onChange = { v ->
                     settingsQuery = v
                     app.shell.settingsOpen = ""
                     app.envOpenEnv = false
                 },
-                singleLine = true,
-                placeholder = { Text("搜索设置：模型、权限、语音…", color = TextDim, fontSize = 13.sp) },
-                leadingIcon = { Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(18.dp)) },
-                trailingIcon = {
-                    if (settingsQuery.isNotEmpty()) {
-                        IconButton(onClick = { settingsQuery = "" }) {
-                            Icon(Icons.Filled.Close, "清空搜索", tint = TextDim, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                },
-                shape = FieldShape,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentLine,
-                    unfocusedBorderColor = Line,
-                    focusedContainerColor = Card,
-                    unfocusedContainerColor = Card,
-                    cursorColor = AccentDeep,
-                    focusedTextColor = TextMain,
-                    unfocusedTextColor = TextMain,
-                ),
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = "搜索设置：模型、权限、语音…",
             )
             if (settingsQuery.isBlank()) {
                 /*
@@ -470,8 +450,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                 val on = settingsTab == key
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (on) AccentDeep else Card,
-                                    border = BorderStroke(1.dp, if (on) AccentDeep else Line),
+                                    color = if (on) Accent else CardAlt,
+                                    border = BorderStroke(1.dp, Color.Transparent),
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(999.dp))
@@ -2548,7 +2528,7 @@ private fun SettingSection(
         JCard(
             pad = 10.dp,
             gap = 0.dp,
-            border = if (expanded) AccentLine else Line,
+            border = if (expanded) AccentLine else Line.copy(alpha = 0f),
             onClick = onToggle,
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -2623,7 +2603,7 @@ private fun JumpSection(
     JCard(
         pad = 10.dp,
         gap = 0.dp,
-        border = Line,
+        border = Line.copy(alpha = 0f),
         onClick = onClick,
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

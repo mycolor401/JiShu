@@ -136,10 +136,10 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                 top = with(density) { headerPx.toDp() } + 10.dp,
                 bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item(key = "search") {
-                JField("搜索会话", q, { q = it }, placeholder = "标题或聊天内容里的关键词", modifier = Modifier.fillMaxWidth())
+                JSearchField(q, { q = it }, placeholder = "搜索会话：标题或聊天内容")
             }
             item(key = "filter") {
                 Row(
@@ -147,14 +147,8 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    listOf("全部" to 0, "已归档" to 1).forEach { (label, v) ->
-                        val on = filter == v
-                        JChip(
-                            label,
-                            fg = if (on) Color.White else TextSub,
-                            bg = if (on) AccentDeep else CardAlt,
-                        ) { filter = v }
-                    }
+                    JPill("全部", filter == 0) { filter = 0 }
+                    JPill("已归档", filter == 1) { filter = 1 }
                     Spacer(Modifier.weight(1f))
                     // 只报当前筛选下的条数，避免「明明有 30 个却只显示 2 个」的困惑
                     Text("${list.size} 个", color = TextDim, fontSize = 11.sp)
@@ -175,16 +169,15 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                     val active = s.id == state.session.sessionId
                     var menuOpen by remember(s.id) { mutableStateOf(false) }
                     Surface(
-                        color = if (active) AccentSoft else Card,
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, if (active) AccentLine else Line),
+                        color = if (active) AccentSoft else Color.Transparent,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { pick(s.id) },
                     ) {
                         Row(
-                            Modifier.padding(start = 15.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+                            Modifier.padding(start = 12.dp, end = 2.dp, top = 11.dp, bottom = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {

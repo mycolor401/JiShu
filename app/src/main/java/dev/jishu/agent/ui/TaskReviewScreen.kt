@@ -129,8 +129,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
     // 摘要区：任务信息 + 结果 + 冲突文件（超出高度在区内滚动）
     Surface(
         color = Card,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, Line),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp)) {

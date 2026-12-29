@@ -199,12 +199,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             },
         )
         if (msg.isNotBlank()) Text(msg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        OutlinedTextField(
-            value = query, onValueChange = { query = it },
-            placeholder = { Text("搜索名称或标签", fontSize = 13.sp, color = TextDim) },
-            singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedBorderColor = Accent, unfocusedBorderColor = Line, cursorColor = Accent),
-        )
+        JSearchField(query, { query = it }, placeholder = "搜索名称或标签", modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         JCard(modifier = Modifier.padding(horizontal = 16.dp)) {
             JSwitchRow(
                 "自动委派（专家）",

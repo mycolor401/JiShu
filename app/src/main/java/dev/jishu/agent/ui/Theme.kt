@@ -40,6 +40,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -326,7 +328,8 @@ fun JCard(
     // （模型页圈出来的那块）。改 pad12/gap8 让所有卡都紧凑些，别的地方同样受益。
     pad: Dp = 14.dp,
     bg: Color = Card,
-    border: Color = Line,
+    // ChatGPT 式扁平卡：默认无描边，只靠白底浮在灰底上分层（传 Warn/Accent 仍会描边）
+    border: Color = Color.Transparent,
     gap: Dp = 10.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -502,9 +505,10 @@ fun JIconButton(
     icon: ImageVector,
     desc: String,
     modifier: Modifier = Modifier,
-    tint: Color = TextSub,
-    bg: Color = Card,
-    border: Color = Line,
+    // 顶栏默认裸图标（无外圈描边），更像 ChatGPT 的极简顶栏
+    tint: Color = TextMain,
+    bg: Color = Color.Transparent,
+    border: Color = Color.Transparent,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -545,7 +549,7 @@ fun JField(
     fill: Color = CardAlt,
 ) {
     Column(modifier.fillMaxWidth()) {
-        Text(label, color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
         OutlinedTextField(
             value = value,
             // 数字框在入口就过滤：只留数字与 k/m/万 倍率。
@@ -553,8 +557,8 @@ fun JField(
             // 但保存时 toIntOrNull() 解析失败回落成「自动」，表现为「填了存不住」。
             // 过滤 + parseCount 两头发力：输入时就拿不到非法字符，保存时又认得倍率。
             onValueChange = { onChange(if (number) sanitizeCountInput(it) else it) },
-            modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
-            placeholder = { Text(placeholder, fontSize = 13.sp, color = TextDim) },
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            placeholder = { Text(placeholder, fontSize = 14.sp, color = TextDim) },
             singleLine = singleLine,
             maxLines = maxLines,
             shape = FieldShape,
@@ -566,12 +570,48 @@ fun JField(
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = fill,
                 unfocusedContainerColor = fill,
-                focusedBorderColor = Accent,
-                unfocusedBorderColor = Line,
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
                 cursorColor = Accent,
             ),
         )
     }
+}
+
+/** ChatGPT 风格搜索框：无描边、白底胶囊，左侧放大镜、有内容时右侧一键清空。 */
+@Composable
+fun JSearchField(
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "搜索",
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        placeholder = { Text(placeholder, color = TextDim, fontSize = 14.sp) },
+        leadingIcon = { Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(18.dp)) },
+        trailingIcon = {
+            if (value.isNotEmpty()) {
+                IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.Close, "清空", tint = TextDim, modifier = Modifier.size(17.dp))
+                }
+            }
+        },
+        shape = RoundedCornerShape(999.dp),
+        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = TextMain),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = Card,
+            unfocusedContainerColor = Card,
+            focusedBorderColor = Color.Transparent,
+            unfocusedBorderColor = Color.Transparent,
+            cursorColor = Accent,
+            focusedTextColor = TextMain,
+            unfocusedTextColor = TextMain,
+        ),
+        modifier = modifier.fillMaxWidth(),
+    )
 }
 
 /* ---------------- 其它小组件 ---------------- */
@@ -606,13 +646,13 @@ fun JPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fg = if (selected) AccentDeep else TextSub
-    val bg = if (selected) AccentSoft else CardAlt
+    val fg = if (selected) Color.White else TextSub
+    val bg = if (selected) Accent else CardAlt
     Surface(
         modifier = modifier.clip(RoundedCornerShape(999.dp)).clickable { onClick() },
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = BorderStroke(1.dp, if (selected) Accent.copy(alpha = 0.45f) else Line),
+        border = BorderStroke(1.dp, Color.Transparent),
     ) {
         Box(
             Modifier
@@ -884,7 +924,7 @@ fun JListRow(
             Text(
                 title,
                 color = TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.Medium,
                 fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.Default,
             )

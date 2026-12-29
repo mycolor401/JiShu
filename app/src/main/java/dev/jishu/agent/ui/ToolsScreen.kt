@@ -899,7 +899,7 @@ private fun CapabilityCard(
     Surface(
         color = Card,
         shape = CardShape,
-        border = BorderStroke(1.dp, if (expanded) AccentLine else Line),
+        border = if (expanded) BorderStroke(1.dp, AccentLine) else null,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column {
