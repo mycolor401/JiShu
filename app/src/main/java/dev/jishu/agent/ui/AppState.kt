@@ -320,60 +320,14 @@ class AppState(val ctx: Context) {
      * 递增计数让 Compose 重组，比抽一整套 Flow 简单。
      */
 
-    /** 主题配置（模块六·自由配色）：明暗/主色/圆角/字号，改一下全局实时生效并持久化 */
-    var themeConfig by mutableStateOf(
-        ThemeConfig(
-            prefs.themeDark, prefs.themeAccentArgb, prefs.themeRadiusScale, prefs.themeFontScale,
-            prefs.themeLineHeightScale, prefs.themeCodeFontScale, prefs.themeGlassAlpha,
-            prefs.themeChatFontScale,
-        )
-    )
-        private set
-
-    fun applyThemeConfig(cfg: ThemeConfig) {
-        themeConfig = cfg
-        prefs.themeDark = cfg.dark
-        prefs.themeAccentArgb = cfg.accentArgb
-        prefs.themeRadiusScale = cfg.radiusScale
-        prefs.themeFontScale = cfg.fontScale
-        prefs.themeLineHeightScale = cfg.lineHeightScale
-        prefs.themeCodeFontScale = cfg.codeFontScale
-        prefs.themeGlassAlpha = cfg.glassAlpha
-        prefs.themeChatFontScale = cfg.chatFontScale
-    }
-
-    /**
-     * 栏板玻璃设置（镜像 prefs，Compose 可观察）。
-     * prefs 本身不触发重组，照 themeConfig 同款模式：state 镜像 + apply 写回。
-     */
-    var glassCfg by mutableStateOf(
-        dev.jishu.agent.core.GlassCfg(
-            top = prefs.glassTopBar,
-            chat = prefs.glassChatBar,
-            bottom = prefs.glassBottomBar,
-            alpha = prefs.glassBarAlpha,
-        )
-    )
-        private set
-
-    fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg) {
-        val c = cfg.copy(alpha = dev.jishu.agent.core.clampGlassAlpha(cfg.alpha))
-        glassCfg = c
-        prefs.glassTopBar = c.top
-        prefs.glassChatBar = c.chat
-        prefs.glassBottomBar = c.bottom
-        prefs.glassBarAlpha = c.alpha
-    }
-
-    /** 用户保存的自定义主题（序列化字符串，空串=未保存） */
-    var customThemePreset by mutableStateOf(prefs.themeCustomPreset)
-        private set
-
-    fun saveCustomThemePreset() {
-        val encoded = encodeThemeConfig(themeConfig)
-        customThemePreset = encoded
-        prefs.themeCustomPreset = encoded
-    }
+    /** 主题/玻璃领域（拆分第二轮第 1 步，见 ThemeState.kt）：逻辑已搬走，此处只转发。 */
+    val theme = ThemeState(prefs)
+    val themeConfig: ThemeConfig get() = theme.themeConfig
+    fun applyThemeConfig(cfg: ThemeConfig) = theme.applyThemeConfig(cfg)
+    val glassCfg: dev.jishu.agent.core.GlassCfg get() = theme.glassCfg
+    fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg) = theme.applyGlass(cfg)
+    val customThemePreset: String get() = theme.customThemePreset
+    fun saveCustomThemePreset() = theme.saveCustomThemePreset()
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
 
@@ -633,154 +587,30 @@ class AppState(val ctx: Context) {
     /* ---------------- 角色卡（模块四） ---------------- */
 
     /** 角色领域（重构第 10 块，见 CharacterState.kt）。 */
-    val chars = CharacterState(prefs)
+    val chars = CharacterState(prefs, rebindSessionCharacter = { legacyId, expertId -> repo.rebindCharacter(legacyId, expertId) })
     fun importCharacters(json: String): Pair<Int, Int> = chars.importCharacters(json)
     fun exportCharacters(): String = chars.exportCharacters()
     fun activeCharacter(): CharacterCard? = chars.activeCharacter()
 
-    /**
-     * 旧内置预设合并迁移：把早期 6 个硬编码预设换成对应的专家条目。
-     *
-     * 为什么不能直接删：老用户可能已经把它设成会话角色、或调过启用/委派开关。
-     * 所以先把开关与绑定关系搬到新 id 上，再删旧条目；新条目不存在（用户自己删过专家）
-     * 就整体跳过，绝不凭空删掉用户还在用的角色。
-     *
-     * 幂等：迁完旧 id 就不在库里了，重复调用什么都不做。
-     */
-    private fun migrateLegacyPresets() {
-        val list = CharacterCard.listFromJson(prefs.charactersJson).toMutableList()
-        val byId = list.associateBy { it.id }
-        var changed = false
-
-        LEGACY_PRESET_ALIASES.forEach { (legacyId, expertId) ->
-            val legacy = byId[legacyId] ?: return@forEach
-            val expert = byId[expertId]
-            if (expert == null) {
-                // 对应专家不在库里（用户删过），保留旧条目，用户自己决定
-                return@forEach
-            }
-            // 开关：用户在旧条目上的选择优先（旧条目是用户实际在用的那个）
-            val merged = expert.copy(
-                enabled = expert.enabled || legacy.enabled,
-                delegatable = expert.delegatable || legacy.delegatable,
-                // 会话绑定稍后统一改指向新 id，这里只搬开关
-            )
-            val idx = list.indexOfFirst { it.id == expertId }
-            list[idx] = merged
-            list.removeAll { it.id == legacyId }
-            changed = true
-
-            // 绑定关系改指向新 id：全局选用、会话
-            if (prefs.activeCharacterId == legacyId) prefs.activeCharacterId = expertId
-            runCatching { repo.rebindCharacter(legacyId, expertId) }
-        }
-
-        if (changed) {
-            chars.replaceCharacters(list)
-            chars.rebindActiveCharacter(prefs.activeCharacterId)
-        }
-    }
+    /** 旧预设迁移已搬入 CharacterState（拆分第二轮第 3 步），此处只转发（冷启动 init 调用）。 */
+    private fun migrateLegacyPresets() = chars.migrateLegacyPresets()
 
     /* ---------------- 我的人设（user chars.persona） ---------------- */
 
 
     /** 自动委派总开关：开启后主 Agent 可把子任务派发给"可委派"的专业角色(专家)执行 */
 
-    /** 导入单张角色卡：PNG 字节（SillyTavern 标准 tEXt chara 块） */
-    fun importCardBytes(bytes: ByteArray): CharacterCard? {
-        val c = CharacterCardIO.readPngCard(bytes) ?: return null
-        val fresh = c.copy(id = java.util.UUID.randomUUID().toString())
-        chars.saveCharacter(fresh)
-        return fresh
-    }
-
-    /** 导入单张角色卡：JSON 文本 */
-    fun importCardJson(text: String): CharacterCard? {
-        val c = CharacterCard.fromJson(text.trim()) ?: return null
-        val fresh = c.copy(id = java.util.UUID.randomUUID().toString())
-        chars.saveCharacter(fresh)
-        return fresh
-    }
-
-    /** 导出角色卡为 PNG 字节（内嵌 chara 数据） */
-    fun exportCardPng(card: CharacterCard): ByteArray? = CharacterCardIO.writePngCard(card)
+    fun importCardBytes(bytes: ByteArray): CharacterCard? = chars.importCardBytes(bytes)
+    fun importCardJson(text: String): CharacterCard? = chars.importCardJson(text)
+    fun exportCardPng(card: CharacterCard): ByteArray? = chars.exportCardPng(card)
 
     /* ---------------- 插件套件（模块三） ---------------- */
 
     /** 插件套件状态（重构第 6 块，见 PluginState.kt）。 */
-    val plugin = PluginState()
+    val plugin = PluginState(ctx, prefs, scope, runtimeProvider = { runtime() }, setupBuildEnv = { setupBuildEnv() }, installEnvToolSync = { installEnvToolSync(it) })
 
-    /** 已安装的技能名集合 */
-    fun installedSkillNames(): Set<String> =
-        runCatching { dev.jishu.agent.tools.Skills.list(runtime()).map { it.first }.toSet() }.getOrDefault(emptySet())
-
-    /** 一键装配件（安装事务：批量 create 技能，统计新增/已存在/失败） */
-    fun installBundle(bundle: PluginBundle) {
-        if (plugin.pluginBusy != null) return
-        plugin.beginInstall(bundle.id)
-        scope.launch(Dispatchers.IO) {
-            var ok = 0; var skip = 0; var fail = 0
-            bundle.skills.forEach { sk ->
-                val r = runCatching { dev.jishu.agent.tools.SkillImporter.create(ctx, sk.name, sk.markdown) }
-                if (r.isSuccess) {
-                    if (r.getOrNull()?.overwrote == true) ok++ else skip++
-                } else fail++
-            }
-            // 环境真装：ENV_TOOLS 工具(python/uv/node/apk) 走 installEnvTool(异步,进度见设置页环境状态)；
-            // 特殊 "build_env" = 构建 rootfs(gradle/java/SDK/Maven)，EnvInstallState 单飞后台安装。
-            var envTriggered = 0; var buildEnv = false; var buildEnvReady = false; var buildEnvSetup = false; var buildEnvMissing: List<String> = emptyList()
-            var envOk = 0; var envFail = 0; val envFailMsgs = mutableListOf<String>()
-            bundle.envToolIds.forEach { id ->
-                if (id == "build_env") {
-                    // Android 全栈要的是构建组件(JDK/Gradle/SDK)就绪，不是仅有 bin/bash
-                    // (放宽校验后，在线裸 Debian 也有 bin/bash，但编 APK 的组件仍缺)
-                    val coreReady = dev.jishu.agent.core.RootfsInstaller.verify(
-                        dev.jishu.agent.core.RootfsInstaller.suPath(),
-                        dev.jishu.agent.core.ProotEnv.ENV_VERSION,
-                    ).first
-                    val missingBuild = dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS.filterNot {
-                        java.io.File(dev.jishu.agent.core.ProotEnv.ROOTFS, it).exists()
-                    }
-                    when {
-                        coreReady && missingBuild.isEmpty() -> buildEnvReady = true
-                        !coreReady && dev.jishu.agent.core.EnvInstallState.start(
-                            ctx,
-                            downloadUrl = prefs.envUrl(prefs.selectedEnvId).ifBlank { null },
-                            stripComponents = linuxEnvById(prefs.selectedEnvId).stripComponents,
-                            expectedSha256 = linuxEnvById(prefs.selectedEnvId).sha256,
-                            envId = prefs.selectedEnvId,
-                        ) -> buildEnv = true
-                        coreReady && missingBuild.isNotEmpty() -> { setupBuildEnv(); buildEnvSetup = true }
-                        else -> buildEnvMissing = missingBuild.ifEmpty { dev.jishu.agent.core.ProotEnv.BUILD_COMPONENTS }
-                    }
-                    envTriggered++
-                } else {
-                    ENV_TOOLS.find { it.id == id }?.let { tool ->
-                        val (done, res) = installEnvToolSync(tool)
-                        if (done) envOk++ else { envFail++; if (envFailMsgs.size < 3) envFailMsgs += "${tool.name} ${res}" }
-                        envTriggered++
-                    }
-                }
-            }
-            scope.launch(Dispatchers.Main) {
-                plugin.setBusyNull()
-                val toolPart = if (envOk + envFail > 0) {
-                    if (envFail > 0) "环境工具 成功 $envOk · 失败 $envFail（${envFailMsgs.joinToString("；")}）"
-                    else "环境工具 $envOk 项已装好"
-                } else ""
-                val envPart = when {
-                    envTriggered == 0 -> ""
-                    buildEnvReady -> " · 构建环境已就绪（JDK21+Gradle8.5+SDK34）" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
-                    buildEnv -> " · 已触发构建环境安装（gradle/java/SDK 后台进行，进度见设置页）" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
-                    buildEnvSetup -> " · 正在线搭建构建工具(apt JDK/Gradle + 下载 Android SDK，约十几分钟，完成后设置页会显示就绪；maven 依赖首次构建在线拉)" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
-                    buildEnvMissing.isNotEmpty() -> " · 在线 Linux 缺构建组件（${buildEnvMissing.joinToString(", ") { it.substringAfterLast('/') }}），编 APK 需补装：① 设置页切「完整构建环境」并配 EulerOS 下载地址（或改装 full 包）；② 或终端 apt install openjdk-21-jdk-headless gradle 自装（SDK/aapt2 需 full 包）。" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
-                    toolPart.isNotEmpty() -> " · $toolPart"
-                    else -> " · 环境工具已触发（结果见设置页环境状态）"
-                }
-                plugin.finishInstall("「${bundle.name}」装配完成：技能 新增/更新 $ok · 已存在 $skip · 失败 $fail$envPart")
-            }
-        }
-    }
+    fun installedSkillNames(): Set<String> = plugin.installedSkillNames()
+    fun installBundle(bundle: PluginBundle) = plugin.installBundle(bundle)
 
 
     /**
@@ -1613,36 +1443,13 @@ class AppState(val ctx: Context) {
 
     private fun isEphemeralId(sid: Long): Boolean = sid > 0L && ephemeralIds.contains(sid)
 
-    /** 系统 TTS（朗读）。初始化失败静默降级，speak 返回 false。 */
-    private val tts = dev.jishu.agent.core.Tts(ctx)
-
-    /** 正在朗读的文本（空串 = 没在读）。消息图标条据此切换喇叭/停止图标。 */
-    var speakingText by mutableStateOf("")
-        private set
-
-    /** 点消息喇叭：同一段再点停止；换一段先停旧的（Tts 内部 QUEUE_FLUSH 也会停）。 */
-    fun toggleSpeak(text: String) {
-        val plain = text.trim()
-        if (plain.isEmpty()) return
-        if (speakingText == plain) {
-            stopSpeaking()
-            return
-        }
-        stopSpeaking()
-        val started = tts.speak(plain) {
-            if (speakingText == plain) speakingText = ""
-        }
-        if (started) {
-            speakingText = plain
-        } else {
-            shell.notice = "朗读不可用：系统语音引擎未初始化或没有中文语音包"
-        }
-    }
-
-    fun stopSpeaking() {
-        tts.stop()
-        if (speakingText.isNotEmpty()) speakingText = ""
-    }
+    /** TTS 朗读领域（拆分第二轮第 2 步，见 TtsState.kt）：逻辑已搬走，此处只转发。 */
+    val ttsState = TtsState(ctx) { shell.notice = it }
+    var speakingText: String
+        get() = ttsState.speakingText
+        set(value) { ttsState.speakingText = value }
+    fun toggleSpeak(text: String) = ttsState.toggleSpeak(text)
+    fun stopSpeaking() = ttsState.stopSpeaking()
 
     /** 新建临时对话：不进历史、不写记忆、不建 git 分支，离开即删。 */
     fun newEphemeralSession() = createAndOpenSession(ephemeral = true)
@@ -1905,7 +1712,7 @@ class AppState(val ctx: Context) {
     val scripts = dev.jishu.agent.script.ScriptStore(ctx.filesDir)
 
     /** 脚本库状态（重构第 6 块，见 PluginState.kt 的 ScriptState）。 */
-    val script = ScriptState()
+    val script = ScriptState(ctx, scope, scripts)
     /**
      * 脚本逐步日志（实时追加），跑完替换成完整报告。
      *
@@ -1915,107 +1722,11 @@ class AppState(val ctx: Context) {
      * 脚本攒到几十个时首帧会明显发顿。日志晚几十毫秒出现毫无影响。
      */
 
-    /**
-     * 冷启动恢复上次运行日志。
-     * 日志现在随脚本一起落盘，重进 App 仍能看到「上次运行结果」，
-     * 而不是打开就是一片空白、得再跑一遍才知道上次错在哪。
-     */
-    private fun restoreScriptLog(): String {
-        val last = scripts.list().filter { it.lastRunAt > 0 && it.lastLog.isNotBlank() }
-            .maxByOrNull { it.lastRunAt } ?: return ""
-        return last.lastLog + "\n\n（以上为「${last.name}」${formatClock(last.lastRunAt)} 的运行记录）"
-    }
-
-    /** 启动后在 IO 线程补加载上次的运行日志，读完回主线程更新状态。 */
-    fun loadLastScriptLog() {
-        scope.launch(Dispatchers.IO) {
-            val restored = runCatching { restoreScriptLog() }.getOrDefault("")
-            if (restored.isNotBlank()) {
-                scope.launch(Dispatchers.Main) {
-                    // 别覆盖用户已经看到的新内容：只有还空着才填
-                    if (script.scriptLog.isBlank()) script.replaceLog(restored)
-                }
-            }
-        }
-    }
-
-    /** 把时间戳渲染成 MM-dd HH:mm，用本地时区 */
-    private fun formatClock(ts: Long): String =
-        java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault())
-            .format(java.util.Date(ts))
-
-    private var scriptJob: Job? = null
-
-    fun refreshScripts() {
-        script.bumpVersion()
-    }
-
-    /** 从界面手动运行：和模型的 script_run 走同一个解释器，行为一致 */
-    fun runScript(cfg: dev.jishu.agent.script.Script) {
-        if (script.runningScript != null) return
-        script.runningScript = cfg.name
-        val svc = A11yService.instance
-        if (svc == null) {
-            script.replaceLog("✗ 无障碍服务未连接。请到「能力 → 界面操作」里开启后再跑脚本。")
-            script.runningScript = null
-            return
-        }
-        script.replaceLog("开始执行「${cfg.name}」…")
-        scriptJob = scope.launch {
-            // 日志用 StringBuilder 累积 + 定时回主线程刷新。
-            //
-            // 原来是每一行都 `script.scriptLog = script.scriptLog + "\n" + line`：
-            // ① 每次拼接都复制整条已累积的日志，一千行日志就是 O(N²) 的字符拷贝；
-            // ② 每行都 scope.launch 一次主线程，解释器跑得越快，主线程消息队列压得越满；
-            // ③ 每一行都触发一次 Compose 重组，日志面板边滚边卡。
-            // 改成「解释器线程只管 append，每 80ms 最多回主线程刷一次」，
-            // 拼接是摊还 O(1)，主线程唤醒次数与行数解耦，重组次数也跟着降一个量级。
-            val logBuf = StringBuilder(script.scriptLog)
-            val logDirty = java.util.concurrent.atomic.AtomicBoolean(false)
-            fun flushLog() {
-                if (!logDirty.getAndSet(false)) return
-                script.replaceLog(synchronized(logBuf) { logBuf.toString() })
-            }
-            val flusher = scope.launch(Dispatchers.Main) {
-                while (isActive) {
-                    kotlinx.coroutines.delay(80)
-                    flushLog()
-                }
-            }
-            val runner = dev.jishu.agent.script.ScriptRunner(
-                actions = dev.jishu.agent.script.A11yScriptActions(svc),
-                shotDir = File(ctx.cacheDir, "script-shots"),
-                onLog = { line ->
-                    synchronized(logBuf) { logBuf.append('\n').append(line) }
-                    logDirty.set(true)
-                },
-            )
-            val result = withContext(Dispatchers.IO) { runner.run(cfg.body) }
-            withContext(Dispatchers.IO) {
-                scripts.recordRun(
-                    cfg.id,
-                    result.startsWith("✓"),
-                    result.lines().firstOrNull() ?: "",
-                    log = result,
-                )
-            }
-            flusher.cancel()
-            script.replaceLog(result)
-            script.finishRun()
-            refreshScripts()
-        }
-    }
-
-    fun clearScriptLog() {
-        script.replaceLog("")
-    }
-
-    fun stopScript() {
-        scriptJob?.cancel()
-        scriptJob = null
-        script.finishRun()
-        script.appendLog("（已手动停止）")
-    }
+    fun loadLastScriptLog() = script.loadLastScriptLog()
+    fun refreshScripts() = script.refreshScripts()
+    fun runScript(cfg: dev.jishu.agent.script.Script) = script.runScript(cfg)
+    fun clearScriptLog() = script.clearScriptLog()
+    fun stopScript() = script.stopScript()
 
     /** 审批倒计时（秒），已迁到 ApprovalState。 */
     /** 版本控制领域（重构第 4 块，见 GitState.kt）。 */
@@ -2613,57 +2324,13 @@ class AppState(val ctx: Context) {
     /** 让系统提示缓存失效：设置项（破甲开关、提示词条目）改完必须调用，否则要等重启才生效。 */
     fun invalidatePromptCache() = engine.invalidatePromptCache()
 
-    /* ---------------- 思考内容的中文翻译 ---------------- */
-
-    /** 原文 hash → 译文。译一次后缓存，重复展开不重复计费。 */
-    val reasoningZh = androidx.compose.runtime.mutableStateMapOf<String, String>()
-
-    /** 正在翻译中的原文 hash */
-    val reasoningTranslating = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
-
-    private fun zhKey(raw: String) = raw.hashCode().toString()
-
-    fun reasoningZhOf(raw: String): String? = reasoningZh[zhKey(raw)]
-
-    fun isTranslating(raw: String): Boolean = reasoningTranslating[zhKey(raw)] == true
-
-    /**
-     * 把一段英文思考译成中文。
-     *
-     * 只靠提示词不够：思考语言由模型自身决定，reasoning_content 不受
-     * 「用中文回答」完全控制。所以给一个显式入口，用户想看时再翻——
-     * 不自动翻，那会让每轮多一次计费请求。
-     */
-    fun translateReasoning(raw: String) {
-        val key = zhKey(raw)
-        if (raw.isBlank() || reasoningZh.containsKey(key) || reasoningTranslating[key] == true) return
-        reasoningTranslating[key] = true
-        scope.launch {
-            val out = runCatching {
-                val sb = StringBuilder()
-                val client = dev.jishu.agent.llm.OpenAiClient(prefs)
-                // 跟随本会话的模型：翻译是会话内的辅助请求，用别的厂商去翻自己的思考
-                // 既可能没有对应端点，也可能因为人设差异翻得跑偏
-                client.stream(
-                    listOf(
-                        dev.jishu.agent.core.ChatMessage(
-                            dev.jishu.agent.core.Role.SYSTEM,
-                            "你是翻译器。把用户给的这段模型思考内容译成简体中文，" +
-                                "保留代码、命令、路径、标识符原样，只输出译文，不要任何解释。"
-                        ),
-                        dev.jishu.agent.core.ChatMessage(dev.jishu.agent.core.Role.USER, raw),
-                    ),
-                    emptyList(),
-                    effectiveProfile(),
-                ).collect { ev ->
-                    if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
-                }
-                sb.toString().trim()
-            }.getOrElse { "翻译失败：${it.message?.take(60) ?: it.javaClass.simpleName}" }
-            reasoningZh[key] = out
-            reasoningTranslating.remove(key)
-        }
-    }
+    /** 推理翻译领域（拆分第二轮第 2 步，见 ReasoningState.kt）：逻辑已搬走，此处只转发。 */
+    val reasoning = ReasoningState(prefs, scope, profileProvider = { effectiveProfile() })
+    val reasoningZh get() = reasoning.reasoningZh
+    val reasoningTranslating get() = reasoning.reasoningTranslating
+    fun reasoningZhOf(raw: String): String? = reasoning.reasoningZhOf(raw)
+    fun isTranslating(raw: String): Boolean = reasoning.isTranslating(raw)
+    fun translateReasoning(raw: String) = reasoning.translateReasoning(raw)
 
     fun runtime(): AndroidToolRuntime = AndroidToolRuntime(
         File(ctx.filesDir.absolutePath), File(ctx.cacheDir.absolutePath), session.sessionId, ctx, prefs, repo
