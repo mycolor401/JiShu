@@ -240,8 +240,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                     else -> "无障碍未开启"
                 },
             subtitleColor = if (app.shell.a11yReady) TextDim else Warn,
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
@@ -1093,8 +1093,8 @@ private fun SkillViewDialog(name: String, onClose: () -> Unit, onDelete: () -> U
                 Text(
                     name,
                     color = TextMain,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Normal,
                     modifier = Modifier.weight(1f),
                 )
                 JChip("SKILL.md", TextSub, CardAlt)
@@ -1148,7 +1148,7 @@ private fun SkillNewDialog(onClose: () -> Unit, onSave: (String, String) -> Unit
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
-        title = { Text("新建技能", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("新建技能", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Normal) },
         text = {
             Column(
                 Modifier
@@ -1196,7 +1196,7 @@ private fun TeamModelRow(label: String, currentId: String, profiles: List<dev.ji
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = TextMain, fontSize = 13.sp)
+            Text(label, color = TextMain, fontSize = 15.sp)
             Text(
                 when {
                     cur == null -> "未指定 · 回退主对话当前模型"
@@ -1204,8 +1204,8 @@ private fun TeamModelRow(label: String, currentId: String, profiles: List<dev.ji
                     sub.isNotBlank() -> "${cur.name} · ${dev.jishu.agent.core.ModelName.short(sub, 26)}"
                     else -> "${cur.name}（${dev.jishu.agent.core.ModelName.short(cur.model, 26)}）"
                 },
-                color = if (cur != null) AccentDeep else TextDim,
-                fontSize = 11.sp,
+                color = TextDim,
+                fontSize = 12.sp,
             )
         }
         Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(18.dp))
@@ -1255,12 +1255,12 @@ private fun TeamTaskRow(task: TeamTask, app: AppState) {
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(task.title, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text(task.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
             TeamStatusChip(task.status)
         }
         Text(
             "${task.type} · 分支 ${task.branch} · 回退 ${task.retries}/${app.prefs.teamMaxRetries}",
-            color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp),
+            color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp),
         )
         if (task.result.isNotBlank()) {
             Text(
@@ -1330,12 +1330,12 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                         val sel = type == t
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (sel) Accent else CardAlt,
+                            color = if (sel) Line else CardAlt,
                             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { type = t },
                         ) {
                             Text(
-                                t, color = if (sel) Color.White else TextSub, fontSize = 11.sp,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                t, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             )
                         }
                     }
@@ -1353,12 +1353,12 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                             val sel = characterId == cid
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (sel) Accent else CardAlt,
+                                color = if (sel) Line else CardAlt,
                                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { characterId = cid },
                             ) {
                                 Text(
-                                    label, color = if (sel) Color.White else TextSub, fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    label, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 )
                             }
                         }

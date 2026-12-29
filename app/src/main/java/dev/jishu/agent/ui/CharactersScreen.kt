@@ -177,8 +177,8 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
         JHeader(
             title = "角色",
             subtitle = "${app.chars.characters.size} 个角色",
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             actions = {
@@ -312,7 +312,7 @@ fun CharacterDetailScreen(
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() }
-            Text("角色详情", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
+            Text("角色详情", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 10.dp))
             JButton("编辑", small = true, kind = JBtn.Secondary, onClick = onEdit)
             Spacer(Modifier.width(6.dp))
             JButton("删除", small = true, kind = JBtn.Danger) { confirmDel = true }
@@ -321,7 +321,7 @@ fun CharacterDetailScreen(
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 64.sp) }
             Spacer(Modifier.height(12.dp))
-            Text(c.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text(c.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal)
             val sub = buildString {
                 if (c.creator.isNotBlank()) append("作者 ${c.creator}")
                 if (c.characterVersion.isNotBlank()) { if (isNotEmpty()) append(" · "); append("v${c.characterVersion}") }
@@ -364,7 +364,7 @@ fun CharacterDetailScreen(
         if (greetings.isNotEmpty()) {
             JRawLabel("开场白")
             greetings.forEachIndexed { i, g ->
-                JCard(bg = if (i == picked) Line else Card, border = Color.Transparent, onClick = { picked = i }) {
+                JCard(bg = if (i == picked) Line else Card, onClick = { picked = i }) {
                     Text("开场白 ${i + 1}", color = if (i == picked) TextMain else TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     JHint(g.take(140))
                 }
@@ -435,7 +435,7 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JIconButton(Icons.Outlined.Close, "取消") { onClose() }
-            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
+            Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         JField("名称", name, { name = it }, placeholder = "必填")
         // 近似重复提示：只警示不阻断，避免同名角色/同一专家重复入库
@@ -525,7 +525,7 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() }
-            Text("我的人设", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 10.dp))
+            Text("我的人设", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         Spacer(Modifier.height(10.dp))
         JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")

@@ -447,8 +447,8 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
         JHeader(
             title = "虚拟屏",
             subtitle = "独立第二屏 · 不打断主屏",
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {

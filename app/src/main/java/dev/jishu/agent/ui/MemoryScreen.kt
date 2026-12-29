@@ -114,7 +114,7 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "记忆宫殿",
-                    color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold,
+                    color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Normal,
                     modifier = Modifier.weight(1f),
                 )
                 JChip("${entries.size} 条", TextSub, CardAlt)

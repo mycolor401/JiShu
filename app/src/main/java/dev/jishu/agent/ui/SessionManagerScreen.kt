@@ -111,8 +111,8 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
         JHeader(
             title = "会话管理",
             subtitle = summary,
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },

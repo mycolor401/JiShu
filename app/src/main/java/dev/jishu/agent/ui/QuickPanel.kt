@@ -311,22 +311,11 @@ fun QuickPanel(
                     Text(
                         "常用功能",
                         color = TextMain,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Normal,
                         modifier = Modifier.weight(1f),
                     )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = CardAlt,
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable(onClick = onClose),
-                    ) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Outlined.Close, "关闭常用功能", tint = TextSub, modifier = Modifier.size(16.dp))
-                        }
-                    }
+                    JIconButton(Icons.Outlined.Close, "关闭常用功能", bg = CardAlt) { onClose() }
                 }
                 Spacer(Modifier.height(10.dp))
 
@@ -366,44 +355,38 @@ private fun QuickRow(
     subtitle: String? = null,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = AccentSoft,
-            modifier = Modifier.size(32.dp),
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 4.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = AccentDeep, modifier = Modifier.size(17.dp))
-            }
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle != null) {
+            Icon(icon, null, tint = TextMain, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 Text(
-                    subtitle,
-                    color = TextDim,
-                    fontSize = 11.sp,
+                    title,
+                    color = TextMain,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 1.dp),
                 )
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        color = TextDim,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
+            Icon(Icons.Outlined.ChevronRight, null, tint = TextDim, modifier = Modifier.size(18.dp))
         }
-        Icon(Icons.Outlined.ChevronRight, null, tint = TextDim, modifier = Modifier.size(18.dp))
+        JDivider(Modifier.padding(start = 36.dp, end = 4.dp))
     }
 }

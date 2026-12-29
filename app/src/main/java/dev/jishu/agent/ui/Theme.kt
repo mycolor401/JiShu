@@ -282,8 +282,8 @@ fun JHeader(
                     Text(
                         subtitle,
                         color = subtitleColor,
-                        fontSize = 12.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         // 副标题拿剩余空间并吸收收缩：Row 里非 weight 的元素先按自然宽测量，

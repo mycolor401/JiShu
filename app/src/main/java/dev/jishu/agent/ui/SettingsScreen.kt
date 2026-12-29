@@ -430,8 +430,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 else -> "$cfgCount 个模型可用 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
             },
             subtitleColor = if (cfgCount == 0) Warn else TextDim,
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },

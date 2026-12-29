@@ -49,8 +49,8 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
         JHeader(
             title = "插件套件",
             subtitle = "把成套的技能和运行环境一次装齐",
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             modifier = Modifier
                 .align(Alignment.TopStart)

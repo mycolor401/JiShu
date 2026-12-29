@@ -101,8 +101,8 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
                 snap.runningCount > 0 -> AccentDeep
                 else -> TextDim
             },
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },

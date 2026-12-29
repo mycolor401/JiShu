@@ -71,8 +71,8 @@ fun TaskReviewScreen(state: AppState, onBack: () -> Unit) {
                 proj + " · " + br
             },
             subtitleColor = if (task == null) Warn else TextDim,
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = if (task == null) Warn else TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },

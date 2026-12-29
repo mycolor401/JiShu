@@ -216,8 +216,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JHeader(
             title = if (selecting) "已选 ${selected.size} 项" else "文件",
             subtitle = if (selecting) "长按切换勾选" else displayPath,
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleEllipsize = true,
             titleColor = TextMain,
             leading = {

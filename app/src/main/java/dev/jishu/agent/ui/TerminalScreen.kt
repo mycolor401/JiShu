@@ -170,8 +170,8 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
         JHeader(
             title = "终端",
             subtitle = "手动敲 shell 命令 · 日常直接跟机枢说就行",
-            titleSize = 22.sp,
-            titleWeight = FontWeight.Bold,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
         )
@@ -376,16 +376,13 @@ private fun RootCard(
     onToggle: (Boolean) -> Unit,
 ) {
     val available = rootOk != false
-    Surface(
-        color = Card,
-        shape = CardShape,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).offset(y = (-1).dp),
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).offset(y = (-1).dp),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
+        Column(Modifier.padding(horizontal = 4.dp, vertical = 11.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("以 root 身份执行", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    Text("以 root 身份执行", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal)
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         when (rootOk) {
                             null -> JChip("检测中…", TextDim, CardAlt)
