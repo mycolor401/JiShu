@@ -3,6 +3,7 @@ package dev.jishu.agent.ui
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,7 +38,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -439,57 +446,14 @@ fun QuickPanel(
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 4.dp),
                     )
+                    UsageMixBar(snap.todayPrompt, snap.todayCached, snap.todayCompletion)
                 }
 
                 Spacer(Modifier.height(10.dp))
 
-                /* ---- 近 7 天柱状趋势 ---- */
+                /* ---- 近 7 天趋势 ---- */
                 JFlatSection(title = "近 7 天") {
-                    val maxDay = daily.maxOfOrNull { it.second } ?: 0L
-                    Row(
-                        Modifier.fillMaxWidth().height(100.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        daily.forEachIndexed { i, pair ->
-                            val day = pair.first
-                            val v = pair.second
-                            val last = i == daily.lastIndex
-                            val frac = if (maxDay <= 0L) 0f else v.toFloat() / maxDay.toFloat()
-                            Column(
-                                Modifier.weight(1f),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Bottom,
-                            ) {
-                                Text(
-                                    if (v > 0L) formatTokens(v) else "",
-                                    color = if (last) AccentDeep else TextDim,
-                                    fontSize = 9.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Box(Modifier.height(62.dp), contentAlignment = Alignment.BottomCenter) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth(0.62f)
-                                            .height((62f * frac).coerceAtLeast(if (v > 0L) 6f else 2f).dp)
-                                            .background(
-                                                if (last) Accent else TextDim.copy(alpha = 0.35f),
-                                                RoundedCornerShape(4.dp),
-                                            ),
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    day.takeLast(5).replace("-", "/"),
-                                    color = if (last) TextMain else TextDim,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
+                    TrendAreaChart(daily)
                 }
 
                 /* ---- 按供应商 ---- */
@@ -497,8 +461,44 @@ fun QuickPanel(
                     if (vendorUsage.isEmpty()) {
                         JHint("还没有调用记录。发一条消息后，这里会按供应商和模型画出消耗图。")
                     } else {
+                        val totalAll = vendorUsage.sumOf { it.total }.coerceAtLeast(1L)
+                        val palette = listOf(Accent, AccentDeep, tintFor(2), tintFor(4), tintFor(1), TextDim.copy(alpha = 0.55f))
+                        val slices = buildList {
+                            vendorUsage.take(5).forEachIndexed { i, v ->
+                                add(DonutSlice(v.label, v.total, palette[i % palette.size]))
+                            }
+                            val rest = vendorUsage.drop(5).sumOf { it.total }
+                            if (rest > 0L) add(DonutSlice("其他", rest, palette[5 % palette.size]))
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            DonutChart(slices, formatTokens(totalAll), "累计")
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                slices.forEach { sl ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(8.dp).clip(RoundedCornerShape(999.dp)).background(sl.color))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            sl.label,
+                                            color = TextSub,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            "${sl.value * 100 / totalAll}%",
+                                            color = TextMain,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
                         val maxV = vendorUsage.maxOf { it.total }.coerceAtLeast(1L)
-                        vendorUsage.take(5).forEach { v ->
+                        vendorUsage.take(4).forEach { v ->
                             val cache = if (v.prompt > 0L) (v.cached * 100 / v.prompt).toInt() else -1
                             Column(Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -515,6 +515,7 @@ fun QuickPanel(
                                         color = TextMain,
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(start = 8.dp),
                                     )
                                 }
                                 Spacer(Modifier.height(5.dp))
@@ -576,6 +577,7 @@ fun QuickPanel(
                                         formatTokens(m.totalTokens),
                                         color = TextSub,
                                         fontSize = 12.5.sp,
+                                        modifier = Modifier.padding(start = 8.dp),
                                     )
                                 }
                                 Spacer(Modifier.height(4.dp))
@@ -754,3 +756,160 @@ private fun groupVendorBalances(profiles: List<ModelProfile>): List<VendorBalanc
 
 private fun hostOr(url: String): String =
     url.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').ifBlank { "未配置" }
+
+/* ---------------- 图形化小组件 ---------------- */
+
+private data class DonutSlice(val label: String, val value: Long, val color: Color)
+
+/** 近 7 天消耗面积折线：平滑曲线 + 渐变填充 + 末点高亮。 */
+@Composable
+private fun TrendAreaChart(daily: List<Pair<String, Long>>) {
+    val maxDay = daily.maxOfOrNull { it.second } ?: 0L
+    val accent = Accent
+    val grid = Line
+    val dim = TextDim
+    Column(Modifier.fillMaxWidth()) {
+        Canvas(Modifier.fillMaxWidth().height(104.dp)) {
+            val w = size.width
+            val h = size.height
+            val top = 18.dp.toPx()
+            val bottom = 8.dp.toPx()
+            val plotH = h - top - bottom
+            for (i in 0..2) {
+                val y = top + plotH * i / 2f
+                drawLine(grid.copy(alpha = 0.7f), Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
+            }
+            if (daily.isEmpty()) return@Canvas
+            val n = daily.size
+            val maxV = if (maxDay <= 0L) 1L else maxDay
+            fun px(i: Int): Float = if (n <= 1) w / 2f else w * i / (n - 1).toFloat()
+            fun py(v: Long): Float = top + plotH - (v.toFloat() / maxV.toFloat()) * plotH
+            val pts = daily.mapIndexed { i, pair -> Offset(px(i), py(pair.second)) }
+            val line = Path()
+            val fill = Path()
+            line.moveTo(pts.first().x, pts.first().y)
+            fill.moveTo(pts.first().x, h - bottom)
+            fill.lineTo(pts.first().x, pts.first().y)
+            for (i in 1 until pts.size) {
+                val p0 = pts[i - 1]
+                val p1 = pts[i]
+                val midX = (p0.x + p1.x) / 2f
+                line.cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+                fill.cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
+            fill.lineTo(pts.last().x, h - bottom)
+            fill.close()
+            drawPath(
+                fill,
+                Brush.verticalGradient(
+                    listOf(accent.copy(alpha = 0.26f), accent.copy(alpha = 0.02f)),
+                    startY = top,
+                    endY = h - bottom,
+                ),
+            )
+            drawPath(line, accent, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+            pts.forEachIndexed { i, pt ->
+                val last = i == pts.lastIndex
+                drawCircle(accent, radius = if (last) 4.5.dp.toPx() else 2.6.dp.toPx(), center = pt)
+                if (last) drawCircle(Color.White, radius = 1.8.dp.toPx(), center = pt)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            daily.forEachIndexed { i, pair ->
+                val last = i == daily.lastIndex
+                Text(
+                    pair.first.takeLast(5).replace("-", "/"),
+                    color = if (last) TextMain else dim,
+                    fontSize = 10.sp,
+                )
+            }
+        }
+        if (maxDay > 0L) {
+            Text(
+                "峰值 ${formatTokens(maxDay)} tokens",
+                color = dim,
+                fontSize = 11.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+}
+
+/** 今日消耗结构条：缓存命中 / 新增输入 / 输出 三段比例。 */
+@Composable
+private fun UsageMixBar(prompt: Long, cached: Long, completion: Long) {
+    if (prompt + completion <= 0L) return
+    val total = (prompt + completion).coerceAtLeast(1L)
+    val hit = cached.coerceIn(0L, prompt)
+    val cachedP = (hit.toFloat() / total).coerceIn(0f, 1f)
+    val uncachedP = ((prompt - hit).toFloat() / total).coerceIn(0f, 1f)
+    val outP = (completion.toFloat() / total).coerceIn(0f, 1f)
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(999.dp)),
+        ) {
+            if (cachedP > 0f) Box(Modifier.weight(cachedP).fillMaxHeight().background(Accent))
+            if (uncachedP > 0f) Box(Modifier.weight(uncachedP).fillMaxHeight().background(Accent.copy(alpha = 0.32f)))
+            if (outP > 0f) Box(Modifier.weight(outP).fillMaxHeight().background(TextMain.copy(alpha = 0.42f)))
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            MixLegend("缓存命中", Accent)
+            MixLegend("新增输入", Accent.copy(alpha = 0.32f))
+            MixLegend("输出", TextMain.copy(alpha = 0.42f))
+        }
+    }
+}
+
+@Composable
+private fun MixLegend(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(7.dp).clip(RoundedCornerShape(999.dp)).background(color))
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = TextDim, fontSize = 10.5.sp, maxLines = 1)
+    }
+}
+
+/** 环形占比图：中心放总量，弧段按占比切分。 */
+@Composable
+private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom: String) {
+    val track = Line.copy(alpha = 0.6f)
+    Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = 18.dp.toPx()
+            val r = (size.minDimension - stroke) / 2f
+            val c = Offset(size.width / 2f, size.height / 2f)
+            val arcSize = Size(r * 2f, r * 2f)
+            val topLeft = Offset(c.x - r, c.y - r)
+            drawArc(track, 0f, 360f, false, topLeft, arcSize, style = Stroke(stroke))
+            val total = slices.sumOf { it.value }.coerceAtLeast(1L)
+            var start = -90f
+            val gap = if (slices.size > 1) 2.5f else 0f
+            slices.forEach { sl ->
+                val sweep = (sl.value.toFloat() / total) * 360f
+                if (sweep > 0f) {
+                    val sw = (sweep - gap).coerceAtLeast(1f)
+                    drawArc(
+                        sl.color,
+                        start + gap / 2f,
+                        sw,
+                        false,
+                        topLeft,
+                        arcSize,
+                        style = Stroke(stroke, cap = StrokeCap.Butt),
+                    )
+                }
+                start += sweep
+            }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(centerTop, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(centerBottom, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 1.dp))
+        }
+    }
+}
