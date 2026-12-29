@@ -135,6 +135,63 @@ class PluginState(
             }
         }
     }
+
+    // ---------- 技能种子（拆分第二轮第 14 步自 AppState 搬入） ----------
+    // ---------- 技能种子 ----------
+
+    fun seedSkillsIfEmpty() {
+        val dir = File(ctx.filesDir, "skills")
+        dir.mkdirs()
+        // 种子只播一次：用户把内置技能删干净后重启，不该又被塞回来
+        val marker = File(ctx.filesDir, ".skills_seeded")
+        if (marker.exists()) return
+        if (dir.listFiles()?.isNotEmpty() == true) {
+            marker.createNewFile()
+            return
+        }
+        val seed = File(dir, "wechat-send")
+        seed.mkdirs()
+        File(seed, "SKILL.md").writeText(
+            """# 微信发消息
+
+## 用途
+在微信里给指定联系人发送一条消息。
+
+## 步骤
+1. `sh` 执行 `am start -n com.tencent.mm/.ui.LauncherUI`（或 `ui_action` open_app com.tencent.mm）。
+2. 等待 2 秒（`sh`: `sleep 2`），然后 `ui_dump` 看屏幕。
+3. 点「通讯录」：`ui_action` click_text 通讯录。
+4. 滚动查找联系人：`ui_dump`，若未出现则 `ui_action` swipe(x=540,y=1600,x2=540,y2=800) 后重试。
+5. 点联系人 → 点「发消息」→ `ui_action` input(text="要发的内容")。
+6. 点「发送」，再 `ui_dump` 确认消息气泡出现。
+
+## 注意
+- 发送属于不可撤销动作，执行前必须先向用户确认内容。
+- 微信版本差异大，控件文本可能是「发消息」或「聊天」，找不到就 dump 后按实际文本点。
+"""
+        )
+        val seed2 = File(dir, "device-diagnose")
+        seed2.mkdirs()
+        File(seed2, "SKILL.md").writeText(
+            """# 手机体检
+
+## 用途
+快速诊断设备状态：内存、存储、电量、温度、当前前台应用。
+
+## 步骤
+按顺序用 `sh`（root=true）执行：
+1. `cat /proc/meminfo | head -5`  —— 内存
+2. `df -h /data /storage/emulated` —— 存储
+3. `dumpsys battery | grep -E "level|temperature|status"` —— 电量与温度
+4. `dumpsys activity activities | grep mResumedActivity` —— 前台应用
+5. `top -b -n 1 -o %CPU | head -12` —— 最吃 CPU 的进程
+
+## 输出
+用表格总结，标出异常项（如可用内存 < 500MB、温度 > 45℃、存储 > 90%）。
+"""
+        )
+        marker.createNewFile()
+    }
 }
 
 /**

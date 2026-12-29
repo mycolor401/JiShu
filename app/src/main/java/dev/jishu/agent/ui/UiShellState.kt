@@ -1,8 +1,16 @@
 package dev.jishu.agent.ui
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.gui.A11yBootstrap
+import dev.jishu.agent.gui.A11yService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 界面壳状态（AppState 拆分第 8 块）：展开分区、切页请求、提示条、各类开关。
@@ -14,7 +22,11 @@ import androidx.compose.runtime.setValue
  * 设置页 Linux 分区的 6 个展开开关（envOpen*）拆分第二轮第 5 步已归位到这里，
  * AppState 留同名转发，SettingsScreen/App 的既有读写写法不变。
  */
-class UiShellState {
+class UiShellState(
+    private val ctx: Context,
+    private val prefs: Prefs,
+    private val scope: CoroutineScope,
+) {
 
     /** 设置页当前展开的分区 id（空=全收起） */
     var settingsOpen by mutableStateOf("")
@@ -152,5 +164,61 @@ class UiShellState {
     /** 递增配置版本，模型或思考等级改动后调用 */
     fun bumpConfigVersion() {
         configVersion += 1
+    }
+
+    // ---- 无障碍状态探测/自愈（拆分第二轮第 14 步自 AppState 搬入） ----
+    private var a11yProbing = false
+
+    /**
+     * 重查无障碍状态。
+     *
+     * 查到「未连接」不能就此下结论：从系统设置页返回、覆盖安装后，系统的已启用列表是立即更新的，
+     * 但本进程的 onServiceConnected 要晚几十到几百毫秒。这个窗口里界面显示「待连接」，
+     * 读起来就是「没开」——这是「有时候显示无障碍没开」的第二个成因（第一个见 A11yService.state）。
+     * 所以连探三次、每次隔 300ms，任一次连上立刻翻状态。
+     */
+    fun refreshA11y() {
+        val st = A11yService.state(ctx)
+        a11yEnabled = st != A11yService.State.OFF
+        a11yReady = st == A11yService.State.CONNECTED
+        if (a11yReady || a11yProbing) return
+        a11yProbing = true
+        scope.launch {
+            try {
+                repeat(3) {
+                    kotlinx.coroutines.delay(300)
+                    if (A11yService.ready(ctx)) {
+                        a11yReady = true
+                        a11yEnabled = true
+                        return@launch
+                    }
+                }
+                // 探测期间用户可能去设置页关掉了：以最终系统状态为准，不留过期的 true
+                val fin = A11yService.state(ctx)
+                a11yEnabled = fin != A11yService.State.OFF
+                a11yReady = fin == A11yService.State.CONNECTED
+            } finally {
+                a11yProbing = false
+            }
+        }
+    }
+
+    /**
+     * 放后台线程，等 3 秒确认结果；失败不吵用户（能力页仍然可以看到未开启状态）。
+     */
+    /* ---- git / github 开关与仓库就绪（拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发 ---- */
+    var gitEnabled: Boolean
+        get() = git.gitEnabled
+    fun healA11yOnStart() {
+        if (!prefs.autoHealA11y) return
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                runCatching { A11yBootstrap.healIfNeeded() }.getOrNull()
+            }
+            if (msg != null) {
+                refreshA11y()
+                notice = msg
+            }
+        }
     }
 }

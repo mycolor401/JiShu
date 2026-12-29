@@ -10,6 +10,10 @@ import dev.jishu.agent.core.encodeSessionBinding
 import dev.jishu.agent.core.resolveSessionProfile
 import dev.jishu.agent.store.SessionRepo
 import dev.jishu.agent.store.SessionUsage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 模型档案/用量领域（AppState 拆分第二轮第 6 步，见拆分方案 G 段）。
@@ -25,6 +29,7 @@ import dev.jishu.agent.store.SessionUsage
  */
 class ModelState(
     private val prefs: Prefs,
+    private val scope: CoroutineScope,
     private val repo: SessionRepo,
     private val sessionIdProvider: () -> Long,
     private val bumpConfigVersion: () -> Unit,
@@ -182,4 +187,11 @@ class ModelState(
     /** 拉某个端点的模型清单（设置页用：地址与 key 可以是还没保存的输入） */
     suspend fun fetchModels(baseUrl: String, apiKey: String): Result<List<String>> =
         dev.jishu.agent.llm.OpenAiClient(prefs).fetchModels(baseUrl, apiKey)
+
+    fun testConnection(onResult: (String) -> Unit) {
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { dev.jishu.agent.llm.OpenAiClient(prefs).testConnection() }
+            onResult(r)
+        }
+    }
 }
