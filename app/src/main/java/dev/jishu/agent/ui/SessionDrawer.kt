@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.SpaceDashboard
@@ -112,7 +113,7 @@ fun SessionDrawer(
     Box {
         ModalDrawerSheet(
             // 圆角和右侧「常用功能」面板一致（16dp）：两边是同一套东西，角上不能一个圆一个方
-            drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+            drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
             drawerContainerColor = Card,
             modifier = Modifier.width(312.dp),
         ) {
@@ -126,8 +127,9 @@ fun SessionDrawer(
                     Text(
                         "机枢",
                         color = TextMain,
-                        fontSize = 22.sp,
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.3.sp,
                         modifier = Modifier.weight(1f),
                     )
                     Surface(
@@ -152,29 +154,37 @@ fun SessionDrawer(
                 // 任务中枢：按需全屏页，这里给常驻入口 + 计数（原底栏角标）。
                 Surface(
                     color = if (badge > 0) AccentSoft else CardAlt,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(20.dp),
                     border = BorderStroke(1.dp, if (badge > 0) AccentLine else Color.Transparent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .clickable { onOpenHub() },
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
-                            Icons.Outlined.SpaceDashboard,
-                            null,
-                            tint = if (badge > 0) AccentDeep else TextSub,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(9.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (badge > 0) Accent else Card,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Outlined.SpaceDashboard,
+                                    null,
+                                    tint = if (badge > 0) Color.White else TextSub,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "任务中枢",
                                 color = if (badge > 0) AccentDeep else TextMain,
-                                fontSize = 14.sp,
+                                fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             Text(
@@ -185,10 +195,16 @@ fun SessionDrawer(
                                     if (isEmpty()) append("一切安静")
                                 },
                                 color = if (snap.needYouCount > 0) AccentDeep else TextDim,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 1.dp),
                             )
                         }
-                        Text("›", color = TextDim, fontSize = 16.sp)
+                        Icon(
+                            Icons.Filled.ChevronRight,
+                            null,
+                            tint = TextDim,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -244,16 +260,17 @@ fun SessionDrawer(
                             val active = s.id == state.session.sessionId
                             var menuOpen by remember(s.id) { mutableStateOf(false) }
                             Surface(
-                                color = if (active) AccentSoft else Color.Transparent,
-                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) AccentSoft else CardAlt.copy(alpha = 0.62f),
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, if (active) AccentLine else Color.Transparent),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp)),
+                                    .clip(RoundedCornerShape(18.dp)),
                             ) {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 10.dp, end = 0.dp, top = 2.dp, bottom = 2.dp),
+                                        .padding(start = 13.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(
@@ -266,15 +283,16 @@ fun SessionDrawer(
                                         Text(
                                             (if (s.pinned) "📌 " else "") + s.title.ifBlank { "未命名会话" },
                                             color = if (active) AccentDeep else TextMain,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条",
                                             color = TextDim,
-                                            fontSize = 11.sp,
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(top = 2.dp),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -338,37 +356,50 @@ fun SessionDrawer(
                 }
 
                 HorizontalDivider(color = Line.copy(alpha = 0.6f))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenManager() }
-                        .padding(horizontal = 8.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = CardAlt.copy(alpha = 0.62f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Outlined.Edit, null, tint = TextSub, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text("全屏会话管理", color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Text("›", color = TextDim, fontSize = 16.sp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onOpenManager() }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Edit, null, tint = TextSub, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text("全屏会话管理", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(19.dp))
+                    }
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenSettings() }
-                        .padding(horizontal = 8.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                Spacer(Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = CardAlt.copy(alpha = 0.62f),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Outlined.Tune, null, tint = TextSub, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(9.dp))
-                    Text(
-                        "管理中心",
-                        color = TextMain,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("›", color = TextDim, fontSize = 16.sp)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { onOpenSettings() }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.Tune, null, tint = TextSub, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "管理中心",
+                            color = TextMain,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(19.dp))
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
             }

@@ -135,7 +135,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                 top = with(density) { headerPx.toDp() } + 10.dp,
                 bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "search") {
                 JField("搜索会话", q, { q = it }, placeholder = "标题或聊天内容里的关键词", modifier = Modifier.fillMaxWidth())
@@ -175,30 +175,31 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                     var menuOpen by remember(s.id) { mutableStateOf(false) }
                     Surface(
                         color = if (active) AccentSoft else Card,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(22.dp),
                         border = BorderStroke(1.dp, if (active) AccentLine else Line),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(22.dp))
                             .clickable { pick(s.id) },
                     ) {
                         Row(
-                            Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
+                            Modifier.padding(start = 15.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     (if (s.pinned) "📌 " else "") + s.title.ifBlank { "未命名会话" },
                                     color = if (active) AccentDeep else TextMain,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     "${fmt.format(Date(s.updatedAt))} · ${s.messageCount} 条 · ${modelNameOf(s.modelProfile)}",
                                     color = TextDim,
-                                    fontSize = 11.sp,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(top = 2.dp),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

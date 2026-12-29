@@ -83,11 +83,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             titleWeight = FontWeight.SemiBold,
             titleEllipsize = true,
             titleColor = if (app.script.runningScript != null) AccentDeep else TextMain,
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
-                }
-            },
+            leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
                 JButton("新建", small = true, kind = JBtn.Secondary) {
                     seedBody = TEMPLATE

@@ -439,7 +439,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         }
                     }
                 },
-                shape = RoundedCornerShape(14.dp),
+                shape = FieldShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = AccentLine,
                     unfocusedBorderColor = Line,
@@ -478,13 +478,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                         .clickable { switchTab(key) },
                                 ) {
                                     Box(
-                                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 7.dp),
+                                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 9.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
                                             label,
                                             color = if (on) Color.White else TextSub,
-                                            fontSize = 13.sp,
+                                            fontSize = 13.5.sp,
                                             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                         )
@@ -538,22 +538,22 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     val selected = prof.id == activeId
                     Surface(
                         color = if (selected) AccentSoft else CardAlt,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(18.dp),
                         border = BorderStroke(1.dp, if (selected) AccentLine else Color.Transparent),
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable {
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable {
                             p.selectProfile(prof.id)
                             activeId = prof.id
                             testResult = ""
                         },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Surface(
                                 shape = CircleShape,
                                 color = if (selected) Accent else Color.White,
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(32.dp),
                             ) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(
@@ -572,7 +572,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                     Text(
                                         prof.name,
                                         color = if (selected) AccentDeep else TextMain,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -661,13 +661,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                             val beyond = cap != null && v != Thinking.OFF &&
                                 Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = if (on) AccentSoft else CardAlt,
                                 border = BorderStroke(
                                     1.dp,
                                     if (on) AccentLine else Color.Transparent,
                                 ),
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable {
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
                                     thinkLvl = v
                                     p.thinkingLevel = v
                                 },
@@ -2555,23 +2555,23 @@ private fun SettingSection(
                 // 图标与能力页 CapabilityCard 完全一致：36dp 圆角方块 + 19dp 图标，
                 // 展开时反色（主色底白图标），收起时浅色底深色图标，保证两页视觉统一。
                 Surface(
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (expanded) tint else tint.copy(alpha = 0.12f),
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(42.dp),
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
                             icon, null,
                             tint = if (expanded) Color.White else tint,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
-                Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
                     Text(
                         title,
                         color = if (warn) Warn else TextMain,
-                        fontSize = 15.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2579,11 +2579,11 @@ private fun SettingSection(
                     Text(
                         summary,
                         color = if (warn) Warn else TextDim,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
                 if (warn) {
@@ -2595,16 +2595,16 @@ private fun SettingSection(
                     if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                     null,
                     tint = TextDim,
-                    modifier = Modifier.size(20.dp),
+                    modifier = Modifier.size(22.dp),
                 )
             }
         }
 
         if (expanded) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
             Column(
                 Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 content = content,
             )
         }
@@ -2628,19 +2628,19 @@ private fun JumpSection(
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Surface(
-                shape = RoundedCornerShape(11.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = tint.copy(alpha = 0.12f),
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(42.dp),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
                 }
             }
-            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
                 Text(
                     title,
                     color = TextMain,
-                    fontSize = 15.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2648,18 +2648,18 @@ private fun JumpSection(
                 Text(
                     summary,
                     color = TextDim,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
+                    modifier = Modifier.padding(top = 3.dp),
                 )
             }
             Icon(
                 Icons.Outlined.ChevronRight,
                 null,
                 tint = TextDim,
-                modifier = Modifier.size(20.dp),
+                modifier = Modifier.size(22.dp),
             )
         }
     }

@@ -172,15 +172,7 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
             titleSize = 15.sp,
             titleWeight = FontWeight.SemiBold,
             titleColor = TextMain,
-            leading = {
-                androidx.compose.material3.IconButton(onClick = onBack) {
-                    Icon(
-                        Icons.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        tint = TextMain,
-                    )
-                }
-            },
+            leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
         )
 
         Box(Modifier.height(10.dp))

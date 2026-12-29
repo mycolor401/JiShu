@@ -319,7 +319,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             // 搜索框：默认收起，顶栏搜索图标点一下才展开；排序已移到顶栏图标，这里不再占一整行。
             if (searchOpen) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = CardAlt,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -420,7 +420,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(if (picked) AccentSoft else Card)
                         .combinedClickable(
                             onClick = {
@@ -444,7 +444,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         )
                         // 条目卡片再压一档：垂直 8→6、图标 30→26、行间距 7→6。
                         // 一屏能多看到两三条，翻目录少滑几次。
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 勾选框：用图标而不是 ☑/☐ 文字，和系统多选一致，也不受字体影响对齐
@@ -462,8 +462,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     // 换成同族线性图标，颜色按类型区分，文件夹统一用主色实心。
                     Box(
                         Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(7.dp))
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
                             .background(if (isDir) AccentSoft else CardAlt),
                         contentAlignment = Alignment.Center,
                     ) {

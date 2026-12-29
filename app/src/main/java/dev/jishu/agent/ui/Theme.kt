@@ -545,7 +545,7 @@ fun JField(
     fill: Color = CardAlt,
 ) {
     Column(modifier.fillMaxWidth()) {
-        Text(label, color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         OutlinedTextField(
             value = value,
             // 数字框在入口就过滤：只留数字与 k/m/万 倍率。
@@ -587,9 +587,9 @@ fun JChip(text: String, fg: Color, bg: Color, onClick: (() -> Unit)? = null) {
         Text(
             text,
             color = fg,
-            fontSize = 11.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
         )
     }
 }

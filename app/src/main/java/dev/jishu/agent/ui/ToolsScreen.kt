@@ -791,11 +791,11 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
             ) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("全部工具清单", color = TextMain, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("全部工具清单", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "模型能调用的每一个工具，含风险等级。没有隐藏能力",
-                            color = TextDim, fontSize = 10.5.sp,
-                            modifier = Modifier.padding(top = 2.dp),
+                            color = TextDim, fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 3.dp),
                         )
                     }
                     Icon(
@@ -905,33 +905,33 @@ private fun CapabilityCard(
             Row(
                 // 与设置页 SettingSection 的 pad=10dp 对齐：两页分区卡内边距差 4dp，
                 // 标题/图表位置一眼就能看出高低不齐（用户反馈「能力页卡大小和设置页有点不同」）。
-                Modifier.fillMaxWidth().clickable { onToggle() }.padding(10.dp),
+                Modifier.fillMaxWidth().clickable { onToggle() }.padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    shape = RoundedCornerShape(11.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = if (expanded) tint else tint.copy(alpha = 0.12f),
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(42.dp),
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
                             icon, null,
                             tint = if (expanded) Color.White else tint,
-                            modifier = Modifier.size(19.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
-                Column(Modifier.weight(1f).padding(start = 11.dp)) {
-                    Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     // 描述限一行：原来 2-4 行灰字占了卡片六成高度，
                     // 六张卡就是二十来行，扫读时反而看不出这页有哪些功能。
                     // 完整说明移到展开区顶部（见下方 expanded 分支）。
                     Text(
                         desc,
-                        color = TextDim, fontSize = 10.5.sp, lineHeight = 15.sp,
+                        color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
                         maxLines = if (expanded) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
                 Box(Modifier.width(6.dp))
@@ -939,7 +939,7 @@ private fun CapabilityCard(
                 Icon(
                     if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                     null, tint = TextDim,
-                    modifier = Modifier.padding(start = 4.dp).size(18.dp),
+                    modifier = Modifier.padding(start = 4.dp).size(22.dp),
                 )
             }
 
@@ -948,8 +948,8 @@ private fun CapabilityCard(
                 Column(
                     // 与设置页 SettingSection 展开区同值（10/8）：两页分区卡除了内边距，
                     // 展开后的横向缩进与行间距也要一致，否则并排看还是「不一样大」。
-                    Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     content = content,
                 )
             }

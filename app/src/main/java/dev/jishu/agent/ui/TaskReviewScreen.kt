@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -74,11 +75,7 @@ fun TaskReviewScreen(state: AppState, onBack: () -> Unit) {
             titleWeight = FontWeight.SemiBold,
             titleEllipsize = true,
             titleColor = if (task == null) Warn else TextMain,
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
-                }
-            },
+            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             actions = {
                 if (task != null) ReviewStatusChip(task.status)
             },
@@ -132,11 +129,11 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
     // 摘要区：任务信息 + 结果 + 冲突文件（超出高度在区内滚动）
     Surface(
         color = Card,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, Line),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 12.dp)) {
             Row(
                 Modifier.fillMaxWidth().clickable { summaryOpen = !summaryOpen },
                 verticalAlignment = Alignment.CenterVertically,
@@ -144,15 +141,16 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                 Text(
                     "任务信息 · " + task.title,
                     color = TextMain,
-                    fontSize = 13.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     if (summaryOpen) "收起 ▲" else "展开 ▼",
-                    color = TextDim,
-                    fontSize = 11.sp,
+                    color = AccentDeep,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                 )
             }
             if (summaryOpen) {
@@ -164,29 +162,29 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                         "状态 " + reviewStatusLabel(task.status) + " · 类型 " + task.type +
                             " · 重试 " + task.retries + "/" + state.prefs.teamMaxRetries,
                         color = TextSub,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
                     )
                     Text(
                         "模型 " + reviewModelLabel(state, task.modelId),
                         color = TextDim,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                     if (task.instruction.isNotBlank()) {
                         Text(
                             "指令",
                             color = TextDim,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = 7.dp),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 9.dp),
                         )
                         Text(
                             task.instruction,
                             color = TextSub,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
@@ -194,14 +192,14 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                         Text(
                             "结果",
                             color = TextDim,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(top = 7.dp),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 9.dp),
                         )
                         MdText(
                             task.result,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
@@ -252,9 +250,9 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
     // diff 主区域
     Surface(
         color = Card,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, Line),
-        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Box(Modifier.fillMaxSize()) {
             when {
@@ -280,9 +278,14 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
     }
 
     // 底部操作栏
-    Surface(color = Card, border = BorderStroke(1.dp, Line), modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        color = Card,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        border = BorderStroke(1.dp, Line),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

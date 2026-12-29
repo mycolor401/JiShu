@@ -449,16 +449,10 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             titleSize = 15.sp,
             titleWeight = FontWeight.SemiBold,
             titleColor = TextMain,
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
-                }
-            },
+            leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
                 if (info != null) {
-                    IconButton(onClick = { scope.launch { grab() } }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "刷新画面", tint = TextSub)
-                    }
+                    JIconButton(Icons.Filled.Refresh, "刷新画面") { scope.launch { grab() } }
                 }
             },
         )

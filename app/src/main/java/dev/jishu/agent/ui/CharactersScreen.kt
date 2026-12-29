@@ -280,7 +280,7 @@ fun CharacterDetailScreen(
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回", tint = TextMain) }
+            JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() }
             Text("角色详情", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
             Text("编辑", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable { onEdit() }.padding(6.dp))
             Text("删除", color = Danger, fontSize = 12.5.sp, modifier = Modifier.clickable { confirmDel = true }.padding(6.dp))
@@ -494,7 +494,7 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
     var text by remember { mutableStateOf(app.chars.persona) }
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Outlined.ArrowBack, "返回", tint = TextMain) }
+            JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() }
             Text("我的人设", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(start = 4.dp))
         }
         Spacer(Modifier.height(10.dp))
