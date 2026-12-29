@@ -553,7 +553,7 @@ private fun StreamMeta(state: AppState) {
         color = TextDim.copy(alpha = 0.85f),
         fontSize = 10.sp,
         textAlign = androidx.compose.ui.text.style.TextAlign.End,
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 2.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 10.dp),
     )
 }
 
@@ -739,7 +739,7 @@ internal fun MessageRow(
                 }
                 // 操作图标与时间并成一排，省掉单独一行
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().padding(end = 10.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -813,7 +813,7 @@ internal fun MessageRow(
             val showActions = m.text.isNotBlank() && !liveTail
             if (showActions || m.createdAt > 0L) {
                 Row(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().padding(end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showActions) {

@@ -147,8 +147,8 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JPill("全部", filter == 0) { filter = 0 }
-                    JPill("已归档", filter == 1) { filter = 1 }
+                    JPill("全部", filter == 0, { filter = 0 })
+                    JPill("已归档", filter == 1, { filter = 1 })
                     Spacer(Modifier.weight(1f))
                     // 只报当前筛选下的条数，避免「明明有 30 个却只显示 2 个」的困惑
                     Text("${list.size} 个", color = TextDim, fontSize = 11.sp)

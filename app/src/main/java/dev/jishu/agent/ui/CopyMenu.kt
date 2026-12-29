@@ -239,8 +239,8 @@ fun CopyLongPressBox(
     val winPos = remember { mutableStateOf(Offset.Zero) }
     // 本气泡内所有文本块的布局登记处（由文本块用 rememberTextHitTarget 登记）
     val hits = remember { TextHitRegistry() }
-    // 键盘开着才禁焦点（保键盘）；键盘没开就没东西可收，让它拿焦点换回原生拖动手柄
-    val kbOpen = LocalKeyboardOpen.current
+    // 焦点必须让给选区：SelectionManager 拿不到焦点时不画拖动手柄、不弹系统 ActionMode
+    // （实测：键盘开着时若禁焦点，长按只出高亮、既不弹工具条也拖不动）。
     // 系统自带的文字工具条（复制 / 全选 / 朗读 / 搜索…）：长按落空时把它收掉
     val toolbar = LocalTextToolbar.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -258,9 +258,6 @@ fun CopyLongPressBox(
                     }
                     // 拦住焦点引发的滚动：不然拿焦点（键盘没开时）会让列表跳一下
                     .bringIntoViewResponder(SwallowBringIntoView)
-                    // 键盘开着时不许抢焦点（抢了键盘就收）；键盘没开时让它拿焦点，
-                    // 才画得出原生拖动手柄；系统工具条与选区状态不依赖焦点
-                    .focusProperties { canFocus = !kbOpen }
                     // 只做一件事：长按超时后看落点是不是真的在文字上。
                     //  - 在字上：什么都不做，交给 SelectionContainer 原生选区 + 系统工具条；
                     //  - 在空白：系统手势也会「就近选一个词」并弹工具条，这里把它清掉。
