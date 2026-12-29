@@ -10,7 +10,8 @@ import androidx.compose.ui.unit.dp
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.Surface
 import io.github.suqi8.coui.kmp.basic.Text
-import io.github.suqi8.coui.kmp.theme.COUlTheme
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.ThemeController
 
 /**
  * COUI 2.3.0 编译验证探针：只验证工具链 / 依赖 / API 能编译通过，暂未接入任何页面。

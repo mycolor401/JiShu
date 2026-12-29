@@ -1253,7 +1253,7 @@ class SessionRepo(context: Context) {
             w.execSQL(
                 """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
                    VALUES(?,?,?,?,?,?)""",
-                arrayOf(sessionId, userMsgId, content, reasoning, model, createdAt)
+                arrayOf<Any>(sessionId, userMsgId, content, reasoning, model, createdAt)
             )
             w.setTransactionSuccessful()
         } finally {
@@ -1361,7 +1361,7 @@ class SessionRepo(context: Context) {
             w.execSQL(
                 """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
                    VALUES(?,?,?,?,?,?)""",
-                arrayOf(sessionId, userMsgId, curContent, curReasoning, curModel, curCreatedAt)
+                arrayOf<Any>(sessionId, userMsgId, curContent, curReasoning, curModel, curCreatedAt)
             )
             // 目标版内容写回 messages 行：模型下一轮读到的就是这一版。
             // created_at 也必须换回目标版的时间——版本位置是按创建时间算出来的，
@@ -1832,7 +1832,7 @@ class SessionRepo(context: Context) {
                         w.execSQL(
                             """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
                                VALUES(?,?,?,?,?,?)""",
-                            arrayOf(
+                            arrayOf<Any>(
                                 newId, newUserMsgId, c.getString(1) ?: "", c.getString(2) ?: "",
                                 c.getString(3) ?: "", c.getLong(4),
                             )
