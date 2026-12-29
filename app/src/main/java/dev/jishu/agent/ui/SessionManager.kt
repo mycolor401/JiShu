@@ -89,7 +89,7 @@ class SessionManager(
     fun isEphemeralId(sid: Long): Boolean = sid > 0L && ephemeralIds.contains(sid)
 
     /** 新建临时对话：不进历史、不写记忆、不建 git 分支，离开即删。 */
-    fun newEphemeralSession() = createAndOpenSession(ephemeral = true)
+    fun newEphemeralSession(): Unit = createAndOpenSession(ephemeral = true)
 
     /**
      * 离开临时会话：取消它的回合、清待发队列、删库并提示。
@@ -122,7 +122,7 @@ class SessionManager(
         shell.notice = "临时对话已删除"
     }
 
-    fun newSession() = createAndOpenSession(ephemeral = false)
+    fun newSession(): Unit = createAndOpenSession(ephemeral = false)
 
     /** 新建普通/临时会话的共用实现。临时会话不进历史、不建 git 分支、离开即删。 */
     fun createAndOpenSession(ephemeral: Boolean) {
@@ -156,7 +156,7 @@ class SessionManager(
         // 新会话确实是空的，该显示空会话引导。若沿用上一次的 loading=true，
         // 界面会停在「既没消息也不显示引导」的空白状态。
         session.setLoading(false)
-        reloadTasks()
+        session.reloadTasks()
         // 放行表按会话分桶（AgentEngine.allowedBySession）：新会话是一张空表，
         // 不必也不该清全局——并行会话里别人的放行不能被新建会话清掉。
         refreshSessions()
@@ -244,7 +244,7 @@ class SessionManager(
          * A 的回合结束时用户已经切到 B，drainPending 按 sid 校验后直接返回，
          * 那条就一直躺在 A 的队列里。切回 A 时在这里把它接上。
          */
-        reload(afterLoad = {
+        session.reload(afterLoad = {
             val cur = session.sessionId
             if (cur == id && runningJobProvider(cur)?.isActive != true && pendingNotEmpty(cur)) {
                 drainPending(cur)
@@ -280,7 +280,7 @@ class SessionManager(
         refreshSessionModel()
         session.replaceMessages(emptyList())
         session.setLoading(true)
-        reload()
+        session.reload()
         refreshSessions()
         refreshGitStatus()
         // 开始对话后切回对话页：否则界面还停在角色页(从能力→角色进来的)，
@@ -480,7 +480,7 @@ class SessionManager(
         dev.jishu.agent.core.sessionTitleFrom(raw)
 
     /** 同步当前会话的角色显示名（切会话/新建/绑定/解绑后调用）。 */
-    private fun syncSessionCharacterName() {
+    fun syncSessionCharacterName() {
         val id = engine.currentCharacterId
         sessionCharacterName = if (id.isBlank()) "" else chars.characters.firstOrNull { it.id == id }?.name ?: ""
     }

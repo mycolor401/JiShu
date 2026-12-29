@@ -151,7 +151,7 @@ class EnvState(
 
     /* ---------------- 可选工具一键装（模块二） ---------------- */
 
-    fun checkEnvTool(tool: EnvToolItem) = runEnvToolCmd(tool, tool.checkCmd, install = false)
+    fun checkEnvTool(tool: EnvToolItem): Unit = runEnvToolCmd(tool, tool.checkCmd, install = false)
 
     fun installEnvTool(tool: EnvToolItem) {
         val cmd = if (tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd

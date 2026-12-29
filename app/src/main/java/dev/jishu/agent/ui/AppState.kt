@@ -262,11 +262,11 @@ class AppState(val ctx: Context) {
     /** 主题/玻璃领域（拆分第二轮第 1 步，见 ThemeState.kt）：逻辑已搬走，此处只转发。 */
     val theme = ThemeState(prefs)
     val themeConfig: ThemeConfig get() = theme.themeConfig
-    fun applyThemeConfig(cfg: ThemeConfig) = theme.applyThemeConfig(cfg)
+    fun applyThemeConfig(cfg: ThemeConfig): Unit = theme.applyThemeConfig(cfg)
     val glassCfg: dev.jishu.agent.core.GlassCfg get() = theme.glassCfg
-    fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg) = theme.applyGlass(cfg)
+    fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg): Unit = theme.applyGlass(cfg)
     val customThemePreset: String get() = theme.customThemePreset
-    fun saveCustomThemePreset() = theme.saveCustomThemePreset()
+    fun saveCustomThemePreset(): Unit = theme.saveCustomThemePreset()
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
 
@@ -282,9 +282,9 @@ class AppState(val ctx: Context) {
     /** 环境域只读快照，供 UI 直接读取（不与 AppState 内部同名的私有转发冲突） */
     val envUi: EnvState get() = env
 
-    fun checkEnvTool(tool: EnvToolItem) = env.checkEnvTool(tool)
+    fun checkEnvTool(tool: EnvToolItem): Unit = env.checkEnvTool(tool)
 
-    fun installEnvTool(tool: EnvToolItem) = env.installEnvTool(tool)
+    fun installEnvTool(tool: EnvToolItem): Unit = env.installEnvTool(tool)
 
     /**
      * 同步装一个环境工具（实现已搬入 EnvState）：供插件套件装配用，
@@ -300,11 +300,11 @@ class AppState(val ctx: Context) {
 
     /** 在线搭建构建工具的实时步骤，已迁到 EnvState。 */
 
-    fun setupBuildEnv() = env.setupBuildEnv()
+    fun setupBuildEnv(): Unit = env.setupBuildEnv()
 
     /* ---------------- apt 一键换源（Ubuntu/Debian/Kali） ---------------- */
 
-    fun aptMirror(mirrorId: String) = env.aptMirror(mirrorId)
+    fun aptMirror(mirrorId: String): Unit = env.aptMirror(mirrorId)
 
     /* ---------------- 角色卡（模块四） ---------------- */
 
@@ -315,7 +315,7 @@ class AppState(val ctx: Context) {
     fun activeCharacter(): CharacterCard? = chars.activeCharacter()
 
     /** 旧预设迁移已搬入 CharacterState（拆分第二轮第 3 步），此处只转发（冷启动 init 调用）。 */
-    private fun migrateLegacyPresets() = chars.migrateLegacyPresets()
+    private fun migrateLegacyPresets(): Unit = chars.migrateLegacyPresets()
 
     /* ---------------- 我的人设（user chars.persona） ---------------- */
 
@@ -332,7 +332,7 @@ class AppState(val ctx: Context) {
     val plugin = PluginState(ctx, prefs, scope, runtimeProvider = { runtime() }, setupBuildEnv = { setupBuildEnv() }, installEnvToolSync = { installEnvToolSync(it) })
 
     fun installedSkillNames(): Set<String> = plugin.installedSkillNames()
-    fun installBundle(bundle: PluginBundle) = plugin.installBundle(bundle)
+    fun installBundle(bundle: PluginBundle): Unit = plugin.installBundle(bundle)
 
 
     /**
@@ -345,21 +345,21 @@ class AppState(val ctx: Context) {
         bumpConfigVersion = { shell.bumpConfigVersion() },
         refreshSessions = { refreshSessions() },
     )
-    fun switchSessionModel(id: String, model: String = "") = modelState.switchSessionModel(id, model)
-    fun switchGlobalModel(id: String) = modelState.switchGlobalModel(id)
+    fun switchSessionModel(id: String, model: String = ""): Unit = modelState.switchSessionModel(id, model)
+    fun switchGlobalModel(id: String): Unit = modelState.switchGlobalModel(id)
     fun clearProfileBindings(profileId: String): Int = modelState.clearProfileBindings(profileId)
     var sessionModelId: String
         get() = modelState.sessionModelId
         private set(v) { modelState.sessionModelId = v }
-    private fun refreshSessionModel() = modelState.refreshSessionModel()
+    private fun refreshSessionModel(): Unit = modelState.refreshSessionModel()
     var sessionUsage: SessionUsage
         get() = modelState.sessionUsage
         private set(v) { modelState.sessionUsage = v }
-    fun refreshSessionUsage() = modelState.refreshSessionUsage()
+    fun refreshSessionUsage(): Unit = modelState.refreshSessionUsage()
     fun sessionCost(): Double? = modelState.sessionCost()
     fun effectiveProfile(): ModelProfile = modelState.effectiveProfile()
     fun currentModelName(): String = modelState.currentModelName()
-    fun setThinkingLevel(level: String) = modelState.setThinkingLevel(level)
+    fun setThinkingLevel(level: String): Unit = modelState.setThinkingLevel(level)
     suspend fun fetchModels(baseUrl: String, apiKey: String): Result<List<String>> =
         modelState.fetchModels(baseUrl, apiKey)
 
@@ -456,12 +456,12 @@ class AppState(val ctx: Context) {
     var teamConflict: TeamState.TeamConflict?
         get() = team.teamConflict
         private set(v) { team.teamConflict = v }
-    fun refreshTeamTasks() = team.refreshTeamTasks()
+    fun refreshTeamTasks(): Unit = team.refreshTeamTasks()
     suspend fun teamDispatch(goal: String, specs: List<TeamTaskSpec>): String =
         team.teamDispatch(goal, specs)
     fun dispatchTeamFromUi(goal: String, specs: List<TeamTaskSpec>) =
         team.dispatchTeamFromUi(goal, specs)
-    fun mergeTeamTask(id: String) = team.mergeTeamTask(id)
+    fun mergeTeamTask(id: String): Unit = team.mergeTeamTask(id)
     fun loadTaskDiff(projectDir: String, branch: String, cb: (String) -> Unit) =
         team.loadTaskDiff(projectDir, branch, cb)
     fun loadTaskDiffText(projectDir: String, branch: String, cb: (String) -> Unit) =
@@ -472,9 +472,9 @@ class AppState(val ctx: Context) {
         team.loadConflictStages(projectDir, file, cb)
     fun resolveConflict(file: String, side: String, done: () -> Unit) =
         team.resolveConflict(file, side, done)
-    fun reworkTeamTask(id: String) = team.reworkTeamTask(id)
-    fun stopTeamTask(id: String) = team.stopTeamTask(id)
-    fun deleteTeamTask(id: String) = team.deleteTeamTask(id)
+    fun reworkTeamTask(id: String): Unit = team.reworkTeamTask(id)
+    fun stopTeamTask(id: String): Unit = team.stopTeamTask(id)
+    fun deleteTeamTask(id: String): Unit = team.deleteTeamTask(id)
 
     /** 会话内容领域（重构第 9 块，见 SessionState.kt；第 10 步起含 reload/任务逻辑）。 */
     val session = SessionState(
@@ -564,7 +564,9 @@ class AppState(val ctx: Context) {
     val turn: TurnState get() = turnFor(session.sessionId)
 
     /** 会话加载中标志已随 reload 搬入 SessionState（拆分第二轮第 10 步），此处只转发。 */
-    val loading: Boolean get() = session.loading
+    var loading: Boolean
+        get() = session.loading
+        set(v) { session.loading = v }
 
     /** 会话管理领域（拆分第二轮第 11 步，见 SessionManager.kt）：逻辑已搬走，此处只转发。 */
     val sessionManager = SessionManager(
@@ -590,6 +592,8 @@ class AppState(val ctx: Context) {
     )
     val sessionMetas: List<SessionMeta> get() = sessionManager.sessionMetas
     val sessionCharacterName: String get() = sessionManager.sessionCharacterName
+    private fun syncSessionCharacterName(): Unit = sessionManager.syncSessionCharacterName()
+    private fun isPinnedSession(sid: Long): Boolean = hub.isPinnedSession(sid)
 
     /** 审批与追问领域（重构第 7 块，见 ApprovalState.kt）。 */
     val approvalState = ApprovalState(scope)
@@ -628,27 +632,27 @@ class AppState(val ctx: Context) {
     var speakingText: String
         get() = ttsState.speakingText
         set(value) { ttsState.speakingText = value }
-    fun toggleSpeak(text: String) = ttsState.toggleSpeak(text)
-    fun stopSpeaking() = ttsState.stopSpeaking()
+    fun toggleSpeak(text: String): Unit = ttsState.toggleSpeak(text)
+    fun stopSpeaking(): Unit = ttsState.stopSpeaking()
 
-    fun newEphemeralSession() = sessionManager.newEphemeralSession()
-    private fun leaveEphemeralIfNeeded(leaving: Long) = sessionManager.leaveEphemeralIfNeeded(leaving)
+    fun newEphemeralSession(): Unit = sessionManager.newEphemeralSession()
+    private fun leaveEphemeralIfNeeded(leaving: Long): Unit = sessionManager.leaveEphemeralIfNeeded(leaving)
 
-    fun openDocReader(text: String, messageIndex: Int = -1) = hub.openDocReader(text, messageIndex)
+    fun openDocReader(text: String, messageIndex: Int = -1): Unit = hub.openDocReader(text, messageIndex)
     fun sendDocAnnotations(req: dev.jishu.agent.core.DocRequest, annotations: List<dev.jishu.agent.core.Annotation>) =
         hub.sendDocAnnotations(req, annotations)
-    fun openTaskReview(taskId: String) = hub.openTaskReview(taskId)
+    fun openTaskReview(taskId: String): Unit = hub.openTaskReview(taskId)
     fun titleOf(sid: Long): String = hub.titleOf(sid)
-    fun openSessionFromHub(sid: Long) = hub.openSessionFromHub(sid)
-    fun openTeamBoard(taskId: String = "") = hub.openTeamBoard(taskId)
-    fun openFromNotification(sessionId: Long, teamId: String) = hub.openFromNotification(sessionId, teamId)
+    fun openSessionFromHub(sid: Long): Unit = hub.openSessionFromHub(sid)
+    fun openTeamBoard(taskId: String = ""): Unit = hub.openTeamBoard(taskId)
+    fun openFromNotification(sessionId: Long, teamId: String): Unit = hub.openFromNotification(sessionId, teamId)
     fun hubInput(): dev.jishu.agent.core.HubInput = hub.hubInput()
     fun hubSnapshot(): dev.jishu.agent.core.HubSnapshot = hub.hubSnapshot()
     fun hubBadgeCount(): Int = hub.hubBadgeCount()
-    private fun recordFinish(s: dev.jishu.agent.core.FinishSnap) = hub.recordFinish(s)
-    private fun notifyTeamStatus(taskId: String, status: String) = hub.notifyTeamStatus(taskId, status)
-    private fun cancelTeamNotify(taskId: String, status: String) = hub.cancelTeamNotify(taskId, status)
-    fun acceptShare(text: String, uris: List<android.net.Uri>) = hub.acceptShare(text, uris)
+    private fun recordFinish(s: dev.jishu.agent.core.FinishSnap): Unit = hub.recordFinish(s)
+    private fun notifyTeamStatus(taskId: String, status: String): Unit = hub.notifyTeamStatus(taskId, status)
+    private fun cancelTeamNotify(taskId: String, status: String): Unit = hub.cancelTeamNotify(taskId, status)
+    fun acceptShare(text: String, uris: List<android.net.Uri>): Unit = hub.acceptShare(text, uris)
 
     /* ---------------- 脚本库 ---------------- */
 
@@ -669,11 +673,11 @@ class AppState(val ctx: Context) {
      * 脚本攒到几十个时首帧会明显发顿。日志晚几十毫秒出现毫无影响。
      */
 
-    fun loadLastScriptLog() = script.loadLastScriptLog()
-    fun refreshScripts() = script.refreshScripts()
-    fun runScript(cfg: dev.jishu.agent.script.Script) = script.runScript(cfg)
-    fun clearScriptLog() = script.clearScriptLog()
-    fun stopScript() = script.stopScript()
+    fun loadLastScriptLog(): Unit = script.loadLastScriptLog()
+    fun refreshScripts(): Unit = script.refreshScripts()
+    fun runScript(cfg: dev.jishu.agent.script.Script): Unit = script.runScript(cfg)
+    fun clearScriptLog(): Unit = script.clearScriptLog()
+    fun stopScript(): Unit = script.stopScript()
 
     /** 审批倒计时（秒），已迁到 ApprovalState。 */
     /** 版本控制领域（重构第 4 块 + 拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发。 */
@@ -1181,12 +1185,12 @@ class AppState(val ctx: Context) {
     var githubEnabled: Boolean
         get() = git.githubEnabled
         private set(v) { git.githubEnabled = v }
-    fun applyGitEnabled(on: Boolean) = git.applyGitEnabled(on)
-    fun applyGithubEnabled(on: Boolean) = git.applyGithubEnabled(on)
-    private fun ensureProjectInited() = git.ensureProjectInited()
+    fun applyGitEnabled(on: Boolean): Unit = git.applyGitEnabled(on)
+    fun applyGithubEnabled(on: Boolean): Unit = git.applyGithubEnabled(on)
+    private fun ensureProjectInited(): Unit = git.ensureProjectInited()
     private fun ensureProjectGit(project: String): Boolean = git.ensureProjectGit(project)
     private fun worktreePathFor(project: String, branch: String): String = git.worktreePathFor(project, branch)
-    private fun prepareBranchWorkspace(sessionId: Long) = git.prepareBranchWorkspace(sessionId)
+    private fun prepareBranchWorkspace(sessionId: Long): Unit = git.prepareBranchWorkspace(sessionId)
 
     fun healA11yOnStart() {
         if (!prefs.autoHealA11y) return
@@ -1205,7 +1209,7 @@ class AppState(val ctx: Context) {
     // balanceSupported() / refreshBalance() 已随字段一起搬到 BalanceState.kt
 
     /** 让系统提示缓存失效：设置项（破甲开关、提示词条目）改完必须调用，否则要等重启才生效。 */
-    fun invalidatePromptCache() = engine.invalidatePromptCache()
+    fun invalidatePromptCache(): Unit = engine.invalidatePromptCache()
 
     /** 推理翻译领域（拆分第二轮第 2 步，见 ReasoningState.kt）：逻辑已搬走，此处只转发。 */
     val reasoning = ReasoningState(prefs, scope, profileProvider = { effectiveProfile() })
@@ -1213,44 +1217,44 @@ class AppState(val ctx: Context) {
     val reasoningTranslating get() = reasoning.reasoningTranslating
     fun reasoningZhOf(raw: String): String? = reasoning.reasoningZhOf(raw)
     fun isTranslating(raw: String): Boolean = reasoning.isTranslating(raw)
-    fun translateReasoning(raw: String) = reasoning.translateReasoning(raw)
+    fun translateReasoning(raw: String): Unit = reasoning.translateReasoning(raw)
 
     fun runtime(): AndroidToolRuntime = session.runtime()
     fun reload(afterLoad: (() -> Unit)? = null) = session.reload(afterLoad)
-    fun reloadTasks() = session.reloadTasks()
-    fun cancelTask(taskId: Long) = session.cancelTask(taskId)
-    fun retryTask(taskId: Long) = session.retryTask(taskId)
-    fun clearFinishedTasks() = session.clearFinishedTasks()
-    fun deleteTask(taskId: Long) = session.deleteTask(taskId)
-    fun addFutureTask(title: String) = session.addFutureTask(title)
-    fun setStepState(taskId: Long, index: Int, state: StepState) = session.setStepState(taskId, index, state)
+    fun reloadTasks(): Unit = session.reloadTasks()
+    fun cancelTask(taskId: Long): Unit = session.cancelTask(taskId)
+    fun retryTask(taskId: Long): Unit = session.retryTask(taskId)
+    fun clearFinishedTasks(): Unit = session.clearFinishedTasks()
+    fun deleteTask(taskId: Long): Unit = session.deleteTask(taskId)
+    fun addFutureTask(title: String): Unit = session.addFutureTask(title)
+    fun setStepState(taskId: Long, index: Int, state: StepState): Unit = session.setStepState(taskId, index, state)
 
-    fun newSession() = sessionManager.newSession()
-    fun switchSession(id: Long) = sessionManager.switchSession(id)
-    fun openCharacterSession(roleId: String) = sessionManager.openCharacterSession(roleId)
-    fun refreshSessions() = sessionManager.refreshSessions()
+    fun newSession(): Unit = sessionManager.newSession()
+    fun switchSession(id: Long): Unit = sessionManager.switchSession(id)
+    fun openCharacterSession(roleId: String): Unit = sessionManager.openCharacterSession(roleId)
+    fun refreshSessions(): Unit = sessionManager.refreshSessions()
     fun sessions(): List<SessionMeta> = sessionManager.sessions()
-    private fun autoTitleFromFirstUser(sid: Long) = sessionManager.autoTitleFromFirstUser(sid)
-    private fun autoExtractMemory(sid: Long) = sessionManager.autoExtractMemory(sid)
+    private fun autoTitleFromFirstUser(sid: Long): Unit = sessionManager.autoTitleFromFirstUser(sid)
+    private fun autoExtractMemory(sid: Long): Unit = sessionManager.autoExtractMemory(sid)
     val memoryVersion: Int get() = sessionManager.memoryVersion
-    fun bumpMemoryVersion() = sessionManager.bumpMemoryVersion()
+    fun bumpMemoryVersion(): Unit = sessionManager.bumpMemoryVersion()
     fun renameSession(id: Long, title: String): Boolean = sessionManager.renameSession(id, title)
-    fun setSessionPinned(id: Long, pinned: Boolean) = sessionManager.setSessionPinned(id, pinned)
-    fun setSessionArchived(id: Long, archived: Boolean) = sessionManager.setSessionArchived(id, archived)
-    fun bindSessionCharacter(roleId: String) = sessionManager.bindSessionCharacter(roleId)
-    fun bindSessionCharacterById(sessionId: Long, roleId: String) = sessionManager.bindSessionCharacterById(sessionId, roleId)
-    fun unbindSessionCharacter() = sessionManager.unbindSessionCharacter()
+    fun setSessionPinned(id: Long, pinned: Boolean): Unit = sessionManager.setSessionPinned(id, pinned)
+    fun setSessionArchived(id: Long, archived: Boolean): Unit = sessionManager.setSessionArchived(id, archived)
+    fun bindSessionCharacter(roleId: String): Unit = sessionManager.bindSessionCharacter(roleId)
+    fun bindSessionCharacterById(sessionId: Long, roleId: String): Unit = sessionManager.bindSessionCharacterById(sessionId, roleId)
+    fun unbindSessionCharacter(): Unit = sessionManager.unbindSessionCharacter()
     fun searchSessions(q: String): List<dev.jishu.agent.store.SessionHit> = sessionManager.searchSessions(q)
-    fun exportSession(id: Long) = sessionManager.exportSession(id)
-    fun exportEvalReport() = sessionManager.exportEvalReport()
-    fun exportEngineLog() = sessionManager.exportEngineLog()
+    fun exportSession(id: Long): Unit = sessionManager.exportSession(id)
+    fun exportEvalReport(): Unit = sessionManager.exportEvalReport()
+    fun exportEngineLog(): Unit = sessionManager.exportEngineLog()
     /* ---- git 清理/状态/合并/回滚（拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发 ---- */
-    private fun cleanupSessionGit(sessionId: Long) = git.cleanupSessionGit(sessionId)
-    fun refreshGitStatus() = git.refreshGitStatus()
+    private fun cleanupSessionGit(sessionId: Long): Unit = git.cleanupSessionGit(sessionId)
+    fun refreshGitStatus(): Unit = git.refreshGitStatus()
     fun gitLog(): List<Pair<String, String>> = git.gitLog()
-    fun mergeCurrentToMain() = git.mergeCurrentToMain()
-    fun rollbackTo(commit: String) = git.rollbackTo(commit)
-    fun removeSession(id: Long) = sessionManager.removeSession(id)
+    fun mergeCurrentToMain(): Unit = git.mergeCurrentToMain()
+    fun rollbackTo(commit: String): Unit = git.rollbackTo(commit)
+    fun removeSession(id: Long): Unit = sessionManager.removeSession(id)
 
     fun clearAlwaysAllow() {
         prefs.clearAlwaysAllow()
@@ -1361,8 +1365,8 @@ class AppState(val ctx: Context) {
     // 这里保留同名的私有转发，让下面 30 多处调用点不用改写法。
     private fun appendStream(text: String, reasoning: Boolean, t: TurnState = turn) =
         t.appendStream(text, reasoning)
-    private fun flushStream(t: TurnState = turn) = t.flushStream()
-    private fun resetStream(t: TurnState = turn) = t.resetStream()
+    private fun flushStream(t: TurnState = turn): Unit = t.flushStream()
+    private fun resetStream(t: TurnState = turn): Unit = t.resetStream()
 
     /**
      * 引擎事件统一处理：send 与 regenerate 共用，避免两条路径行为不一致。

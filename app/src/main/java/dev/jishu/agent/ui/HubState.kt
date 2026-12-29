@@ -100,7 +100,7 @@ class HubState(
         return t?.takeIf { it.isNotBlank() } ?: "未命名会话"
     }
 
-    private fun isPinnedSession(sid: Long): Boolean =
+    fun isPinnedSession(sid: Long): Boolean =
         sessionMetasProvider().firstOrNull { it.id == sid }?.pinned == true
 
     /** 从中枢 / 通知打开某个会话：切会话并回到对话页 */
@@ -195,7 +195,7 @@ class HubState(
         return dev.jishu.agent.core.HubInput(
             approvals = approvals,
             ask = ask,
-            teamTasksProvider() = teams,
+            teamTasks = teams,
             busyTurns = busy,
             finishes = recentFinishes.toList(),
         )
