@@ -104,7 +104,18 @@ object Usage {
 
     private fun rollDay(o: JSONObject) {
         val d = today()
-        if (o.optString("day") != d) {
+        val old = o.optString("day")
+        if (old != d) {
+            // 跨天：先把旧的一天归档进 history（day → 当日 tokens），最近 14 天滚动保留，
+            // 右侧消耗洞察的「近 7 天」柱状图就靠这份历史。
+            if (old.isNotBlank()) {
+                val tokens = o.optLong("todayPrompt") + o.optLong("todayCompletion")
+                val hist = o.optJSONObject("history") ?: JSONObject()
+                hist.put(old, tokens)
+                val keys = hist.keys().asSequence().filter { hist.optLong(it) >= 0L }.sorted().toList()
+                if (keys.size > 14) keys.drop(keys.size - 14).forEach { hist.remove(it) }
+                o.put("history", hist)
+            }
             o.put("day", d)
             o.put("todayPrompt", 0L)
             o.put("todayCompletion", 0L)
@@ -236,6 +247,31 @@ object Usage {
             cachedTokens = o.optLong("cachedTokens"),
             todayCached = if (sameDay) o.optLong("todayCached") else 0,
         )
+    }
+
+    /**
+     * 最近 [days] 天的每日 token 总量（日期升序，最后一项是今天）。
+     * 历史归档由 [rollDay] 在跨天时写入；还没写入的日期记 0。
+     */
+    @Synchronized
+    fun dailyTotals(prefs: Prefs, days: Int = 7): List<Pair<String, Long>> {
+        val d = days.coerceIn(1, 14)
+        val o = load(prefs)
+        val hist = o.optJSONObject("history") ?: JSONObject()
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val todayKey = today()
+        val todayTotal = if (o.optString("day") == todayKey) {
+            o.optLong("todayPrompt") + o.optLong("todayCompletion")
+        } else 0L
+        val cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -(d - 1))
+        val out = ArrayList<Pair<String, Long>>(d)
+        repeat(d) {
+            val k = fmt.format(cal.time)
+            out += k to if (k == todayKey) todayTotal else hist.optLong(k)
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        }
+        return out
     }
 
     @Synchronized

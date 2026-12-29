@@ -208,7 +208,7 @@ private fun HubLegacyToggle(app: AppState) {
             Column(Modifier.weight(1f)) {
                 Text("状态与自动化", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    "每日简报 / 用量余额 / 进行中任务 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
+                    "每日简报 / 进行中任务 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
                     color = TextDim,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -258,7 +258,6 @@ private fun HubLegacyArea(app: AppState) {
         unfinished.mapNotNull { t -> allTasks.firstOrNull { it.task.id == t.id } }
     }
     val enabledScheds = schedules.count { it.enabled }
-    val balance = app.balanceState.balance
     val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     val idle = active.isEmpty() && busySessions.isEmpty()
 
@@ -267,25 +266,6 @@ private fun HubLegacyArea(app: AppState) {
         BriefingCard(app)
 
         /* ---- 今日用量与余额 ---- */
-        JFlatSection(title = "今日用量", trailing = {
-            if (balance != null) JChip(balance.display(), AccentDeep, AccentSoft)
-            else if (app.balanceState.balanceLoading) JChip("余额查询中", TextSub, CardAlt)
-        }) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                JStat(formatTokens(snap.todayTokens), "tokens", Modifier.weight(1f))
-                JStat(snap.todayRequests.toString(), "请求", Modifier.weight(1f))
-                JStat(snap.todayTools.toString(), "工具调用", Modifier.weight(1f))
-            }
-            JInfoRow(
-                "累计 ${formatTokens(snap.totalTokens)} tokens",
-                if (snap.todayCacheHitRate < 0) "缓存命中：端点未返回缓存字段"
-                else "今日缓存命中 ${snap.todayCacheHitRate}% · 工具失败率 ${snap.failRate}%",
-            )
-        }
-
-        /* ---- 订阅余额：每家厂商一行 ---- */
-        BalancesCard(app)
-
         /* ---- 进行中任务 ---- */
         JFlatSection(title = "进行中", trailing = {
             JChip(

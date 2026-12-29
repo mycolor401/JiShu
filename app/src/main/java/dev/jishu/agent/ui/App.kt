@@ -343,7 +343,6 @@ fun JiShuApp(state: AppState) {
                     scope.launch { animatePanelProgress(panelProgress, 0f, 256) }
                 },
                 onClosed = { quickPanelOpen = false },
-                onInvoke = { action -> runFeatureAction(action) },
             )
         }
     }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -47,6 +49,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import dev.jishu.agent.core.ModelProfile
+import dev.jishu.agent.core.ModelUsage
+import dev.jishu.agent.core.Usage
+import dev.jishu.agent.core.formatTokens
+import dev.jishu.agent.core.usageHostOf
+import dev.jishu.agent.llm.BalanceClient
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -64,8 +83,8 @@ private val PanelCorner = 28.dp
  * - 位置阈值 0.5：拖过半算开，不过半算关
  */
 private const val SettleMs = 256
-private val FlingThreshold = 400.dp
-private const val PositionalThreshold = 0.5f
+private val FlingThreshold = 280.dp
+private const val PositionalThreshold = 0.36f
 
 /**
  * 面板进度的补间动画。
@@ -131,9 +150,17 @@ private class DragTracker {
         if (timeMillis > winT) {
             velocityX = (x - winX) / (timeMillis - winT) * 1000f
         }
-        if (!passed && (abs(dx) > slop || abs(dy) > slop)) {
-            passed = true
-            horizontal = abs(dx) > abs(dy)
+        if (!passed) {
+            val ax = abs(dx)
+            val ay = abs(dy)
+            // 斜着拖也尽量让右面板接住：横向到阈值且没被纵向明显压过就算横向
+            if (ax > slop && ax >= ay * 0.8f) {
+                passed = true
+                horizontal = true
+            } else if (ay > slop && ay > ax) {
+                passed = true
+                horizontal = false
+            }
         }
     }
 }
@@ -217,10 +244,13 @@ fun Modifier.panelSwipe(
 }
 
 /**
- * 右侧「常用功能」面板：用户自己在管理中心挑好的一组功能。
+ * 右侧「消耗洞察」面板：右缘往左滑滑出。
  *
- * 左侧抽屉管「有哪些会话」，右侧这块管「现在最常用的几件事」，两件事不混在一张列表里。
- * 面板里不塞会话相关的入口——左侧已经有了，重复两份只会让人不知道该点哪个。
+ * 左侧抽屉管「有哪些会话」，右侧这块管「花了多少、还能用多久」：
+ *  - 今日消耗总览（tokens / 请求数 / 估算成本）
+ *  - 近 7 天柱状趋势（本地账本按天归档）
+ *  - 按供应商、按模型的横向消耗条（同一个 host+model 桶）
+ *  - 每个账户的实时余量（支持余额接口 / 自定义额度接口的厂商）
  *
  * 渲染全部由 progress（0..1）驱动：0 = 完全收在屏幕外，1 = 完全展开，
  * 中间值 = 手指拖到一半。遮罩的浓度和面板的位移都跟着它走。
@@ -231,16 +261,69 @@ fun QuickPanel(
     progress: MutableFloatState,
     scope: CoroutineScope,
     onClose: () -> Unit,
-    /** 拖拽关掉时用：动画手势里已经接管，这里只报状态 */
     onClosed: () -> Unit = {},
-    onInvoke: (FeatureAction) -> Unit,
 ) {
     val p = progress.floatValue
     if (p <= 0f) return
-    // Prefs 不是 State：面板每次打开都是重新组合，这里读一次就是最新的
-    val favs = state.prefs.favoriteFeatures
-    val rows = favs.mapNotNull { f -> FeatureCatalog.byId(f.id)?.let { it to f } }
+    val prefs = state.prefs
+    val profiles = prefs.profiles
     val panelPx = with(LocalDensity.current) { PanelWidth.toPx() }
+
+    var tick by remember { mutableStateOf(0) }
+    var snap by remember { mutableStateOf(Usage.snapshot(prefs)) }
+    var models by remember { mutableStateOf(Usage.modelSnapshot(prefs)) }
+    var daily by remember { mutableStateOf(Usage.dailyTotals(prefs, 7)) }
+    var vendors by remember { mutableStateOf(groupVendorBalances(profiles)) }
+    var loading by remember { mutableStateOf(false) }
+    var refreshedAt by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(tick) {
+        loading = true
+        snap = Usage.snapshot(prefs)
+        models = Usage.modelSnapshot(prefs)
+        daily = Usage.dailyTotals(prefs, 7)
+        val base = groupVendorBalances(profiles)
+        vendors = coroutineScope {
+            base.map { v ->
+                async {
+                    val res: Result<BalanceClient.Balance> = when {
+                        v.custom -> BalanceClient.fetchCustom(v.balanceUrl, v.apiKey, v.balancePath, v.balanceUnit)
+                        !BalanceClient.supports(v.baseUrl) -> Result.failure(IllegalStateException("未配置额度接口"))
+                        v.apiKey.isBlank() -> Result.failure(IllegalStateException("未填 Key"))
+                        else -> BalanceClient.fetch(v.baseUrl, v.apiKey)
+                    }
+                    v.copy(result = res)
+                }
+            }.awaitAll()
+        }
+        refreshedAt = System.currentTimeMillis()
+        loading = false
+    }
+
+    // 按 host 聚合供应商消耗；label 用对应档案名（没有就用主机名）
+    val vendorUsage = remember(models, profiles) {
+        models.groupBy { it.host }.map { (host, list) ->
+            val prof = profiles.firstOrNull { usageHostOf(it.baseUrl) == host }
+            val label = prof?.name?.takeIf { it.isNotBlank() } ?: host.ifBlank { "未知来源" }
+            val prompt = list.sumOf { it.promptTokens }
+            val completion = list.sumOf { it.completionTokens }
+            val pricing = profiles.firstOrNull { usageHostOf(it.baseUrl) == host && it.hasPricing }
+            VendorUsage(
+                host = host,
+                label = label,
+                total = prompt + completion,
+                today = list.sumOf { it.todayTokens },
+                requests = list.sumOf { it.requests },
+                prompt = prompt,
+                cached = list.sumOf { it.cachedTokens },
+                cost = pricing?.estimateCost(prompt, completion),
+            )
+        }.sortedByDescending { it.total }
+    }
+    val todayCost = vendorUsage.mapNotNull { it.cost }.takeIf { it.isNotEmpty() }?.sum()
+    val dateText = remember(refreshedAt) {
+        SimpleDateFormat("M月d日 HH:mm", Locale.getDefault()).format(Date(refreshedAt))
+    }
 
     Box(Modifier.fillMaxSize()) {
         // 遮罩：浓度跟着进度，点一下关闭（和左侧抽屉的手感一致）
@@ -304,89 +387,370 @@ fun QuickPanel(
                 Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 16.dp),
             ) {
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "常用功能",
-                        color = TextMain,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Normal,
-                        modifier = Modifier.weight(1f),
-                    )
-                    JIconButton(Icons.Outlined.Close, "关闭常用功能", bg = CardAlt) { onClose() }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "消耗洞察",
+                            color = TextMain,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            "$dateText · 本地账本",
+                            color = TextDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    JIconButton(Icons.Outlined.Refresh, "刷新消耗数据", bg = CardAlt) { tick++ }
+                    Spacer(Modifier.width(6.dp))
+                    JIconButton(Icons.Outlined.Close, "关闭消耗洞察", bg = CardAlt) { onClose() }
                 }
+
                 Spacer(Modifier.height(10.dp))
 
-                if (rows.isEmpty()) {
-                    JHint("还没有收藏功能。到管理中心把常用的挑进来，右滑就能看到。")
-                    Spacer(Modifier.height(8.dp))
-                    JButton("去挑几个", kind = JBtn.Secondary) {
-                        onInvoke(FeatureAction.OpenSettings("fav"))
+                /* ---- 今日消耗总览 ---- */
+                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                    Text("今日消耗", color = TextDim, fontSize = 13.sp)
+                    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
+                        Text(
+                            formatTokens(snap.todayTokens),
+                            color = TextMain,
+                            fontSize = 36.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                        Text(
+                            " tokens",
+                            color = TextDim,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(bottom = 7.dp),
+                        )
                     }
-                } else {
-                    rows.forEach { (entry, fav) ->
-                        QuickRow(
-                            icon = entry.icon,
-                            title = fav.label.ifBlank { entry.title },
-                            subtitle = entry.subtitle,
-                        ) { onInvoke(entry.action) }
+                    Text(
+                        buildString {
+                            append("今日 ${snap.todayRequests} 次请求")
+                            if (todayCost != null) append(" · 估算 ¥").append(String.format(Locale.US, "%.2f", todayCost))
+                            if (snap.failRate > 0) append(" · 工具失败率 ${snap.failRate}%")
+                        },
+                        color = TextSub,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                /* ---- 近 7 天柱状趋势 ---- */
+                JFlatSection(title = "近 7 天") {
+                    val maxDay = daily.maxOfOrNull { it.second } ?: 0L
+                    Row(
+                        Modifier.fillMaxWidth().height(100.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        daily.forEachIndexed { i, pair ->
+                            val day = pair.first
+                            val v = pair.second
+                            val last = i == daily.lastIndex
+                            val frac = if (maxDay <= 0L) 0f else v.toFloat() / maxDay.toFloat()
+                            Column(
+                                Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Bottom,
+                            ) {
+                                Text(
+                                    if (v > 0L) formatTokens(v) else "",
+                                    color = if (last) AccentDeep else TextDim,
+                                    fontSize = 9.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Box(Modifier.height(62.dp), contentAlignment = Alignment.BottomCenter) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(0.62f)
+                                            .height((62f * frac).coerceAtLeast(if (v > 0L) 6f else 2f).dp)
+                                            .background(
+                                                if (last) Accent else TextDim.copy(alpha = 0.35f),
+                                                RoundedCornerShape(4.dp),
+                                            ),
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    day.takeLast(5).replace("-", "/"),
+                                    color = if (last) TextMain else TextDim,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
 
-                JDivider()
-                QuickRow(
-                    icon = Icons.Outlined.Tune,
-                    title = "管理收藏夹",
-                    subtitle = "挑哪些功能放在这里",
-                ) { onInvoke(FeatureAction.OpenSettings("fav")) }
+                /* ---- 按供应商 ---- */
+                JFlatSection(title = "按供应商") {
+                    if (vendorUsage.isEmpty()) {
+                        JHint("还没有调用记录。发一条消息后，这里会按供应商和模型画出消耗图。")
+                    } else {
+                        val maxV = vendorUsage.maxOf { it.total }.coerceAtLeast(1L)
+                        vendorUsage.take(5).forEach { v ->
+                            val cache = if (v.prompt > 0L) (v.cached * 100 / v.prompt).toInt() else -1
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        v.label,
+                                        color = TextMain,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        formatTokens(v.total),
+                                        color = TextMain,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .background(Line.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth((v.total.toFloat() / maxV.toFloat()).coerceIn(0.02f, 1f))
+                                            .height(6.dp)
+                                            .background(Accent, RoundedCornerShape(999.dp)),
+                                    )
+                                }
+                                Text(
+                                    buildString {
+                                        append("${v.requests} 次请求")
+                                        if (v.today > 0L) append(" · 今日 ${formatTokens(v.today)}")
+                                        if (cache >= 0) append(" · 缓存 $cache%")
+                                        if (v.cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", v.cost))
+                                    },
+                                    color = TextDim,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                /* ---- 按模型 ---- */
+                JFlatSection(title = "按模型") {
+                    if (models.isEmpty()) {
+                        JHint("暂无模型消耗数据")
+                    } else {
+                        val top = models.take(8)
+                        val maxM = top.maxOf { it.totalTokens }.coerceAtLeast(1L)
+                        top.forEach { m ->
+                            val hostLabel = profiles.firstOrNull { usageHostOf(it.baseUrl) == m.host }?.name
+                                ?.takeIf { it.isNotBlank() } ?: m.host.ifBlank { "未知来源" }
+                            val cache = if (m.promptTokens > 0L) (m.cachedTokens * 100 / m.promptTokens).toInt() else -1
+                            val pricing = profiles.firstOrNull { usageHostOf(it.baseUrl) == m.host && it.hasPricing }
+                            val cost = pricing?.estimateCost(m.promptTokens, m.completionTokens)
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        m.model.ifBlank { "未知模型" },
+                                        color = TextMain,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        formatTokens(m.totalTokens),
+                                        color = TextSub,
+                                        fontSize = 12.5.sp,
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .background(Line.copy(alpha = 0.5f), RoundedCornerShape(999.dp)),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth((m.totalTokens.toFloat() / maxM.toFloat()).coerceIn(0.02f, 1f))
+                                            .height(4.dp)
+                                            .background(TextMain.copy(alpha = 0.55f), RoundedCornerShape(999.dp)),
+                                    )
+                                }
+                                Text(
+                                    buildString {
+                                        append(hostLabel)
+                                        append(" · ${m.requests} 次")
+                                        if (m.todayTokens > 0L) append(" · 今日 ${formatTokens(m.todayTokens)}")
+                                        if (cache >= 0) append(" · 缓存 $cache%")
+                                        if (cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", cost))
+                                    },
+                                    color = TextDim,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 3.dp, bottom = 2.dp),
+                                )
+                            }
+                        }
+                        if (models.size > top.size) {
+                            JHint("另有 ${models.size - top.size} 个模型未显示")
+                        }
+                    }
+                }
+
+                /* ---- 账户余量 ---- */
+                JFlatSection(title = "账户余量", trailing = {
+                    TextButton(onClick = { tick++ }, enabled = !loading) {
+                        Text(if (loading) "查询中…" else "刷新", color = TextSub, fontSize = 12.sp)
+                    }
+                }) {
+                    if (vendors.isEmpty()) {
+                        JHint("还没有配置模型档案")
+                    } else {
+                        vendors.forEach { v ->
+                            val res = v.result
+                            val sub = when {
+                                res == null -> "待查询"
+                                res.isSuccess -> {
+                                    val b = res.getOrThrow()
+                                    buildString {
+                                        if (b.granted.isNotBlank() && b.granted != "0.00" && b.granted != "0") {
+                                            append("赠送 ").append(b.granted)
+                                        }
+                                        if (b.toppedUp.isNotBlank() && b.toppedUp != "0.00" && b.toppedUp != "0") {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("充值 ").append(b.toppedUp)
+                                        }
+                                        if (!b.available) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append("不可用")
+                                        }
+                                        if (isEmpty()) append("可用")
+                                    }
+                                }
+                                else -> res.exceptionOrNull()?.message?.take(40) ?: "查询失败"
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        v.label,
+                                        color = TextMain,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        sub,
+                                        color = if (res?.isFailure == true) Warn else TextDim,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                                val ok = res?.isSuccess == true
+                                val okBal = if (ok) res.getOrThrow() else null
+                                val low = okBal != null && (okBal.total.toDoubleOrNull() ?: 9999.0) < 10.0
+                                Text(
+                                    when {
+                                        res == null -> "…"
+                                        okBal != null -> okBal.display()
+                                        else -> "—"
+                                    },
+                                    color = when {
+                                        okBal != null && okBal.available -> if (low) Warn else AccentDeep
+                                        okBal != null -> Danger
+                                        else -> TextDim
+                                    },
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                    JHint(
+                        if (snap.cacheHitRate >= 0) {
+                            "累计 ${formatTokens(snap.totalTokens)} tokens · 输入缓存命中 ${snap.cacheHitRate}%"
+                        } else {
+                            "累计 ${formatTokens(snap.totalTokens)} tokens · 端点未返回缓存字段"
+                        },
+                    )
+                }
+
+                Text(
+                    "数据只保存在本机，按厂商 / 模型分桶；积分类厂商以 token 账本作消耗代理量",
+                    color = TextDim,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                )
                 Spacer(Modifier.height(20.dp))
             }
         }
     }
 }
 
-/** 面板里的一行入口：图标 + 标题 + 说明 + 右箭头。 */
-@Composable
-private fun QuickRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String? = null,
-    onClick: () -> Unit,
+/* ---------------- 面板用的轻量数据模型 ---------------- */
+
+private data class VendorUsage(
+    val host: String,
+    val label: String,
+    val total: Long,
+    val today: Long,
+    val requests: Long,
+    val prompt: Long,
+    val cached: Long,
+    val cost: Double? = null,
+)
+
+private data class VendorBalanceRow(
+    val label: String,
+    val baseUrl: String,
+    val apiKey: String,
+    val profileNames: List<String>,
+    val balanceUrl: String = "",
+    val balancePath: String = "",
+    val balanceUnit: String = "",
+    val result: Result<BalanceClient.Balance>? = null,
 ) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 4.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, tint = TextMain, modifier = Modifier.size(22.dp))
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(
-                    title,
-                    color = TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle != null) {
-                    Text(
-                        subtitle,
-                        color = TextDim,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
-            Icon(Icons.Outlined.ChevronRight, null, tint = TextDim, modifier = Modifier.size(18.dp))
-        }
-        JDivider(Modifier.padding(start = 36.dp, end = 4.dp))
-    }
+    val custom: Boolean get() = balanceUrl.isNotBlank() && balancePath.isNotBlank()
 }
+
+/** 同 baseUrl + 同 key = 同一个钱包，只查一次；自定义额度接口取组内第一个配齐的档案。 */
+private fun groupVendorBalances(profiles: List<ModelProfile>): List<VendorBalanceRow> =
+    profiles.filter { it.baseUrl.isNotBlank() }
+        .groupBy { it.baseUrl.trim().trimEnd('/') + "|" + it.apiKey }
+        .map { (_, group) ->
+            val c = group.firstOrNull { it.balanceUrl.isNotBlank() && it.balancePath.isNotBlank() }
+            VendorBalanceRow(
+                label = group.first().name.ifBlank { hostOr(group.first().baseUrl) },
+                baseUrl = group.first().baseUrl,
+                apiKey = group.first().apiKey,
+                profileNames = group.map { it.name },
+                balanceUrl = c?.balanceUrl.orEmpty(),
+                balancePath = c?.balancePath.orEmpty(),
+                balanceUnit = c?.balanceUnit.orEmpty(),
+            )
+        }
+
+private fun hostOr(url: String): String =
+    url.trim().removePrefix("https://").removePrefix("http://").substringBefore('/').ifBlank { "未配置" }

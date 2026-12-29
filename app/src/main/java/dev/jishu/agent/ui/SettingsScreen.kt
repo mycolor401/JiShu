@@ -147,7 +147,6 @@ private object SectionTint {
 
 /** 设置分区 key → 管理中心分类 key：外部跳转（如中枢的「自动化」）直接落到对应分类 */
 private fun sectionCategory(section: String): String? = when (section) {
-    "fav" -> "fav"
     "model", "prompts", "quick", "voice", "media" -> "ai"
     "agent", "auto" -> "agent"
     "theme", "notify" -> "general"
@@ -359,7 +358,6 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     // 现在按用途拆成 5 个分类，顶部固定页名，分类内只列相关卡片，跨分类搜索兜底。
     val settingsTabs = listOf(
         "all" to "全部",
-        "fav" to "常用",
         "ai" to "模型与对话",
         "agent" to "智能体",
         "general" to "外观与通知",
@@ -367,7 +365,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         "about" to "关于",
     )
     var settingsTab by remember {
-        mutableStateOf(sectionCategory(app.shell.settingsOpen) ?: app.shell.settingsTab.ifBlank { "all" })
+        val initTab = sectionCategory(app.shell.settingsOpen) ?: app.shell.settingsTab.ifBlank { "all" }
+        mutableStateOf(if (initTab == "fav") "all" else initTab)
     }
     var settingsQuery by remember { mutableStateOf("") }
     fun switchTab(tab: String) {
@@ -380,7 +379,6 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     }
     // 全量搜索索引：按分区 id 记录可搜词（子功能名 + 同义词），解决「知道功能名却不知道在哪个分类」
     val searchIndex = listOf(
-        "fav" to "常用功能收藏夹 收藏 快捷入口 右侧面板 收藏夹",
         "model" to "模型 密钥 api key 思考 推理 视觉 图片 档案 提供方 连接 测试 切换模型 温度 上下文",
         "agent" to "智能体 shell 审批 严格 折中 单步 轮次 步数 压缩阈值 压缩 破甲 无限制 root su 默认 root 容器 proot 网络 局域网 超时 专家监督 监督",
         "prompts" to "提示词 系统提示 规则 人设 prompt 追加 分层 破甲",
@@ -398,13 +396,12 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         "about" to "关于 版本 更新 作者 发布 公告 检查更新 更新日志",
     )
     fun catOf(id: String): String = when (id) {
-        "fav" -> "fav"
         "model", "prompts", "quick", "voice", "media" -> "ai"
         "agent", "auto", "tools" -> "agent"
         "theme", "notify" -> "general"
         "env", "perm", "backup", "diag" -> "device"
         "about" -> "about"
-        else -> "fav"
+        else -> "ai"
     }
     val settingsQ = settingsQuery.trim().lowercase()
     val matchedIds = if (settingsQ.isEmpty()) emptyList()
@@ -517,18 +514,6 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             }
             Spacer(Modifier.height(2.dp))
 
-            if (catShow("fav")) {
-            SettingSection(
-                icon = Icons.Outlined.Star,
-                title = "常用功能收藏夹",
-                tint = SectionTint.Auto,
-                summary = "挑几个常用的，右滑面板里一点就走",
-                expanded = secExpanded("fav"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "fav") "" else "fav" },
-            ) {
-                FavoriteFeaturesSection(app)
-            }
-            }
             if (catShow("model")) {
             SettingSection(
                 icon = Icons.Outlined.Psychology,
