@@ -23,7 +23,7 @@ import java.util.Locale
  * 手写持久化（离线环境无 Room）。
  * 三张表：sessions / messages / checkpoints —— 对应 TaiXu 的「可恢复会话 + 文件 checkpoint」。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 17) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 18) {
 
     companion object {
         /**
@@ -108,6 +108,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 17) {
                 reasoning_ms INTEGER NOT NULL DEFAULT 0,
                 files TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_tokens INTEGER NOT NULL DEFAULT 0,
+                gen_ms INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             )"""
         )
@@ -293,6 +297,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 17) {
         if (oldVersion < 17) {
             db.execSQL("ALTER TABLE sessions ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0")
         }
+        // v18：每条助手回复的真实用量（服务端 usage）与生成耗时（首个增量 → 流结束）。
+        // 只加列，老消息默认 0 = 没记录：界面据此回退到按字数估算并标 ≈，不需要回填。
+        if (oldVersion < 18) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     /**
@@ -466,7 +478,7 @@ class SessionRepo(context: Context) {
          * 插到中间会让「读出来的 ok 其实是 files」。
          */
         const val MESSAGE_BODY_COLUMNS =
-            "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, files, ok, ms, reasoning_ms, model, created_at"
+            "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, files, ok, ms, reasoning_ms, model, created_at, prompt_tokens, completion_tokens, cached_tokens, gen_ms"
     }
 
     /** 每个会话自上次进程启动以来追加了多少条消息，用于给裁剪检查降频。 */
@@ -902,6 +914,10 @@ class SessionRepo(context: Context) {
             put("ms", msg.ms)
             put("reasoning_ms", msg.reasoningMs)
             put("model", msg.model)
+            put("prompt_tokens", msg.promptTokens)
+            put("completion_tokens", msg.completionTokens)
+            put("cached_tokens", msg.cachedTokens)
+            put("gen_ms", msg.genMs)
             put("created_at", createdAt)
         }
     }
@@ -1017,9 +1033,10 @@ class SessionRepo(context: Context) {
                FROM messages WHERE session_id=? AND id>? ORDER BY id ASC""",
             arrayOf(sessionId.toString(), afterId.toString())
         ).use { c ->
-            // 下标口径：0=id，其后严格对应 MESSAGE_BODY_COLUMNS 的 13 列
+            // 下标口径：0=id，其后严格对应 MESSAGE_BODY_COLUMNS 的 17 列
             // 1=role 2=content 3=reasoning 4=tool_calls 5=tool_call_id 6=tool_name
             // 7=images 8=files 9=ok 10=ms 11=reasoning_ms 12=model 13=created_at
+            // 14=prompt_tokens 15=completion_tokens 16=cached_tokens 17=gen_ms
             while (c.moveToNext()) {
                 val role = runCatching { Role.valueOf(c.getString(1)) }.getOrDefault(Role.USER)
                 val tcRaw = c.getString(4) ?: ""
@@ -1061,6 +1078,10 @@ class SessionRepo(context: Context) {
                     reasoningMs = c.getLong(11),
                     model = c.getString(12) ?: "",
                     createdAt = c.getLong(13),
+                    promptTokens = c.getInt(14),
+                    completionTokens = c.getInt(15),
+                    cachedTokens = c.getInt(16),
+                    genMs = c.getLong(17),
                     id = c.getLong(0),
                 )
             }
@@ -1164,7 +1185,7 @@ class SessionRepo(context: Context) {
                 toolOk = c.getInt(9) != 0,
                 id = c.getLong(0),
             )
-            val ord = c.getInt(14)   // 0=id, 1..13=MESSAGE_BODY_COLUMNS, 14=ord
+            val ord = c.getInt(18)   // 0=id, 1..17=MESSAGE_BODY_COLUMNS, 18=ord
             out.add(ord to msg)
         }
     }
@@ -1253,7 +1274,7 @@ class SessionRepo(context: Context) {
             w.execSQL(
                 """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
                    VALUES(?,?,?,?,?,?)""",
-                arrayOf<Any>(sessionId, userMsgId, content, reasoning, model, createdAt)
+                arrayOf(sessionId, userMsgId, content, reasoning, model, createdAt)
             )
             w.setTransactionSuccessful()
         } finally {
@@ -1361,7 +1382,7 @@ class SessionRepo(context: Context) {
             w.execSQL(
                 """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
                    VALUES(?,?,?,?,?,?)""",
-                arrayOf<Any>(sessionId, userMsgId, curContent, curReasoning, curModel, curCreatedAt)
+                arrayOf(sessionId, userMsgId, curContent, curReasoning, curModel, curCreatedAt)
             )
             // 目标版内容写回 messages 行：模型下一轮读到的就是这一版。
             // created_at 也必须换回目标版的时间——版本位置是按创建时间算出来的，
@@ -1790,7 +1811,7 @@ class SessionRepo(context: Context) {
                 arrayOf(sessionId.toString(), anchorId.toString())
             ).use { c ->
                 while (c.moveToNext()) {
-                    // 0=id，1..13=MESSAGE_BODY_COLUMNS（与 loadMessagesAfter 同一口径）
+                    // 0=id，1..17=MESSAGE_BODY_COLUMNS（与 loadMessagesAfter 同一口径）
                     val oldId = c.getLong(0)
                     val cv = ContentValues().apply {
                         put("session_id", newId)
@@ -1809,6 +1830,11 @@ class SessionRepo(context: Context) {
                         // v16 追加的两列：模型名与原始时间。时间沿用原值而不是 now()，
                         // 否则分支里整段历史的时间都变成「分叉那一刻」，时间线全是同一分钟。
                         put("model", c.getString(12))
+                        // v18 追加的用量列：分支会话里每条回复的 token / 速度也要跟着搬
+                        put("prompt_tokens", c.getInt(14))
+                        put("completion_tokens", c.getInt(15))
+                        put("cached_tokens", c.getInt(16))
+                        put("gen_ms", c.getLong(17))
                         put("created_at", c.getLong(13))
                     }
                     val newRowId = w.insert("messages", null, cv)
@@ -1832,7 +1858,7 @@ class SessionRepo(context: Context) {
                         w.execSQL(
                             """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
                                VALUES(?,?,?,?,?,?)""",
-                            arrayOf<Any>(
+                            arrayOf(
                                 newId, newUserMsgId, c.getString(1) ?: "", c.getString(2) ?: "",
                                 c.getString(3) ?: "", c.getLong(4),
                             )

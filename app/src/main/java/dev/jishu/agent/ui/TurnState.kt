@@ -74,9 +74,30 @@ class TurnState(private val scope: CoroutineScope) {
     var estTokens by mutableStateOf(0)
         private set
 
+    /**
+     * 当前这条助手消息（流式段）的实时估算输出 token 与速度，只给流式气泡下的统计行用。
+     *
+     * 为什么另开一份而不是复用 [estTokens]：estTokens 是整个回合的累计（胶囊底栏用），
+     * 跨多次迭代不清零；而「这条回复生成得有多快」必须按段算，段结束（AssistantDone）
+     * 就归零，否则第二轮的 tok/s 会被第一轮的 token 数抬得虚高。
+     */
+    var genOutTokens by mutableStateOf(0)
+        private set
+    var genSpeed by mutableStateOf(0)
+        private set
+    /** 本条回复首个增量到达的时刻（0 = 这段还没开始吐字） */
+    private var genStartedAt = 0L
+    /** 还没被刷新节拍取走的估算 token 数（见 flushStream） */
+    private var genPendingTokens = 0
+
     /** 累加产出。思考也算产出——模型在想就是在干活，胶囊上该看到数字在动。 */
     fun addOutput(text: String) {
-        if (text.isNotEmpty()) estTokens += dev.jishu.agent.core.estimateTokens(text)
+        if (text.isNotEmpty()) {
+            val n = dev.jishu.agent.core.estimateTokens(text)
+            estTokens += n
+            if (genStartedAt == 0L) genStartedAt = System.currentTimeMillis()
+            genPendingTokens += n
+        }
     }
 
     /* ---------------- 轮次进度 ---------------- */
@@ -166,6 +187,15 @@ class TurnState(private val scope: CoroutineScope) {
             streamingReasoning = streamingReasoning + reasonBuf
             reasonBuf.setLength(0)
         }
+        // 实时速度按 40ms 的刷新节拍更新（与文本刷新同频），不跟着每个 delta 写状态：
+        // 每个 delta 都写会让下面的统计行以网络包频率重组。前 200ms 不出数——
+        // 刚开头一两个 token 除出来是几千 tok/s，纯属噪声。
+        if (genPendingTokens > 0 && genStartedAt > 0L) {
+            genOutTokens += genPendingTokens
+            genPendingTokens = 0
+            val el = System.currentTimeMillis() - genStartedAt
+            if (el >= 200) genSpeed = (genOutTokens * 1000L / el).toInt()
+        }
     }
 
     /** 清空流式状态：必须连缓冲和待刷任务一起清，否则旧内容会在下一轮被刷出来 */
@@ -176,6 +206,10 @@ class TurnState(private val scope: CoroutineScope) {
         reasonBuf.setLength(0)
         streamingText = ""
         streamingReasoning = ""
+        genOutTokens = 0
+        genSpeed = 0
+        genStartedAt = 0L
+        genPendingTokens = 0
     }
 
     /* ---------------- 时钟 ---------------- */

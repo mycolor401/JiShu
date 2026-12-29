@@ -94,6 +94,12 @@ data class UiMessage(
     val createdAt: Long = 0L,
     /** 助手回复是哪个模型写的（短名）；空串 = 非助手消息或老数据 */
     val model: String = "",
+    /** 本条回复的真实用量（服务端 usage）；全 0 = 没记录，界面按字数估算并标 ≈ */
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    /** 本条回复的生成耗时（毫秒）：首个增量到流结束，用来算 tok/s；0 = 未知 */
+    val genMs: Long = 0L,
     /**
      * 本地系统提示行（不落库，只在当前进程内可见）。
      *
@@ -165,6 +171,8 @@ private fun ChatMessage.toUiMessage(): UiMessage? = when (role) {
     else UiMessage(
         Role.ASSISTANT, content, reasoning = reasoning, reasoningMs = reasoningMs,
         dbId = id, createdAt = createdAt, model = model,
+        promptTokens = promptTokens, completionTokens = completionTokens,
+        cachedTokens = cachedTokens, genMs = genMs,
     )
     Role.TOOL -> UiMessage(Role.TOOL, content, toolName = toolName, toolOk = toolOk, ms = ms, dbId = id, createdAt = createdAt)
     // 库里可能残留旧版本压缩写入的 SYSTEM 摘要行（v13 及以前是插进消息流的）。
@@ -3686,6 +3694,10 @@ class AppState(val ctx: Context) {
                             createdAt = System.currentTimeMillis(),
                             model = ev.message.model,
                             dbId = ev.message.id,
+                            promptTokens = ev.message.promptTokens,
+                            completionTokens = ev.message.completionTokens,
+                            cachedTokens = ev.message.cachedTokens,
+                            genMs = ev.message.genMs,
                         )
                     )
                 // 版本位置不在这里刷：AssistantDone 在一个任务里会发几十次

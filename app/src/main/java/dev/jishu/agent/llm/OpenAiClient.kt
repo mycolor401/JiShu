@@ -168,12 +168,21 @@ class OpenAiClient(private val prefs: Prefs) {
         // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了，
         // 否则每次切到「关」都先撞一次 400。
         val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
+        // 要不要在请求体里开 stream_options.include_usage：默认开，被 400 拒过一次后
+        // 本次请求立刻关闭重发（见 rebuildThinking 里的 stream_options 分支）。
+        var wantStreamUsage = true
         fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
             val history = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                           else dev.jishu.agent.core.sanitizeHistory(messages)
             val body = JSONObject().apply {
                 put("model", prof.model)
                 put("stream", true)
+                // 流式默认不带 usage 计数；显式打开后，OpenAI / DeepSeek / 多数兼容网关会在
+                // [DONE] 前补一个只含 usage 的收尾块 —— 界面「每句消耗的 token / tok/s」
+                // 才有真值可用。个别严格校验请求体的中转会因此 400，下面有一次自动去掉重发。
+                if (wantStreamUsage) {
+                    put("stream_options", JSONObject().apply { put("include_usage", true) })
+                }
                 put("messages", JSONArray().apply { history.forEach { put(it.toApiJson()) } })
                 if (tools.isNotEmpty()) {
                     put("tools", JSONArray().apply { tools.forEach { put(it.toApiJson()) } })
@@ -244,6 +253,20 @@ class OpenAiClient(private val prefs: Prefs) {
                         // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
                         prefs.markThinkUnsupported(key)
                         buildReq(false, withThinking = false)
+                    }
+                    // 端点不认 stream_options / include_usage：关掉用量统计参数重发，
+                    // 不拉黑档案也不降级历史——只是拿不到服务端真值，界面会回退到字数估算。
+                    wantStreamUsage && (
+                        errBody.contains("stream_options", ignoreCase = true) ||
+                            errBody.contains("include_usage", ignoreCase = true)
+                        ) -> {
+                        wantStreamUsage = false
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http",
+                            "400 stream_options rejected, retry without usage",
+                        )
+                        trySend(StreamEvent.Retry("端点不认用量统计参数，已关闭后重试"))
+                        buildReq(false, withThinking = !thinkStripped)
                     }
                     else -> null
                 }

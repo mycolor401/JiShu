@@ -42,6 +42,18 @@ data class ChatMessage(
      * 空串 = 老数据 / 非助手消息。时间戳行里显示它，方便回头核对「当时用的是哪个模型」。
      */
     val model: String = "",
+    /**
+     * 本条助手回复的真实用量（服务端流式末尾回传的 usage）。
+     *
+     * promptTokens = 这次请求带上去的整段上下文；completionTokens = 本次生成（含思考/工具参数）；
+     * cachedTokens = 其中命中前缀缓存的部分。全 0 表示端点没回传，界面按字数估算并标 ≈。
+     * 这些只是本地统计，不进 [toApiJson]：发给模型只会浪费 token。
+     */
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    /** 本条回复的生成耗时（毫秒）：首个增量到流结束，用来算 tok/s；0 = 未知（老数据） */
+    val genMs: Long = 0L,
     /** 落库时间（毫秒）。0 = 还没落库（流式中的临时对象）或老数据没有这列 */
     val createdAt: Long = 0L,
     /**

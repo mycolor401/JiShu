@@ -1084,6 +1084,13 @@ class AgentEngine(
             var reasoningStartMs = 0L
             var reasoningEndMs = 0L
             var finMeta: StreamEvent.Finished? = null
+            // 本条回复的真实用量（服务端 usage）与生成窗口（首个增量 → 流结束）：
+            // 落库后给界面显示「这条回复花了多少 token、生成多快」。
+            var iterPromptTokens = 0
+            var iterCompletionTokens = 0
+            var iterCachedTokens = 0
+            var genStartMs = 0L
+            var genEndMs = 0L
 
             // 每轮重算工具集：MCP 连上/断开、运行期补注册后自动增减，无需重启
             val specs = activeSpecs(sessionId)
@@ -1123,6 +1130,9 @@ class AgentEngine(
             }).collect { ev ->
                 when (ev) {
                     is StreamEvent.Delta -> {
+                        val t = System.currentTimeMillis()
+                        if (genStartMs == 0L) genStartMs = t
+                        genEndMs = t
                         contentBuf.append(ev.text)
                         emit(AgentEvent.AssistantDelta(ev.text))
                     }
@@ -1130,12 +1140,19 @@ class AgentEngine(
                         val now = System.currentTimeMillis()
                         if (reasoningStartMs == 0L) reasoningStartMs = now
                         reasoningEndMs = now
+                        if (genStartMs == 0L) genStartMs = now
+                        genEndMs = now
                         reasoningBuf.append(ev.text)
                         emit(AgentEvent.ReasoningDelta(ev.text))
                     }
                     is StreamEvent.Usage -> {
                         lastPromptTokens = ev.promptTokens
                         lastCachedTokens = ev.cachedTokens
+                        // 同一次迭代里可能来多条 usage（Anthropic 先 message_start 再 message_delta），
+                        // 后面的值更完整，直接覆盖；0 值不覆盖，避免把已有数字冲掉。
+                        if (ev.promptTokens > 0) iterPromptTokens = ev.promptTokens
+                        if (ev.completionTokens > 0) iterCompletionTokens = ev.completionTokens
+                        if (ev.cachedTokens > 0) iterCachedTokens = ev.cachedTokens
                         EngineLog.log("stream", "iter=$iterations usage prompt=${ev.promptTokens} cached=${ev.cachedTokens}")
                         // 带上档案的 baseUrl/model：全局总数之外再按「厂商+模型」分桶，
                         // 积分计费的厂商没有余额接口，本地 token 账本是唯一的消耗代理量
@@ -1158,6 +1175,7 @@ class AgentEngine(
                     is StreamEvent.Finished -> {
                         assistant = ev.message
                         finMeta = ev
+                        genEndMs = System.currentTimeMillis()
                         // 渠道内容过滤：WorkBuddy 这类网关会在正文末尾塞一句固定拒绝语，
                         // 并给 finish_reason=content_filter。那不是模型说的，是网关加的，
                         // 直接落库会变成「模型写了一段又自我否定」，看起来像模型精神分裂。
@@ -1253,6 +1271,11 @@ class AgentEngine(
                 model = runCatching {
                     dev.jishu.agent.core.ModelName.short(profileFor(sessionId).model)
                 }.getOrDefault(""),
+                // 本条回复的真实用量与生成窗口（端点没回传 usage 时 token 保持 0，界面回退估算）
+                promptTokens = iterPromptTokens,
+                completionTokens = iterCompletionTokens,
+                cachedTokens = iterCachedTokens,
+                genMs = if (genStartMs > 0L && genEndMs > genStartMs) genEndMs - genStartMs else 0L,
             )
             // 落库后把主键带回去：界面那条助手消息据此拿到 dbId，
             // 切回答版本 / 删除才找得到库里这一行

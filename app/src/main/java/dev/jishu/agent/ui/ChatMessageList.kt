@@ -145,7 +145,9 @@ import dev.jishu.agent.core.clipForRender
 import dev.jishu.agent.core.formatCharCount
 import dev.jishu.agent.core.formatElapsed
 import dev.jishu.agent.core.formatThoughtMs
+import dev.jishu.agent.core.formatTokens
 import dev.jishu.agent.core.formatToolMs
+import dev.jishu.agent.core.estimateTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -494,15 +496,19 @@ private fun LiveStreamSlot(state: AppState) {
      * 剩下的「执行中…」什么都没有，纯粹占掉一行高度，还让气泡区往下跳。
      */
     if (text.isEmpty() && reasoning.isEmpty()) return
-    MessageRow(
-        UiMessage(
-            Role.ASSISTANT,
-            text.ifEmpty { "（推理中…）" },
-            reasoning = reasoning,
-        ),
-        streaming = true,
-        cfg = theme,
-    )
+    Column(Modifier.fillMaxWidth()) {
+        MessageRow(
+            UiMessage(
+                Role.ASSISTANT,
+                text.ifEmpty { "（推理中…）" },
+                reasoning = reasoning,
+            ),
+            streaming = true,
+            cfg = theme,
+        )
+        // 正在生成的这条：实时速度与已产出估算 token（真值要等流结束的 usage）
+        StreamMeta(state)
+    }
 }
 
 @Composable
@@ -513,14 +519,43 @@ internal fun StreamingRow(state: AppState) {
     // 那条「执行中… · 已用 Xs」的信息已全部并入顶栏副标题（见 ChatHeader），
     // 这里再画一遍等于同一句话说两遍。真正的空态由消息列表自己保持一致。
     if (text.isEmpty() && reasoning.isEmpty()) return
-    MessageRow(
-        UiMessage(
-            Role.ASSISTANT,
-            text.ifEmpty { "（推理中…）" },
-            reasoning = reasoning,
-        ),
-        streaming = true,
-        cfg = state.themeConfig,
+    Column(Modifier.fillMaxWidth()) {
+        MessageRow(
+            UiMessage(
+                Role.ASSISTANT,
+                text.ifEmpty { "（推理中…）" },
+                reasoning = reasoning,
+            ),
+            streaming = true,
+            cfg = state.themeConfig,
+        )
+        StreamMeta(state)
+    }
+}
+
+/**
+ * 流式气泡下的实时生成统计：速度 + 已产出估算 token。
+ *
+ * 单独成一个重组域：只读 turn.genSpeed / genOutTokens（40ms 刷新一次），
+ * 失效范围就停在这个小 Text 上，不带着整条流式消息一起重组。
+ * 数字此时都是估算（服务端 usage 要到流结束才回），所以带 ≈。
+ */
+@Composable
+private fun StreamMeta(state: AppState) {
+    val tok = state.turn.genOutTokens
+    val spd = state.turn.genSpeed
+    if (tok <= 0 && spd <= 0) return
+    Text(
+        buildString {
+            if (spd > 0) append(spd).append(" tok/s")
+            if (tok > 0) {
+                if (isNotEmpty()) append(" · ")
+                append("≈ ").append(formatTokens(tok.toLong())).append(" tok")
+            }
+        },
+        color = TextDim.copy(alpha = 0.85f),
+        fontSize = 10.sp,
+        modifier = Modifier.fillMaxWidth().padding(start = 2.dp, top = 4.dp),
     )
 }
 
@@ -780,8 +815,18 @@ internal fun MessageRow(
                         ?.let { a -> { a.onOpenDoc(m.text, index) } },
                 )
             }
-            // 发送时间 + 模型名（借鉴 dsh-Go）：平时只一行淡灰短时间，点一下展开完整日期与模型名
-            MsgStamp(m.createdAt, m.model, alignEnd = false)
+            // 发送时间 + 模型名 + 这条回复的 token / 生成速度：平时一行淡灰小字，
+            // 点一下展开完整日期、模型名与输入/缓存明细。
+            // createdAt<=0（流式中）不渲染：流式阶段的实时统计由 StreamMeta 负责。
+            if (m.createdAt > 0L) {
+                val usage = remember(
+                    m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
+                ) { msgUsageText(m) }
+                MsgStamp(
+                    m.createdAt, m.model, alignEnd = false,
+                    usageShort = usage.first, usageFull = usage.second,
+                )
+            }
         }
 
         Role.TOOL -> ToolBlock(m, cfg, onPreviewImages = onPreviewImages)
@@ -984,15 +1029,25 @@ internal fun MsgIcons(
  * createdAt=0（流式中/老数据）不占行。
  */
 @Composable
-internal fun MsgStamp(createdAt: Long, model: String, alignEnd: Boolean) {
+internal fun MsgStamp(
+    createdAt: Long,
+    model: String,
+    alignEnd: Boolean,
+    /** 收起态附在时间后面的用量摘要（如「入 33.8k · 出 356 tok · 142 tok/s」）；空 = 不显示 */
+    usageShort: String = "",
+    /** 展开态附在完整日期+模型名后面的用量明细（多带缓存命中数） */
+    usageFull: String = "",
+) {
     if (createdAt <= 0L) return
     var open by remember { mutableStateOf(false) }
     val now = remember(createdAt) { System.currentTimeMillis() }
-    val short = remember(createdAt, now) {
-        dev.jishu.agent.core.formatMsgTime(createdAt, now)
+    val short = remember(createdAt, now, usageShort) {
+        dev.jishu.agent.core.formatMsgTime(createdAt, now) +
+            if (usageShort.isNotBlank()) " · $usageShort" else ""
     }
-    val full = remember(createdAt, model) {
-        dev.jishu.agent.core.formatMsgTimeFull(createdAt, model)
+    val full = remember(createdAt, model, usageFull) {
+        dev.jishu.agent.core.formatMsgTimeFull(createdAt, model) +
+            if (usageFull.isNotBlank()) " · $usageFull" else ""
     }
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp)
@@ -1006,10 +1061,58 @@ internal fun MsgStamp(createdAt: Long, model: String, alignEnd: Boolean) {
             if (open) full else short,
             color = TextDim.copy(alpha = 0.75f),
             fontSize = 10.sp,
-            maxLines = 1,
+            // 展开态带输入/缓存明细，窄屏会超一行；收起态保持单行省略
+            maxLines = if (open) 3 else 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/**
+ * 一条助手回复的用量摘要：(收起态, 展开态)。
+ *
+ * 口径：
+ *  - 出 = completionTokens（服务端真值）或 正文+思考 的字数估算（加 ≈ 前缀）；
+ *  - 速度 = 出 × 1000 / genMs（首个增量 → 流结束的窗口），genMs 不足 300ms 不报——
+ *    太短的一段除出来动辄几千 tok/s，没有参考价值；
+ *  - 入 = promptTokens（整段上下文），缓存命中数只放在展开态里。
+ */
+internal fun msgUsageText(m: UiMessage): Pair<String, String> {
+    val real = m.completionTokens > 0
+    val outTok = if (real) m.completionTokens else estimateTokens(m.text) + estimateTokens(m.reasoning)
+    val speed = if (m.genMs >= 300L && outTok > 0) {
+        Math.round(outTok * 1000.0 / m.genMs).toInt().coerceAtLeast(1)
+    } else 0
+    val short = buildString {
+        if (m.promptTokens > 0) {
+            append("入 ").append(formatTokens(m.promptTokens.toLong()))
+            if (outTok > 0 || speed > 0) append(" · ")
+        }
+        if (outTok > 0) {
+            if (!real) append("≈")
+            append("出 ").append(formatTokens(outTok.toLong())).append(" tok")
+            if (speed > 0) append(" · ")
+        }
+        if (speed > 0) append(speed).append(" tok/s")
+    }
+    val full = buildString {
+        if (m.promptTokens > 0) {
+            append("入 ").append(formatTokens(m.promptTokens.toLong())).append(" tok")
+            if (m.cachedTokens > 0) {
+                append("（缓存 ").append(formatTokens(m.cachedTokens.toLong())).append("）")
+            }
+        }
+        if (outTok > 0) {
+            if (isNotEmpty()) append(" · ")
+            if (!real) append("≈")
+            append("出 ").append(formatTokens(outTok.toLong())).append(" tok")
+        }
+        if (speed > 0) {
+            if (isNotEmpty()) append(" · ")
+            append(speed).append(" tok/s")
+        }
+    }
+    return short to full
 }
 
 /**
