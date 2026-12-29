@@ -79,6 +79,10 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
@@ -138,6 +142,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -1451,15 +1456,15 @@ internal fun ChatHeader(
                 }
             }
             !state.prefs.isConfigured() -> "未配置模型，去「设置」填一个"
-            else -> {
-                val turn = state.session.messages.count { it.role == Role.USER }
-                var base = if (turn == 0) "新对话" else "第 $turn 轮"
-                // 会话绑定了角色：显式告知当前是谁在对话（默认人格不显示）
-                if (state.sessionCharacterName.isNotBlank()) base = "${state.sessionCharacterName} · $base"
-                // 分支隔离：项目对话显示所在分支，有未提交改动时显式提醒
+            // 国际 Agent 风格：空闲时顶栏保持干净，不再常驻「第 N 轮 · token」调试信息；
+            // 只在真的需要提醒时才出现（绑了角色 / 处于非主分支）。
+            else -> buildString {
+                if (state.sessionCharacterName.isNotBlank()) append(state.sessionCharacterName)
                 if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
-                    base + " · " + state.git.currentBranch + (if (state.git.gitDirty) "（未提交）" else "")
-                } else base
+                    if (isNotEmpty()) append(" · ")
+                    append(state.git.currentBranch)
+                    if (state.git.gitDirty) append("（未提交）")
+                }
             }
         },
         subtitleColor = when {
@@ -1521,6 +1526,17 @@ internal fun ChatHeader(
                 containerColor = Card,
                 shape = CardShape,
             ) {
+                // 从顶栏副标题收进来的用量/余额：低频信息，需要一个去处但不该常驻首屏
+                DropdownMenuItem(
+                    text = { Text("本会话用量明细", fontSize = 15.sp) },
+                    onClick = { menuOpen = false; onShowUsageDetail() },
+                )
+                if (showBalance) {
+                    DropdownMenuItem(
+                        text = { Text("账户余额", fontSize = 15.sp) },
+                        onClick = { menuOpen = false; onShowUsageDetail() },
+                    )
+                }
                 /*
                  * 顺序（用户 1315 指定）：添加任务 → 压缩上下文 → 虚拟屏预览
                  * → 条件项（合并/回退，主对话不显示）→ 导出当前会话 → 删除当前会话。
@@ -1701,60 +1717,71 @@ internal fun EmptyState(
     configured: Boolean = true,
     onOpenSettings: () -> Unit = {},
 ) {
-    Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+    Column(
+        Modifier.fillMaxWidth().fillMaxHeight().padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(22.dp),
             color = AccentSoft,
-            modifier = Modifier.size(44.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, AccentLine),
+            modifier = Modifier.size(66.dp),
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(22.dp))
+                Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(32.dp))
             }
         }
         Text(
-            "机枢 · 端侧智能体",
+            "有什么可以帮你？",
             color = TextMain,
-            fontSize = 17.sp,
+            fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 10.dp),
+            modifier = Modifier.padding(top = 14.dp),
         )
-        // 没配模型时先说这一步：之前空态只讲能干什么，
-        // 用户点第一句话发出去才看到报错，等于把最容易卡住的一步藏起来了。
+        Text(
+            "能操作这台手机：跑 shell、读写文件、点屏幕、跨 App 完成任务",
+            color = TextSub,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp, start = 8.dp, end = 8.dp),
+        )
         if (!configured) {
             Surface(
                 color = WarnSoft,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
             ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
                     Text(
                         "还差一步：先配置模型",
                         color = TextMain,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "填上接口地址、API Key 和模型名就能开始对话。点下面按钮直达设置。",
+                        "填上接口地址、API Key 和模型名就能开始对话。",
                         color = TextSub,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         lineHeight = 18.sp,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                     Surface(
                         color = Accent,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).clickable { onOpenSettings() },
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(999.dp)).clickable { onOpenSettings() },
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Outlined.Tune, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Outlined.Tune, null, tint = Color.White, modifier = Modifier.size(15.dp))
                             Text(
                                 "去设置",
                                 color = Color.White,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(start = 6.dp),
                             )
                         }
@@ -1762,51 +1789,53 @@ internal fun EmptyState(
                 }
             }
         }
-        /*
-         * 原来这里是两段共 5 行多的「说明书」，把下面三个可点建议卡片
-         * 推到屏幕下半部，新用户第一眼看不到能做什么。
-         * 压成一句 tagline：能力点到了，篇幅省下来给建议卡片。
-         */
-        Text(
-            "能操作这台手机：跑 shell、读写文件、点屏幕、跨 App 完成任务，也能在对话里直接编译 APK。",
-            color = TextSub,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
-            modifier = Modifier.padding(top = 10.dp),
+        val tips = listOf(
+            Icons.Outlined.PhoneAndroid to "看看我现在在哪个应用，屏幕上有什么",
+            Icons.Outlined.Memory to "查一下手机内存和存储还剩多少",
+            Icons.Outlined.ContentPaste to "把剪贴板内容整理成待办写到文件",
+            Icons.Outlined.FolderOpen to "列一下 /sdcard/Download 最近的文件",
         )
-        Text(
-            "试试这些",
-            color = TextDim,
-            fontSize = 11.sp,
-            modifier = Modifier.padding(start = 2.dp, top = 12.dp, bottom = 6.dp),
-        )
-        listOf(
-            "看看我现在在哪个应用，屏幕上有什么",
-            "查一下手机内存和存储还剩多少",
-            "把剪贴板内容整理成待办写到文件",
-        ).forEach { s ->
-            Surface(
-                color = Card,
-                shape = RoundedCornerShape(14.dp),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(14.dp)).clickable { onPick(s) },
-            ) {
+        Column(
+            Modifier.fillMaxWidth().padding(top = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            tips.chunked(2).forEach { pair ->
                 Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Outlined.ChatBubbleOutline, null, tint = TextDim, modifier = Modifier.size(15.dp))
-                    Text(
-                        s,
-                        color = TextMain,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(start = 10.dp),
-                    )
+                    pair.forEach { (icon, text) ->
+                        Surface(
+                            color = Card,
+                            shape = RoundedCornerShape(20.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { onPick(text) },
+                        ) {
+                            Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+                                Icon(icon, null, tint = Accent, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text,
+                                    color = TextMain,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
     }
 }
+
 
 /* ---------------- 消息 ---------------- */
 

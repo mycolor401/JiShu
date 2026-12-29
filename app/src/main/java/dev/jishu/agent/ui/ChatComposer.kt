@@ -224,17 +224,23 @@ internal fun ParamText(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Text(
-        label,
-        color = TextSub,
-        fontSize = 12.sp,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = CardAlt,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
-    )
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Text(
+            label,
+            color = TextSub,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+        )
+    }
 }
 
 /** 把一段文本交给系统分享面板（只分享，不往输入框里塞）。 */
@@ -371,7 +377,7 @@ internal fun Composer(
          */
         val showComposerHighlight = LocalJiShuColors.current.dark
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             color = Card,
             border = androidx.compose.foundation.BorderStroke(1.dp, Line),
             modifier = Modifier.fillMaxWidth()
@@ -416,9 +422,10 @@ internal fun Composer(
                      */
                     Box(
                         Modifier
-                            .padding(start = 5.dp, top = 2.dp)
-                            .size(38.dp)
+                            .padding(start = 6.dp, top = 2.dp)
+                            .size(36.dp)
                             .clip(CircleShape)
+                            .background(CardAlt, CircleShape)
                             .clickable { onAdd() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -432,9 +439,10 @@ internal fun Composer(
                     if (onVoice != null) {
                         Box(
                             Modifier
-                                .padding(start = 1.dp, top = 2.dp)
-                                .size(38.dp)
+                                .padding(start = 6.dp, top = 2.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
+                                .background(CardAlt, CircleShape)
                                 .clickable { onVoice() },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -491,7 +499,7 @@ internal fun Composer(
                                 // 用户要求「等比缩小一点」：发送态与结束态共用这一个圆，
                                 // 所以直径一改两个状态一起缩；里面的箭头 / 方块按同比例跟着缩
                                 // （40→34 是 0.85 倍：箭头 20→17、方块 13→11、圆角 3→2.5）。
-                                .size(34.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 /*
                                  * 长按 → 开菜单直选发送语义（插话 / 排队 / 中断并发送）。
@@ -531,7 +539,7 @@ internal fun Composer(
                                         Icons.Filled.ArrowUpward,
                                         contentDescription = "发送",
                                         tint = if (enabled) Color.White else TextDim,
-                                        modifier = Modifier.size(17.dp),
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }

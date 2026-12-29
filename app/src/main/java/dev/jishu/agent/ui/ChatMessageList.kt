@@ -262,11 +262,13 @@ internal fun MessageList(
                 item(key = "skeleton", contentType = "skeleton") { ChatSkeleton() }
             } else {
                 item {
-                    EmptyState(
-                        onPick = onPickQuick,
-                        configured = state.prefs.isConfigured(),
-                        onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
-                    )
+                    Box(Modifier.fillParentMaxHeight()) {
+                        EmptyState(
+                            onPick = onPickQuick,
+                            configured = state.prefs.isConfigured(),
+                            onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
+                        )
+                    }
                 }
             }
         }
@@ -668,20 +670,21 @@ internal fun MessageRow(
                     shape = BubbleShape,
                     onLongPress = { at, r -> onLongPress?.invoke(at, r) },
                     onBounds = { r -> onSelBounds?.invoke(r) },
-                    // 绿底气泡：选区高亮用半透明白，默认蓝在绿底上看不清
-                    onLight = true,
+                    // 浅色气泡：选区高亮走默认主题色
+                    onLight = false,
                 ) {
                     var userExpanded by remember(m.text) { mutableStateOf(false) }
                     val userLong = m.text.length > 600
                     Column(
                         Modifier
-                            .widthIn(max = 290.dp)
-                            .background(Accent, BubbleShape)
+                            .widthIn(max = 300.dp)
+                            .background(Card, BubbleShape)
+                            .border(1.dp, Line, BubbleShape)
                             .padding(horizontal = 15.dp, vertical = 11.dp),
                     ) {
                         Text(
                             m.text,
-                            color = Color.White,
+                            color = TextMain,
                             fontSize = 15.sp,
                             lineHeight = (23 * cfg.lineHeightScale).sp,
                             letterSpacing = 0.2.sp,
@@ -691,7 +694,7 @@ internal fun MessageRow(
                         if (userLong) {
                             Text(
                                 if (userExpanded) "收起" else "展开全文（${m.text.length} 字）",
-                                color = Color.White.copy(alpha = 0.82f),
+                                color = AccentDeep,
                                 fontSize = 11.sp,
                                 modifier = Modifier
                                     .padding(top = 6.dp)
@@ -735,16 +738,10 @@ internal fun MessageRow(
                     .fillMaxWidth()
                     .padding(top = if (m.reasoning.isNotBlank()) 8.dp else 0.dp),
             ) {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    radius = LocalJiShuColors.current.bubbleRadius,
-                    tint = Card,
-                    content = {
-                        Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
-                            MdText(m.text, cursor = streaming)
-                        }
-                    },
-                )
+                // 国际 Agent 风格：助手正文直接排在页面上，不再套白卡
+                Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
+                    MdText(m.text, cursor = streaming)
+                }
             }
             }
             // 产物卡片只在流式结束后画，不能在 streaming 时画。
