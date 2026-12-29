@@ -11,8 +11,8 @@ import androidx.compose.runtime.setValue
  * 之前散在 AppState 各处，读它们的 Composable 会被业务状态的变化牵连重组；
  * 集中到一个对象后，改业务状态不再让展开面板失效。
  *
- * 不含分页的开合状态（envOpen*）：那 6 个开关语义上属于设置页的 Linux 分区，
- * 但它们的写点只在 SettingsScreen 内部，留作后续单独处理更安全。
+ * 设置页 Linux 分区的 6 个展开开关（envOpen*）拆分第二轮第 5 步已归位到这里，
+ * AppState 留同名转发，SettingsScreen/App 的既有读写写法不变。
  */
 class UiShellState {
 
@@ -27,6 +27,14 @@ class UiShellState {
 
     /** 中枢页「状态与自动化」旧卡片折叠区的展开态（切 tab 回来保持） */
     var hubLegacyOpen by mutableStateOf(false)
+
+    /** 设置页 Linux 环境卡各分区展开态：环境总览 / Linux 环境 / apt 换源 / 构建工具 / 插件 / 工具 */
+    var envOpenEnv by mutableStateOf(false)
+    var envOpenLinux by mutableStateOf(false)
+    var envOpenApt by mutableStateOf(false)
+    var envOpenBuild by mutableStateOf(false)
+    var envOpenPlugin by mutableStateOf(false)
+    var envOpenTool by mutableStateOf(false)
 
     /**
      * 跨页面跳转意图（取代旧的 tabRequest 数字约定）：App.kt 消费后置回 null。

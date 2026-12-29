@@ -21,8 +21,6 @@ import dev.jishu.agent.core.AskBus
 import dev.jishu.agent.core.ChatMessage
 import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.Prefs
-import dev.jishu.agent.core.decodeSessionBinding
-import dev.jishu.agent.core.encodeSessionBinding
 import dev.jishu.agent.core.resolveSessionProfile
 import dev.jishu.agent.core.COMPACT_NO_SAFE_CUT
 import dev.jishu.agent.core.COMPACT_TOO_FEW
@@ -45,7 +43,6 @@ import dev.jishu.agent.store.TeamRepo
 import dev.jishu.agent.store.TeamTask
 import dev.jishu.agent.tools.DispatchTeamTool
 import dev.jishu.agent.tools.TeamTaskSpec
-import dev.jishu.agent.agent.TeamRunner
 import dev.jishu.agent.tools.*
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -218,9 +215,9 @@ class AppState(val ctx: Context) {
      * 转发写法调用点完全一样（state.balance / state.refreshBalance()），
      * 且 State 对象本身可以在别处独立构造、单测。
      */
-    // lambda 延迟求值：构造到这里时 sessionModelId 还没赋初值，
+    // lambda 延迟求值：构造到这里时 modelState 还没构造（声明在下方模型段），
     // 传值会固化成「全局档案」；传 lambda 则每次查余额都现取本会话生效档案
-    val balanceState = BalanceState(prefs, scope, profileProvider = { effectiveProfile() })
+    val balanceState = BalanceState(prefs, scope, profileProvider = { modelState.effectiveProfile() })
 
 
     // 冷启动懒加载：ProotEnv/EngineLog/角色 seed 全是重活(解压 busybox、翻 assets、
@@ -331,36 +328,8 @@ class AppState(val ctx: Context) {
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
 
-    /**
-     * Linux 环境领域（重构第 3 块，见 EnvState.kt）。
-     *
-     * 探测动作留在 AppState（需要 runtime() 与 nativeLibraryDir），
-     * EnvState 只持有状态并负责防重入。
-     */
-    val env = EnvState(scope) { probeEnvStatus() }
-
-    private suspend fun probeEnvStatus(): String = withContext(Dispatchers.IO) {
-            val nd = ctx.applicationInfo.nativeLibraryDir
-            val rf = dev.jishu.agent.core.ProotEnv.ROOTFS
-            val cmd = buildString {
-                append("ND=").append(dev.jishu.agent.core.ProotEnv.sq(nd)).append("; RF=").append(dev.jishu.agent.core.ProotEnv.sq(rf)).append("; ")
-                append("echo '[proot 三件套]'; ")
-                append("for f in libproot.so libloader.so libtalloc.so; do ")
-                append("[ -f \$ND/\$f ] && echo \"OK \$f\" || echo \"缺失 \$f\"; done; ")
-                append("echo '[rootfs 关键组件]'; ")
-                append("for f in bin/bash usr/lib/jvm/java-21-openjdk/bin/java opt/gradle/bin/gradle opt/android-sdk/build-tools/34.0.0/aapt2 opt/maven-repo; do ")
-                append("[ -e \$RF/\$f ] && echo \"OK \$f\" || echo \"缺失 \$f\"; done; ")
-                append("echo \"[版本] \$(cat \$RF/.env-version 2>/dev/null || echo 无)\"; ")
-                append("echo \"[体积] \$(du -sh \$RF 2>/dev/null | cut -f1)\"; ")
-            }
-            val out = runtime().shell(cmd, useRoot = false, timeoutSec = 60, workdir = null)
-            val txt = buildString {
-                append("exit=").append(out.code).append('\n')
-                append(out.stdout.trim())
-                if (out.stderr.isNotBlank()) append("\n[stderr] ").append(out.stderr.trim())
-            }
-            txt
-    }
+    /** Linux 环境领域（重构第 3 块 + 拆分第二轮第 5 步，见 EnvState.kt）：逻辑已搬走，此处只转发。 */
+    val env = EnvState(ctx, prefs, scope, runtimeProvider = { runtime() })
 
     /* ---------------- 可选工具一键装（模块二） ---------------- */
 
@@ -371,33 +340,15 @@ class AppState(val ctx: Context) {
     /** 环境域只读快照，供 UI 直接读取（不与 AppState 内部同名的私有转发冲突） */
     val envUi: EnvState get() = env
 
-    fun checkEnvTool(tool: EnvToolItem) = runEnvToolCmd(tool, tool.checkCmd, install = false)
+    fun checkEnvTool(tool: EnvToolItem) = env.checkEnvTool(tool)
 
-    fun installEnvTool(tool: EnvToolItem) {
-        val cmd = if (tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd
-        runEnvToolCmd(tool, cmd, install = true)
-    }
+    fun installEnvTool(tool: EnvToolItem) = env.installEnvTool(tool)
 
     /**
-     * 同步装一个环境工具：真正跑完 apt/yum 命令、更新状态、返回(是否成功, 结果消息)。
-     * 供插件套件装配用——等真实结果，而不是"触发即返回"的假安装。
+     * 同步装一个环境工具（实现已搬入 EnvState）：供插件套件装配用，
+     * plugin 构造注入的 installEnvToolSync 回调指向这里。
      */
-    private suspend fun installEnvToolSync(tool: EnvToolItem): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val linuxEnv = linuxEnvById(prefs.selectedEnvId)
-        val cmd = if (tool.aptInstallCmd.isNotBlank()) tool.aptInstallCmd else tool.installCmd
-        val nd = ctx.applicationInfo.nativeLibraryDir
-        val wrapped = dev.jishu.agent.core.ProotEnv.wrap(nd, cmd)
-        val out = runtime().shell(wrapped, useRoot = false, timeoutSec = 600, workdir = null)
-        val firstLine = out.stdout.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(70) ?: ""
-        val pair = if (out.code == 0) {
-            true to ("✅ 已装" + firstLine.let { if (it.isBlank()) "" else "（$it）" })
-        } else {
-            val err = out.stderr.ifBlank { out.stdout }.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(70) ?: "exit=${out.code}"
-            false to ("❌ 失败：$err")
-        }
-        withContext(Dispatchers.Main) { env.markEnvTool(tool.id, pair.second) }
-        pair
-    }
+    private suspend fun installEnvToolSync(tool: EnvToolItem): Pair<Boolean, String> = env.installEnvToolSync(tool)
 
     /* ---------------- 在线搭建构建工具（全在线：apt JDK + 下 Gradle/SDK + 内置 arm64 工具覆盖） ---------------- */
 
@@ -407,182 +358,11 @@ class AppState(val ctx: Context) {
 
     /** 在线搭建构建工具的实时步骤，已迁到 EnvState。 */
 
-    /**
-     * 在线搭建构建工具：apt 装 JDK21、下载 Gradle8.5 + Google build-tools/platform、
-     * 用 App 内置的 arm64 静态工具(aapt/aapt2/aidl/zipalign)覆盖 Google 的 x86 版、
-     * 并配 Gradle init 在线仓库(google/mavenCentral，首次构建在线拉依赖)。
-     * 后台执行，进度/结果看 env.buildEnvBusy / buildEnvMsg。
-     */
-    fun setupBuildEnv() {
-        if (env.buildEnvBusy) return
-        if (!dev.jishu.agent.core.ProotEnv.coreReady()) {
-            buildEnvMsg = "请先在上面「Linux 环境」卡安装基础环境(构建工具要装进容器里)"
-            return
-        }
-        env.beginBuildEnv()
-        buildEnvMsg = "开始搭建构建工具(下载 JDK/Gradle/SDK 国内镜像 + busybox 解压，全程不装 dpkg，绕开 SELinux)…"
-        scope.launch(Dispatchers.IO) {
-            val rootfsDir = java.io.File(dev.jishu.agent.core.ProotEnv.ROOTFS)
-            val work = java.io.File(rootfsDir, "root/buildtools")
-            work.mkdirs()
-            // busybox(静态 aarch64，解压用，不依赖 rootfs 库/工具) + arm64 工具包拷进 rootfs
-            val bbDst = java.io.File(work, "busybox")
-            val toolsOk = runCatching {
-                ctx.assets.open("busybox").use { inp -> bbDst.outputStream().use { out -> inp.copyTo(out) } }
-                bbDst.setExecutable(true, false)
-                java.io.File(work, "rootfs-tools.bin").outputStream().use { out ->
-                    ctx.assets.open("rootfs-tools.bin").use { inp -> inp.copyTo(out) }
-                }
-                true
-            }.getOrElse { false }
-            var lastErr = if (!toolsOk) "内置 busybox/工具包拷贝失败" else ""
-            fun setStep(s: String) { scope.launch(Dispatchers.Main) { env.updateBuildEnvStep(s) } }
-            val client = dev.jishu.agent.core.Http.download
-            // 单源下载一次（被 dl 的多源循环调用）；use 内用局部返回，成败用 ok 传出
-            fun downloadOnce(name: String, url: String, dst: java.io.File, minBytes: Long): Boolean {
-                return try {
-                    var ok = false
-                    val req = okhttp3.Request.Builder().url(url).build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            lastErr = "下载 $name 失败 HTTP ${resp.code}"
-                            android.util.Log.e("SetupBE", "$lastErr url=$url")
-                            setStep(lastErr)
-                            return@use
-                        }
-                        val body = resp.body
-                        if (body == null) { lastErr = "下载 $name 失败：响应为空"; setStep(lastErr); return@use }
-                        val total = body.contentLength()
-                        var read = 0L
-                        body.byteStream().use { inp ->
-                            dst.outputStream().use { out ->
-                                val buf = ByteArray(64 * 1024)
-                                while (true) {
-                                    val n = inp.read(buf); if (n < 0) break
-                                    out.write(buf, 0, n); read += n
-                                    val pct = if (total > 0) (read * 100 / total).toInt() else 0
-                                    setStep("下载 $name ${pct}% (${read / 1024 / 1024}/${if (total > 0) total / 1024 / 1024 else "?"}MB)")
-                                }
-                                out.flush()
-                            }
-                        }
-                        val sz = dst.length()
-                        ok = sz >= minBytes
-                        if (!ok) { lastErr = "下载 $name 大小异常：${sz / 1024 / 1024}MB < ${minBytes / 1024 / 1024}MB（疑似下到错误页）"; setStep(lastErr) }
-                    }
-                    ok
-                } catch (e: Exception) { lastErr = "下载 $name 异常：${e.message}"; android.util.Log.e("SetupBE", "$lastErr url=$url", e); setStep(lastErr); false }
-            }
-            // 多源 fallback：镜像站可能对手机 IP 限流返回 403，逐个源试，成功即停
-            fun dl(name: String, urls: List<String>, minBytes: Long): Boolean {
-                val dst = java.io.File(work, name)
-                for ((idx, url) in urls.withIndex()) {
-                    if (dst.exists()) dst.delete()
-                    if (downloadOnce(name, url, dst, minBytes)) return true
-                    if (idx < urls.size - 1) setStep("$name 当前源失败，切换备用源（${idx + 2}/${urls.size}）")
-                }
-                return false
-            }
-            val okDl = toolsOk &&
-                dl("jdk.tar.gz", listOf(
-                    "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/aarch64/linux/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz",
-                    "https://gh-proxy.com/https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz",
-                ), 100L * 1024 * 1024) &&
-                dl("gradle.zip", listOf(
-                    "https://mirrors.cloud.tencent.com/gradle/gradle-8.5-bin.zip",
-                    "https://mirrors.huaweicloud.com/gradle/gradle-8.5-bin.zip",
-                    "https://services.gradle.org/distributions/gradle-8.5-bin.zip",
-                ), 100L * 1024 * 1024) &&
-                dl("bt.zip", listOf(
-                    "https://mirrors.cloud.tencent.com/AndroidSDK/build-tools_r36_linux.zip",
-                    "https://dl.google.com/android/repository/build-tools_r36_linux.zip",
-                ), 10L * 1024 * 1024) &&
-                dl("p.zip", listOf(
-                    "https://mirrors.cloud.tencent.com/AndroidSDK/platform-35_r02.zip",
-                    "https://dl.google.com/android/repository/platform-35_r02.zip",
-                ), 10L * 1024 * 1024)
-            if (!okDl) {
-                scope.launch(Dispatchers.Main) {
-                    env.finishBuildEnv(null)
-                    buildEnvMsg = "❌ " + lastErr.ifBlank { "下载失败(检查网络/镜像源)" }
-                }
-                return@launch
-            }
-            setStep("解压装配(不装 dpkg)")
-            val nd = ctx.applicationInfo.nativeLibraryDir
-            fun sh(cmd: String) = runtime().shell(dev.jishu.agent.core.ProotEnv.wrap(nd, cmd), useRoot = false, timeoutSec = 600, workdir = null)
-            val pre = "set -e; BB=/root/buildtools/busybox; cd /root/buildtools; "
-            // 拆多步：解压 JDK/Gradle/SDK 各要几十秒，一条大命令会卡住无反馈；每步完成实时更新第 n/5 步
-            val steps = listOf(
-                "解压 JDK 21(1/5)" to pre + "mkdir -p /usr/lib/jvm /opt/gradle/bin /opt/android-sdk/build-tools/34.0.0 /opt/android-sdk/platforms/android-34 /opt/maven-repo /root/.gradle; \$BB tar xzf jdk.tar.gz -C /usr/lib/jvm && ln -sfn jdk-21.0.13+9 /usr/lib/jvm/java-21-openjdk",
-                "解压 Gradle 8.5(2/5)" to pre + "\$BB unzip -q -o gradle.zip -d /opt/gradle && ln -sf gradle-8.5/bin/gradle /opt/gradle/bin/gradle",
-                "解压 Android build-tools(3/5)" to pre + "\$BB unzip -q -o bt.zip -d /tmp/btx && cp -a /tmp/btx/android-16/. /opt/android-sdk/build-tools/34.0.0/",
-                "解压 Android platform + arm64 工具(4/5)" to pre + "\$BB unzip -q -o p.zip -d /tmp/px && cp /tmp/px/android-35/android.jar /opt/android-sdk/platforms/android-34/; \$BB tar xf rootfs-tools.bin -C /opt/android-sdk/build-tools/34.0.0/ 2>/dev/null || true; chmod +x /opt/android-sdk/build-tools/34.0.0/aapt /opt/android-sdk/build-tools/34.0.0/aapt2 /opt/android-sdk/build-tools/34.0.0/aidl /opt/android-sdk/build-tools/34.0.0/zipalign 2>/dev/null || true",
-                "配置 Gradle 仓库并验证(5/5)" to pre + "mkdir -p /opt/android-sdk/licenses; printf '8933bad161af4178b1185d1a37fbf41ea5269c55\\nd56f5187479451eabf01fb78af6dfcb131a6481e\\n24333f8a63b6825ea9c5514f83c2829b004d1fee\\n' > /opt/android-sdk/licenses/android-sdk-license; printf '84831b9409646a918e30573bab4c9c91346d8abd\\n' > /opt/android-sdk/licenses/android-sdk-preview-license; printf '%s\\n' 'allprojects { buildscript { repositories { google(); mavenCentral() } }; repositories { google(); mavenCentral() } }' 'allprojects { p -> p.afterEvaluate { def a = p.extensions.findByName(\"android\"); if (a != null) { a.aapt2FromMavenOverride = \"/opt/android-sdk/build-tools/34.0.0/aapt2\" } } }' > /root/.gradle/init.gradle; rm -rf /root/buildtools /tmp/btx /tmp/px; echo OK_JDK=\$(/usr/lib/jvm/java-21-openjdk/bin/java -version 2>&1 | head -1); echo OK_AAPT2=\$(/opt/android-sdk/build-tools/34.0.0/aapt2 version 2>&1 | head -1); echo SETUP_DONE"
-            )
-            var failedStep = ""; var failOut = ""; var lastOut = ""
-            for ((label, cmd) in steps) {
-                setStep(label)
-                val r = sh(cmd)
-                lastOut = (r.stdout + "\n" + r.stderr).trim()
-                if (r.code != 0) { failedStep = label; failOut = lastOut; break }
-            }
-            val done = failedStep.isEmpty() && lastOut.contains("SETUP_DONE")
-            scope.launch(Dispatchers.Main) {
-                env.finishBuildEnv(null)
-                val msg = when {
-                    !toolsOk -> "❌ 内置 busybox/arm64 工具包读取失败"
-                    done -> "✅ 构建工具搭建完成(全程无 dpkg，绕开 SELinux)：JDK21/Gradle8.5/Android SDK(arm64 aapt2) 已就位"
-                    else -> "❌ ${failedStep.ifBlank { "配置/验证" }}失败：" + failOut.ifBlank { lastOut }.take(900)
-                }
-                buildEnvMsg = msg
-                // 同步"上次安装结果"：否则设置页那行永远停留在 rootfs 安装时的旧"缺少构建组件"提示
-                dev.jishu.agent.core.EnvInstallState.reportBuildEnv(msg, done)
-            }
-        }
-    }
-
-    private fun runEnvToolCmd(tool: EnvToolItem, guestCmd: String, install: Boolean) {
-        val cur = env.envToolState[tool.id] ?: ""
-        if (cur.startsWith("…")) return
-        env.markEnvTool(tool.id, "…${if (install) "安装" else "检测"}中")
-        scope.launch(Dispatchers.IO) {
-            val nd = ctx.applicationInfo.nativeLibraryDir
-            val wrapped = dev.jishu.agent.core.ProotEnv.wrap(nd, guestCmd)
-            val out = runtime().shell(wrapped, useRoot = false, timeoutSec = if (install) 600 else 60, workdir = null)
-            val firstLine = { s: String -> s.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(70) ?: "" }
-            val res = if (out.code == 0) {
-                "✅ 已装" + firstLine(out.stdout).let { if (it.isBlank()) "" else "（$it）" }
-            } else if (install) {
-                "❌ 失败：" + firstLine(out.stderr.ifBlank { out.stdout }).ifBlank { "exit=${out.code}" }
-            } else {
-                "⬜ 未装"
-            }
-            scope.launch(Dispatchers.Main) { env.markEnvTool(tool.id, res) }
-        }
-    }
+    fun setupBuildEnv() = env.setupBuildEnv()
 
     /* ---------------- apt 一键换源（Ubuntu/Debian/Kali） ---------------- */
 
-    /** 把当前选中的 Ubuntu/Debian/Kali 环境的 apt 源一键换成国内镜像并 apt update。 */
-    fun aptMirror(mirrorId: String) {
-        if (env.aptBusy) return
-        env.beginApt()
-        scope.launch(Dispatchers.IO) {
-            val res = try {
-                val nd = ctx.applicationInfo.nativeLibraryDir
-                val envTool = EnvTool(nd)
-                val args = org.json.JSONObject().apply {
-                    put("action", "apt_mirror")
-                    if (mirrorId.isNotBlank()) put("mirror", mirrorId)
-                }
-                envTool.run(args, runtime())
-            } catch (e: Exception) {
-                "❌ 换源失败：${e.message}"
-            }
-            scope.launch(Dispatchers.Main) { env.finishApt(res) }
-        }
-    }
+    fun aptMirror(mirrorId: String) = env.aptMirror(mirrorId)
 
     /* ---------------- 角色卡（模块四） ---------------- */
 
@@ -614,159 +394,32 @@ class AppState(val ctx: Context) {
 
 
     /**
-     * 只切**本会话**的模型，不动全局默认。
-     *
-     * 对话页顶栏 chip 走这条：用户在某个会话里换模型，本意是「这个会话换个脑子」，
-     * 不是「以后所有会话都换成它」。旧实现顺手改了全局档案，导致切换一个会话
-     * 会把所有跟随全局的会话一起换掉——每会话独立模型就名存实亡了。
-     *
-     * @param id    档案 id；传空串表示解绑，回到「跟随全局」
-     * @param model 这个档案下要用的模型名；空 = 用档案自己的默认模型。
-     *              编码成 `id|model` 存进绑定列（见 [encodeSessionBinding]），老数据纯 id 照常解析
+     * 模型档案/用量领域（拆分第二轮第 6 步，见 ModelState.kt）：逻辑已搬走，此处只转发。
+     * session/shell 声明在本段之后，跨域依赖走 lambda 延迟求值，声明顺序不变。
      */
-    fun switchSessionModel(id: String, model: String = "") {
-        val target = if (id.isBlank()) "" else encodeSessionBinding(id, model)
-        if (session.sessionId > 0) runCatching { repo.setSessionModel(session.sessionId, target) }
-        sessionModelId = target
-        if (id.isNotBlank()) prefs.touchRecentProfile(id)
-        shell.bumpConfigVersion()
-        refreshSessions()
-    }
-
-    /**
-     * 改全局默认档案：影响所有「跟随全局」的会话，以及之后新建的会话。
-     *
-     * 与 [switchSessionModel] 分开之后，两条语义各自的入口都直白：
-     * 对话页 = 只改这个会话；设置页 / 弹窗里的「设为默认」= 改全局。
-     */
-    fun switchGlobalModel(id: String) {
-        if (id.isBlank()) return
-        prefs.selectProfile(id)
-        prefs.touchRecentProfile(id)
-        shell.bumpConfigVersion()
-    }
-
-    /**
-     * 档案被删后清理所有指向它的会话绑定，并把当前会话的内存态一起纠正。
-     *
-     * 只改库不纠正 [sessionModelId] 会留下更隐蔽的问题：库里的绑定已经清空，
-     * 但当前会话的 chip 仍显示被删掉的模型名，直到重启或切会话才恢复——
-     * 这期间用户看到的模型名和实际发请求用的模型不是同一个。
-     *
-     * @return 受影响的会话数
-     */
-    fun clearProfileBindings(profileId: String): Int {
-        if (profileId.isBlank()) return 0
-        // 绑定列现在可能是 `id|model`：LIKE 'id|%' 把带子模型的一并清掉
-        val n = runCatching { repo.clearModelBinding(profileId) }.getOrDefault(0)
-        if (decodeSessionBinding(sessionModelId).first == profileId) sessionModelId = ""
-        shell.bumpConfigVersion()
-        refreshSessions()
-        return n
-    }
-
-    /**
-     * 当前会话绑定的模型档案 id（空表示未绑定，跟随全局）。
-     *
-     * 用状态字段缓存而不是每次读库：顶栏 chip 在每次重组时都要显示它，
-     * 在 composable 里同步查 SQLite 会把 IO 带到渲染路径上。
-     */
-    var sessionModelId by mutableStateOf("")
-        private set
-
-    private fun refreshSessionModel() {
-        sessionModelId = runCatching { repo.sessionBindings(session.sessionId).modelProfile }.getOrDefault("")
-        refreshSessionUsage()
-    }
-
-    /**
-     * 本会话累计用量（token / 请求数）。
-     *
-     * 与全局账本的分工：全局那份回答「今天总共花了多少」，这份回答「**这个**会话花了多少」。
-     * 长任务烧几十万 token 时，全局数字分不清是哪个会话烧的，尤其团队子任务并行时更是如此。
-     *
-     * 缓存成状态字段而不是每次重组查库：副标题行在每次重组都要读它。
-     */
-    var sessionUsage by mutableStateOf(SessionUsage())
-        private set
-
-    /**
-     * 重读本会话用量。
-     *
-     * 调用时机：切会话/新建会话/冷启动恢复，以及每轮模型请求结束后。
-     * 查库是单行主键定位，代价可忽略；不必为此做防抖。
-     */
-    fun refreshSessionUsage() {
-        val sid = session.sessionId
-        sessionUsage = runCatching {
-            if (sid > 0) repo.sessionUsage(sid) else SessionUsage()
-        }.getOrDefault(SessionUsage())
-    }
-
-    /**
-     * 本会话的估算成本（元）；档案没填单价时返回 null。
-     *
-     * 返回 null 而不是 0.0：0 会被显示成「¥0.00」，用户会以为这一轮真的没花钱；
-     * null 让界面直接不显示成本，语义才是「算不出来」。
-     */
-    fun sessionCost(): Double? {
-        val prof = effectiveProfile()
-        if (!prof.hasPricing) return null
-        val u = sessionUsage
-        if (u.isEmpty) return null
-        return prof.estimateCost(u.promptTokens, u.completionTokens)
-    }
-
-    /**
-     * 当前会话**实际生效**的模型档案：会话绑定优先，空或档案已失效则回落全局。
-     *
-     * 与 [dev.jishu.agent.agent.AgentEngine.profileFor] 严格同口径——两处若不一致，
-     * 就会重现「界面按 A 判断能力、引擎实际用 B 发请求」这类鬼故事
-     * （图片开关误报、思考档位提示反了、余额查的是另一家）。
-     */
-    fun effectiveProfile(): ModelProfile {
-        return resolveSessionProfile(sessionModelId, prefs.profiles, prefs.activeProfile)
-    }
-
-    /**
-     * 当前会话实际生效的**模型名**（输入框那枚 chip 用）。
-     *
-     * 只给模型名，不带档案名。原先是 `档案名 · 模型名`（如 `MiniMax · MiniMax-M4`），
-     * 但模型名本身通常已经带着厂商信息，前面再挂一个档案名只是把同一件事说两遍，
-     * 还把 chip 挤掉一半宽度——`MiniMax · MiniMax-…` 后面真正有用的部分被省略号吃掉了。
-     * 「这个模型是哪家的」在点开的模型选择弹窗里一目了然（每行都有档案名与子模型清单），
-     * 不必在输入框里重复。
-     *
-     * 绑定串可能是 `id` 或 `id|model`（见 [encodeSessionBinding]）：先解出档案 id 再查，
-     * 绑了子模型时用子模型名，否则用档案的默认模型名；绑定失效则回落全局档案。
-     *
-     * 显示走 [dev.jishu.agent.core.ModelName.short]：去掉中转前缀、超长中间截断。
-     * **发请求用的仍是 `prof.model` 原值**，这里只影响文案。
-     */
-    fun currentModelName(): String {
-        val p = if (sessionModelId.isNotBlank()) {
-            val (pid, m) = decodeSessionBinding(sessionModelId)
-            prefs.profiles.firstOrNull { it.id == pid }?.let { prof ->
-                // 绑了清单里的子模型就用它，否则用档案默认模型
-                return dev.jishu.agent.core.ModelName.short(
-                    if (m.isNotBlank() && m != prof.model) m else prof.model
-                )
-            }
-            null
-        } else null
-        return dev.jishu.agent.core.ModelName.short((p ?: prefs.activeProfile).model)
-    }
-
-    /** 设置思考等级：off / low / medium / high */
-    fun setThinkingLevel(level: String) {
-        if (level == prefs.thinkingLevel) return
-        prefs.thinkingLevel = level
-        shell.bumpConfigVersion()
-    }
-
-    /** 拉某个端点的模型清单（设置页用：地址与 key 可以是还没保存的输入） */
+    val modelState = ModelState(
+        prefs, repo,
+        sessionIdProvider = { session.sessionId },
+        bumpConfigVersion = { shell.bumpConfigVersion() },
+        refreshSessions = { refreshSessions() },
+    )
+    fun switchSessionModel(id: String, model: String = "") = modelState.switchSessionModel(id, model)
+    fun switchGlobalModel(id: String) = modelState.switchGlobalModel(id)
+    fun clearProfileBindings(profileId: String): Int = modelState.clearProfileBindings(profileId)
+    var sessionModelId: String
+        get() = modelState.sessionModelId
+        private set(v) { modelState.sessionModelId = v }
+    private fun refreshSessionModel() = modelState.refreshSessionModel()
+    var sessionUsage: SessionUsage
+        get() = modelState.sessionUsage
+        private set(v) { modelState.sessionUsage = v }
+    fun refreshSessionUsage() = modelState.refreshSessionUsage()
+    fun sessionCost(): Double? = modelState.sessionCost()
+    fun effectiveProfile(): ModelProfile = modelState.effectiveProfile()
+    fun currentModelName(): String = modelState.currentModelName()
+    fun setThinkingLevel(level: String) = modelState.setThinkingLevel(level)
     suspend fun fetchModels(baseUrl: String, apiKey: String): Result<List<String>> =
-        dev.jishu.agent.llm.OpenAiClient(prefs).fetchModels(baseUrl, apiKey)
+        modelState.fetchModels(baseUrl, apiKey)
 
 
     /** 审批无人应答时的等待上限（秒）。超时自动拒绝，任务不会永久卡住。 */
@@ -834,494 +487,52 @@ class AppState(val ctx: Context) {
         registry.register(dispatchTool)
     }
 
-    /* ================= 多 Agent 团队（CodeForge 移植） =================
-     * 一个项目内多个子 Agent 在独立 git 分支 + worktree 并行干活：
-     * 模型分三档按任务类型自动分配；全局并行度配额（所有项目共享）；
-     * 每项目分支上限，派遣前自动无损清理；单任务可手动指定模型；
-     * 子 Agent 干完进 REVIEWED，由主对话逐个审查合并。 */
-
-    val teamRepo = TeamRepo(repo.db)
-    private val teamRunner = TeamRunner(
-        ctx, prefs, repo, teamRepo, registry,
-        File(ctx.filesDir.absolutePath), File(ctx.cacheDir.absolutePath), memory,
+    /**
+     * 多 Agent 团队领域（拆分第二轮第 8 步，见 TeamState.kt）：逻辑已搬走，此处只转发。
+     * 声明位置与拆分前团队段一致（engine 组装 init 之后，不改声明顺序）；
+     * session/shell/git 持有层声明在本段之后，跨域依赖走 lambda 延迟求值。
+     * DispatchTeamTool 的 dispatcher 闭包保持指向下面的 teamDispatch 转发：
+     * 闭包调用时 team 早已构造完成，改指 team.teamDispatch 无收益、只多一处改动。
+     */
+    val team = TeamState(
+        ctx, prefs, repo, registry, memory, gitRepo, scope,
+        sessionIdProvider = { session.sessionId },
+        runtimeProvider = { runtime() },
+        onNotice = { shell.notice = it },
+        ensureProjectGit = { git.ensureProjectGit(it) },
+        worktreePathFor = { project, branch -> git.worktreePathFor(project, branch) },
+        isGitBusy = { git.gitBusy },
+        setGitBusy = { git.gitBusy = it },
+        refreshGitStatus = { git.refreshGitStatus() },
+        notifyTeamStatus = { taskId, status -> notifyTeamStatus(taskId, status) },
+        cancelTeamNotify = { taskId, status -> cancelTeamNotify(taskId, status) },
     )
-
-    /** 看板用的任务列表（按项目聚合，跨会话）。 */
-    var teamTasks by mutableStateOf<List<TeamTask>>(emptyList())
-        private set
-
-    /** 运行中/排队中任务的 Job：停任务、取消用。 */
-    private val teamJobs = mutableMapOf<String, Job>()
-
-    /** 当前正在跑的子 Agent 数（全局计数，配合 teamMaxParallel 轮询排队，额度改动即时生效）。 */
-    private val teamRunning = java.util.concurrent.atomic.AtomicInteger(0)
-
-    /** 刷新团队任务缓存。派遣/状态变化/审查操作后调用。 */
-    fun refreshTeamTasks() {
-        val project = prefs.projectDir
-        scope.launch {
-            val list = withContext(Dispatchers.IO) {
-                if (project.isBlank()) emptyList() else teamRepo.listByProject(project)
-            }
-            teamTasks = list
-        }
-    }
-
-    /**
-     * 模型分档解析：CODE→强模型；TEST→中档；DOCS/RESEARCH→轻量。
-     * 逐级回退：轻空→中、中空→强、强空→空串（引擎回退主对话当前模型）。
-     * spec.model 非空（派遣确认里手动指定）时优先，仅本次生效。
-     *
-     * 返回的是**会话绑定串**（`id` 或 `id|子模型名`，见 [encodeSessionBinding]），
-     * 直接喂给 [dev.jishu.agent.store.SessionRepo.setSessionModel]，
-     * 引擎侧 [resolveSessionProfile] 负责解析——与主对话的会话绑定走同一条通路，
-     * 不必为团队模式另写一套模型选择逻辑。
-     */
-    private fun resolveTeamModel(type: String, manual: String = ""): String {
-        if (manual.isNotBlank()) {
-            val raw = manual.trim()
-            // 1) 档案 id：直接用
-            prefs.profiles.firstOrNull { it.id == raw }?.let { return it.id }
-            // 2) 模型名（默认模型或清单里的子模型）：绑到那个档案并带上模型名，
-            //    这样同一个档案下换子模型也生效（以前只认档案默认模型）
-            prefs.profiles.firstOrNull { it.model == raw || raw in it.models }?.let { p ->
-                return encodeSessionBinding(p.id, if (raw == p.model) "" else raw)
-            }
-            // 3) 档案名：按默认模型用
-            prefs.profiles.firstOrNull { it.name == raw }?.let { return it.id }
-            // 4) 全都匹配不到（手打错名字）：回退分档解析。
-            //    绝不能把一个非档案 id 写进会话——引擎 profileFor 找不到会静默回退当前模型，
-            //    用户以为指定成功了，实际跑的是别的模型。
-            return tierModel(type)
-        }
-        return tierModel(type)
-    }
-
-    /** 按任务类型取分档绑定串，逐级回退；全空返回空串（引擎回退主对话当前模型）。 */
-    private fun tierModel(type: String): String = when (type) {
-        TeamTask.TYPE_CODE -> prefs.teamModelStrong
-        TeamTask.TYPE_TEST -> prefs.teamModelMedium.ifBlank { prefs.teamModelStrong }
-        else -> prefs.teamModelLight
-            .ifBlank { prefs.teamModelMedium }
-            .ifBlank { prefs.teamModelStrong }
-    }
-
-    /**
-     * 派遣一批子任务（DispatchTeamTool 与看板 UI 共用入口）。
-     * 返回人类可读结果：任务 id 清单 + 调度状态；额度不足时返回错误与清理情况。
-     */
-    suspend fun teamDispatch(goal: String, specs: List<TeamTaskSpec>): String {
-        if (!prefs.gitEnabled) return "错误：多 Agent 团队依赖 git 分支隔离，请在能力页「多 Agent 团队与 Git」卡片里开启 git 分支隔离"
-        val project = prefs.projectDir
-        if (project.isBlank()) return "错误：未设置项目目录（设置里指定后再派遣）"
-        // 项目还不是 git 仓库就地初始化：团队模式的第一站（与主对话建分支共用同一就绪逻辑）
-        if (!ensureProjectGit(project)) return "错误：git 就绪失败，请检查项目目录权限"
-
-        // 分支上限检查：超额先自动无损清理已终结任务的残留分支，仍超额才拒绝
-        val limit = prefs.teamMaxBranches
-        var cleaned = 0
-        if (teamRepo.activeBranchCount(project) + specs.size > limit) {
-            cleaned = teamCleanupStaleBranches(project)
-        }
-        val active = teamRepo.activeBranchCount(project)
-        if (active + specs.size > limit) {
-            return "错误：分支额度不足——项目「${File(project).name}」上限 $limit 个并行分支，" +
-                "当前占用 $active，本批 $specs.size（已自动清理 $cleaned 个残留分支仍超额）。" +
-                "请先到能力页看板合并或停止部分任务。"
-        }
-
-        // 逐任务落 PENDING：分支名 team/<id>，模型按档位（或手动指定）解析
-        val created = specs.map { spec ->
-            val id = "t-" + java.util.UUID.randomUUID().toString().take(8)
-            teamRepo.insert(
-                TeamTask(
-                    id = id,
-                    sessionId = session.sessionId,
-                    projectDir = project,
-                    title = spec.title,
-                    instruction = spec.instruction,
-                    type = spec.type,
-                    status = TeamTask.STATUS_PENDING,
-                    branch = "team/$id",
-                    modelId = resolveTeamModel(spec.type, spec.model),
-                    characterId = spec.characterId,
-                )
-            )
-            id
-        }
-        refreshTeamTasks()
-        created.forEach { scheduleTeamTask(it) }
-
-        val running = teamRunning.get().coerceAtMost(prefs.teamMaxParallel)
-        val queued = created.size - running
-        val lines = created.mapNotNull { id -> teamRepo.get(id)?.let { "${it.id} ${it.title}（${it.type}）" } }
-        return "已派遣 ${created.size} 个子任务（目标：$goal）。\n" +
-            "并行上限 ${prefs.teamMaxParallel}：$running 个已启动${if (queued > 0) "，$queued 个排队等待" else ""}。\n" +
-            lines.joinToString("\n") + "\n" +
-            "子 Agent 在独立分支工作，完成后进待审查队列，由你逐个审查合并。"
-    }
-
-    /** 调度一个任务：轮询等并行额度（全局配额），拿到就跑。 */
-    private fun scheduleTeamTask(id: String) {
-        val job = scope.launch {
-            // 排队等待全局并行额度：轮询而非 Semaphore，teamMaxParallel 改动即时生效
-            while (teamRunning.get() >= prefs.teamMaxParallel) { delay(400) }
-            teamRunning.incrementAndGet()
-            try {
-                runTeamTask(id)
-            } finally {
-                teamRunning.decrementAndGet()
-            }
-        }
-        teamJobs[id] = job
-        // 条件删除：打回重做会在旧 job 收尾前注册新 job，直接 remove(id) 会把新 job 误删导致停不掉
-        job.invokeOnCompletion { if (teamJobs[id] === job) teamJobs.remove(id) }
-    }
-
-    /** 跑一个任务：建 worktree → 子引擎执行 → 状态回流（REVIEWED/回退重排/FAILED）。 */
-    private suspend fun runTeamTask(id: String) {
-        val task = teamRepo.get(id) ?: return
-        teamRepo.update(id) { it.copy(status = TeamTask.STATUS_RUNNING) }
-        refreshTeamTasks()
-        val rt = runtime()
-        val project = task.projectDir
-        val workdir = worktreePathFor(project, task.branch)
-        /*
-         * 挂工作副本：首轮建分支，重试复用已有分支。
-         *
-         * 重试时分支一定还在（`git worktree remove` 只摘挂载、不删分支），
-         * 若还用 `-b` 会 `fatal: a branch named 'team/x' already exists`（实测 RC=255），
-         * 子 Agent 就会在不存在、或残留上一轮内容的目录里干活。
-         */
-        var wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir, createBranch = task.retries == 0)
-        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===")) {
-            // 老分支残留了挂载记录：先摘掉再挂（仍不新建分支）
-            gitRepo.worktreeRemove(rt, project, workdir)
-            wr = gitRepo.worktreeAdd(rt, project, task.branch, workdir, createBranch = false)
-        }
-        if (wr.code != 0 && !wr.stdout.contains("===GIT_RC=0===")) {
-            // 挂不上就别让子 Agent 裸跑：没有隔离工作区的改动会落到主仓库，破坏前提
-            teamRepo.update(id) {
-                it.copy(
-                    status = TeamTask.STATUS_FAILED,
-                    result = "工作副本创建失败：${wr.stdout.take(300)}",
-                )
-            }
-            refreshTeamTasks()
-            notifyTeamStatus(id, TeamTask.STATUS_FAILED)
-            return
-        }
-        teamRepo.update(id) { it.copy(workdir = workdir) }
-
-        val outcome = teamRunner.runTask(task, task.modelId, task.branch, workdir)
-        val brief = outcome.summary.take(2000)
-        if (outcome.ok) {
-            /*
-             * 必须把 worktree 里的改动提交到任务分支，否则「合并」是空操作。
-             *
-             * 实测：worktree 里改了文件但没 commit，`git merge --no-ff team/x` 返回
-             * "Already up to date." 且 RC=0 —— 调用方据此判定成功、标记 MERGED、
-             * 然后 worktree remove --force 把改动连副本一起丢掉。用户看到「已合并」，
-             * 主分支一个字节都没变。这是静默的数据丢失。
-             */
-            val committed = withContext(Dispatchers.IO) {
-                runCatching { gitRepo.commitAllIfDirty(rt, workdir, "team(${task.id}): ${task.title}") }
-                    .getOrDefault(false)
-            }
-            teamRepo.update(id) {
-                it.copy(
-                    status = TeamTask.STATUS_REVIEWED,
-                    result = if (committed) brief else "$brief\n[提示] 工作副本提交失败，合并前请检查 git 状态",
-                )
-            }
-            notifyTeamStatus(id, TeamTask.STATUS_REVIEWED)
-        } else if (task.retries < prefs.teamMaxRetries) {
-            // 回退重排：retries+1 重新排队（换不换模型由用户在看板决定，这里原样重试）
-            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1, result = "第 ${it.retries + 1} 次失败：${brief.take(300)}") }
-            scheduleTeamTask(id)
-        } else {
-            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_FAILED, result = "回退 ${prefs.teamMaxRetries} 次后仍失败：${brief.take(500)}") }
-            notifyTeamStatus(id, TeamTask.STATUS_FAILED)
-        }
-        refreshTeamTasks()
-    }
-
-    /** 看板 UI 的派遣包装：内部起协程跑 suspend 的 teamDispatch，结果落 shell.notice。 */
-    fun dispatchTeamFromUi(goal: String, specs: List<TeamTaskSpec>) {
-        scope.launch {
-            val msg = teamDispatch(goal, specs)
-            shell.notice = msg.take(300)
-        }
-    }
-
-    /**
-     * 无损清理：删已终结（MERGED/FAILED/STOPPED）任务残留的 worktree + 分支，返回**真正清掉的分支数**。
-     *
-     * 计数只在分支确实删掉（含「本来就不存在」）时才加一：
-     * 原来的 `n++` 无条件执行，即使 worktreeRemove/deleteBranch 都失败也报「已清理 N 个」，
-     * 额度检查随后仍然拒绝派遣，用户看到的提示与实际状态自相矛盾。
-     */
-    private fun teamCleanupStaleBranches(project: String): Int {
-        val rt = runtime()
-        var n = 0
-        teamRepo.listByProject(project)
-            .filter { it.status in setOf(TeamTask.STATUS_MERGED, TeamTask.STATUS_FAILED, TeamTask.STATUS_STOPPED) }
-            .forEach { t ->
-                if (t.workdir.isNotBlank()) {
-                    runCatching { gitRepo.worktreeRemove(rt, project, t.workdir) }
-                }
-                if (t.branch.isNotBlank()) {
-                    val r = runCatching { gitRepo.deleteBranch(rt, project, t.branch) }.getOrNull()
-                    val gone = r != null && (r.code == 0 || r.stdout.contains("===GIT_RC=0==="))
-                    if (gone) n++
-                }
-            }
-        return n
-    }
-
-    /**
-     * 审查合并：把任务分支合并进主工作区（--no-ff 保留任务轨迹），成功后释放分支。
-     *
-     * 和 [mergeCurrentToMain] 保持同一套保护，三件事：
-     *  1. `gitBusy` 防重入——两个任务同时点合并会互相踩主仓库索引；
-     *  2. 先跑 [GitRepo.mergeCheck] 只读预检——有冲突就根本不碰 main，
-     *     否则会把用户的主仓库留在冲突中间态（MERGE_HEAD 存在、文件带冲突标记），
-     *     下一次任何 git 操作都会莫名其妙失败；
-     *  3. 合并前先把工作副本的未提交改动提交到任务分支（见 [GitRepo.commitAllIfDirty]），
-     *     否则 merge 是空操作、改动被丢弃。
-     */
-    fun mergeTeamTask(id: String) {
-        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
-        git.gitBusy = true
-        scope.launch {
-            try {
-                val task = withContext(Dispatchers.IO) { teamRepo.get(id) } ?: return@launch
-                val rt = runtime()
-                val project = task.projectDir
-
-                // 1) 先提交工作副本里还没提交的改动
-                if (task.workdir.isNotBlank()) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { gitRepo.commitAllIfDirty(rt, task.workdir, "team(${task.id}): ${task.title}") }
-                    }
-                }
-
-                // 2) 只读预检
-                val chk = withContext(Dispatchers.IO) { gitRepo.mergeCheck(rt, project, task.branch) }
-                when (chk.code) {
-                    0 -> {
-                        // 3) 真正合并
-                        val m = withContext(Dispatchers.IO) {
-                            gitRepo.merge(rt, project, task.branch, "merge: ${task.title}")
-                        }
-                        if (m.code == 0 || m.stdout.contains("===GIT_RC=0===")) {
-                            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_MERGED) }
-                            cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
-                            // 冲突已随合并解决，清掉对应冲突态，避免看板残留旧冲突面板
-                            if (teamConflict?.taskId == id) teamConflict = null
-                            if (task.workdir.isNotBlank()) {
-                                runCatching { gitRepo.worktreeRemove(rt, project, task.workdir) }
-                            }
-                            runCatching { gitRepo.deleteBranch(rt, project, task.branch) }
-                            shell.notice = "已合并「${task.title}」到主对话"
-                        } else {
-                            shell.notice = "合并「${task.title}」失败：${m.stdout.substringBefore("===GIT_RC=").take(200)}"
-                        }
-                    }
-                    1 -> {
-                        // 有冲突：预检已 abort，主仓库干净。把冲突清单捞出来给看板
-                        shell.notice = "「${task.title}」与主对话有冲突，未改动主仓库"
-                        withContext(Dispatchers.IO) { loadTeamConflictsNow(task.id, project, task.branch) }
-                    }
-                    else -> shell.notice = "合并预检失败：${chk.stdout.substringBefore("===GIT_RC=").take(200)}"
-                }
-            } catch (e: Exception) {
-                shell.notice = "合并出错：${e.message ?: e.javaClass.simpleName}"
-            } finally {
-                git.gitBusy = false
-                refreshTeamTasks()
-                refreshGitStatus()
-            }
-        }
-    }
-
-    /* ---------------- 团队看板增强：子任务改动 + 冲突辅助 ---------------- */
-
-    /** 当前主仓库的合并冲突态：哪个分支合过来的、哪些文件冲突。无冲突为 null。 */
-    data class TeamConflict(
-        val taskId: String,
-        val projectDir: String,
-        val branch: String,
-        val files: List<String>,
-    )
-
-    var teamConflict by mutableStateOf<TeamConflict?>(null)
-        private set
-
-    /**
-     * 子任务详情：分支相对 main 的改动统计 + 提交列表。
-     * 回调里回拼好的纯文本，UI 直接塞进 Dialog(加载在 IO，回主线程刷新)。
-     */
-    fun loadTaskDiff(projectDir: String, branch: String, cb: (String) -> Unit) {
-        if (branch.isBlank()) { cb("该任务没有分支信息"); return }
-        scope.launch {
-            val text = withContext(Dispatchers.IO) {
-                val rt = runtime()
-                val stat = runCatching { gitRepo.diffStat(rt, projectDir, branch) }.getOrNull()
-                val log = runCatching { gitRepo.logSince(rt, projectDir, branch) }.getOrNull()
-                buildString {
-                    append("== 改动文件(相对 main) ==\n")
-                    append(stat?.stdout?.substringBefore("===GIT_RC=")?.trim().orEmpty().ifBlank { "(无改动或分支不存在)" })
-                    append("\n\n== 提交记录 ==\n")
-                    append(log?.stdout?.substringBefore("===GIT_RC=")?.trim().orEmpty().ifBlank { "(无提交)" })
-                }
-            }
-            cb(text)
-        }
-    }
-
-    /** 任务审查页：读分支相对 main 的 unified diff 原文（IO，回主线程回调）。 */
-    fun loadTaskDiffText(projectDir: String, branch: String, cb: (String) -> Unit) {
-        if (branch.isBlank()) { cb(""); return }
-        scope.launch {
-            val text = withContext(Dispatchers.IO) {
-                runCatching {
-                    val rt = runtime()
-                    gitRepo.diff(rt, projectDir, branch).stdout.substringBefore("===GIT_RC=")
-                }.getOrDefault("")
-            }
-            cb(text)
-        }
-    }
-
-    /** 读当前冲突文件列表(git diff --name-only --diff-filter=U)，有冲突则落 teamConflict。 */
-    fun loadTeamConflicts(taskId: String, projectDir: String, branch: String) {
-        scope.launch { loadTeamConflictsNow(taskId, projectDir, branch) }
-    }
-
-    /**
-     * [loadTeamConflicts] 的挂起版：已在 IO/协程里时直接 await，不用再套一层 launch。
-     *
-     * 为什么需要：mergeTeamTask 现在全程持 gitBusy，如果在里面调 `loadTeamConflicts`
-     * （内部再 launch 一个协程），外层 finally 会先把 gitBusy 放开、刷新列表，
-     * 内层才把 teamConflict 写进去——看板会出现「提示有冲突但冲突面板空一拍」的闪。
-     */
-    private suspend fun loadTeamConflictsNow(taskId: String, projectDir: String, branch: String) {
-        val files = withContext(Dispatchers.IO) {
-            val rt = runtime()
-            val out = runCatching { gitRepo.conflictFiles(rt, projectDir) }.getOrNull()
-            out?.stdout?.substringBefore("===GIT_RC=")?.lines()?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }.orEmpty()
-        }
-        teamConflict = if (files.isEmpty()) null else TeamConflict(taskId, projectDir, branch, files)
-    }
-
-    /** 某个冲突文件的三方内容：base(:1) / ours(:2) / theirs(:3)，回调用 (base, ours, theirs)。 */
-    fun loadConflictStages(projectDir: String, file: String, cb: (String, String, String) -> Unit) {
-        scope.launch {
-            val t = withContext(Dispatchers.IO) {
-                val rt = runtime()
-                fun stage(n: Int): String = runCatching {
-                    gitRepo.showStage(rt, projectDir, n, file)
-                        .stdout.substringBefore("===GIT_RC=")
-                }.getOrDefault("(读取失败)")
-                Triple(stage(1), stage(2), stage(3))
-            }
-            cb(t.first, t.second, t.third)
-        }
-    }
-
-    /**
-     * 冲突裁决：side = "ours"(用主仓库的) / "theirs"(用分支的)。
-     * checkout --ours/--theirs + git add，完成后刷新冲突列表。
-     */
-    fun resolveConflict(file: String, side: String, done: () -> Unit) {
-        val c = teamConflict ?: return
-        scope.launch {
-            val r = withContext(Dispatchers.IO) {
-                gitRepo.resolveSide(runtime(), c.projectDir, file, side)
-            }
-            if (r) {
-                shell.notice = "已按「${if (side == "ours") "我的" else "它的"}」解决 $file"
-                loadTeamConflicts(c.taskId, c.projectDir, c.branch)
-            } else {
-                shell.notice = "解决失败，请手动处理"
-            }
-            done()
-        }
-    }
-
-    /**
-     * 审查打回 / 失败重试：
-     *  - REVIEWED → PENDING 重做（retries+1，重新排队）；
-     *  - FAILED → PENDING 手动重试：先清掉可能残留的工作副本与分支、回退计数归零，
-     *    让 runTeamTask 走「首轮新建分支」路径（旧分支已被清理时 createBranch=false 会挂不上）。
-     */
-    fun reworkTeamTask(id: String) {
-        val task = teamRepo.get(id) ?: return
-        if (task.status == TeamTask.STATUS_REVIEWED) {
-            cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
-            teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = it.retries + 1) }
-            scheduleTeamTask(id)
-            refreshTeamTasks()
-            return
-        }
-        if (task.status != TeamTask.STATUS_FAILED) return
-        cancelTeamNotify(id, TeamTask.STATUS_FAILED)
-        val rt = runtime()
-        if (task.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
-        if (task.branch.isNotBlank()) runCatching { gitRepo.deleteBranch(rt, task.projectDir, task.branch) }
-        teamRepo.update(id) { it.copy(status = TeamTask.STATUS_PENDING, retries = 0, workdir = "") }
-        scheduleTeamTask(id)
-        refreshTeamTasks()
-    }
-
-    /** 停单个任务：取消协程（排队中的也能停），状态落 STOPPED，分支留给看板清理。 */
-    /**
-     * 停单个任务：取消协程（排队中的也能停），状态落 STOPPED。
-     *
-     * 同时把工作副本提交并卸载，只留分支。
-     *
-     * 为什么不能只改状态就完事：`activeBranchCount` 只算 PENDING/RUNNING/REVIEWED，
-     * 所以 STOPPED 任务不占分支额度——但也因此永远不会被派遣前的自动清理碰到，
-     * 它的 worktree（一整份项目副本，几十到几百 MB）会一直躺在磁盘上，
-     * 直到用户某次派遣超额才被顺手清掉。停得越多，占得越多。
-     *
-     * 保留分支、删掉副本：分支只是一个 ref（几十字节），且里面可能有子 Agent
-     * 已经跑出来的部分成果，用户还想看/想合的话仍在；而 worktree 才是吃盘的。
-     * 提交一次再做，是为了让「停之前已经改好的东西」不随副本一起消失。
-     */
-    fun stopTeamTask(id: String) {
-        teamJobs.remove(id)?.cancel()
-        cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
-        cancelTeamNotify(id, TeamTask.STATUS_FAILED)
-        teamRepo.update(id) { it.copy(status = TeamTask.STATUS_STOPPED) }
-        val task = teamRepo.get(id)
-        if (task != null && task.workdir.isNotBlank()) {
-            val rt = runtime()
-            runCatching { gitRepo.commitAllIfDirty(rt, task.workdir, "team(${task.id}): 停止前快照") }
-            runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
-            // 副本没了，把 workdir 字段清掉：否则后续清理会对着一个不存在的路径再摘一次
-            teamRepo.update(id) { it.copy(workdir = "") }
-        }
-        refreshTeamTasks()
-    }
-
-    /** 删任务记录：先停，再删 worktree/分支，最后删库行。 */
-    fun deleteTeamTask(id: String) {
-        teamJobs.remove(id)?.cancel()
-        cancelTeamNotify(id, TeamTask.STATUS_REVIEWED)
-        cancelTeamNotify(id, TeamTask.STATUS_FAILED)
-        if (teamConflict?.taskId == id) teamConflict = null
-        val task = teamRepo.get(id)
-        if (task != null && task.branch.isNotBlank()) {
-            val rt = runtime()
-            if (task.workdir.isNotBlank()) runCatching { gitRepo.worktreeRemove(rt, task.projectDir, task.workdir) }
-            runCatching { gitRepo.deleteBranch(rt, task.projectDir, task.branch) }
-        }
-        teamRepo.delete(id)
-        refreshTeamTasks()
-    }
+    val teamRepo: TeamRepo get() = team.teamRepo
+    var teamTasks: List<TeamTask>
+        get() = team.teamTasks
+        private set(v) { team.teamTasks = v }
+    var teamConflict: TeamState.TeamConflict?
+        get() = team.teamConflict
+        private set(v) { team.teamConflict = v }
+    fun refreshTeamTasks() = team.refreshTeamTasks()
+    suspend fun teamDispatch(goal: String, specs: List<TeamTaskSpec>): String =
+        team.teamDispatch(goal, specs)
+    fun dispatchTeamFromUi(goal: String, specs: List<TeamTaskSpec>) =
+        team.dispatchTeamFromUi(goal, specs)
+    fun mergeTeamTask(id: String) = team.mergeTeamTask(id)
+    fun loadTaskDiff(projectDir: String, branch: String, cb: (String) -> Unit) =
+        team.loadTaskDiff(projectDir, branch, cb)
+    fun loadTaskDiffText(projectDir: String, branch: String, cb: (String) -> Unit) =
+        team.loadTaskDiffText(projectDir, branch, cb)
+    fun loadTeamConflicts(taskId: String, projectDir: String, branch: String) =
+        team.loadTeamConflicts(taskId, projectDir, branch)
+    fun loadConflictStages(projectDir: String, file: String, cb: (String, String, String) -> Unit) =
+        team.loadConflictStages(projectDir, file, cb)
+    fun resolveConflict(file: String, side: String, done: () -> Unit) =
+        team.resolveConflict(file, side, done)
+    fun reworkTeamTask(id: String) = team.reworkTeamTask(id)
+    fun stopTeamTask(id: String) = team.stopTeamTask(id)
+    fun deleteTeamTask(id: String) = team.deleteTeamTask(id)
 
     /** 会话内容领域（重构第 9 块，见 SessionState.kt）。 */
     val session = SessionState()
@@ -1367,12 +578,25 @@ class AppState(val ctx: Context) {
     // 不再重置成折叠(原来 remember 在页内，页 Composable 销毁即丢，切走再回全收了)
     /** 界面壳状态（重构第 8 块，见 UiShellState.kt）。 */
     val shell = UiShellState()
-    var envOpenEnv by mutableStateOf(false)
-    var envOpenLinux by mutableStateOf(false)
-    var envOpenApt by mutableStateOf(false)
-    var envOpenBuild by mutableStateOf(false)
-    var envOpenPlugin by mutableStateOf(false)
-    var envOpenTool by mutableStateOf(false)
+    /** 设置页 Linux 环境卡各分区展开态已归位 UiShellState（拆分第二轮第 5 步），此处只转发。 */
+    var envOpenEnv: Boolean
+        get() = shell.envOpenEnv
+        set(v) { shell.envOpenEnv = v }
+    var envOpenLinux: Boolean
+        get() = shell.envOpenLinux
+        set(v) { shell.envOpenLinux = v }
+    var envOpenApt: Boolean
+        get() = shell.envOpenApt
+        set(v) { shell.envOpenApt = v }
+    var envOpenBuild: Boolean
+        get() = shell.envOpenBuild
+        set(v) { shell.envOpenBuild = v }
+    var envOpenPlugin: Boolean
+        get() = shell.envOpenPlugin
+        set(v) { shell.envOpenPlugin = v }
+    var envOpenTool: Boolean
+        get() = shell.envOpenTool
+        set(v) { shell.envOpenTool = v }
     /**
      * 回合执行领域（重构第 2 步，见 TurnState.kt）。17 个字段整体迁出。
      *
@@ -1729,8 +953,13 @@ class AppState(val ctx: Context) {
     fun stopScript() = script.stopScript()
 
     /** 审批倒计时（秒），已迁到 ApprovalState。 */
-    /** 版本控制领域（重构第 4 块，见 GitState.kt）。 */
-    val git = GitState()
+    /** 版本控制领域（重构第 4 块 + 拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发。 */
+    val git = GitState(
+        prefs, repo, scope, gitRepo,
+        runtimeProvider = { runtime() },
+        sessionIdProvider = { session.sessionId },
+        onNotice = { shell.notice = it },
+    )
 
 
     /**
@@ -1757,9 +986,11 @@ class AppState(val ctx: Context) {
     /* ---------------- 账户余额 ---------------- */
     // 已抽到 BalanceState.kt（BalanceFields 接口委托）：字段读写路径不变，实现在那边。
 
-    val mcp = McpManager(prefs)
-    var mcpStatuses by mutableStateOf<List<McpStatus>>(emptyList())
-        private set
+    /** MCP 字段随 O 段迁入 GitState（见 GitState.kt 类头），此处转发；refreshMcp 仍在下方。 */
+    val mcp: McpManager get() = git.mcp
+    var mcpStatuses: List<McpStatus>
+        get() = git.mcpStatuses
+        private set(v) { git.mcpStatuses = v }
 
     /**
      * 按会话保存正在跑的回合协程。
@@ -2220,90 +1451,19 @@ class AppState(val ctx: Context) {
      * 启动自愈：覆盖安装后系统会摘掉无障碍服务，有 root 就静默补写回来。
      * 放后台线程，等 3 秒确认结果；失败不吵用户（能力页仍然可以看到未开启状态）。
      */
-    /* ---- git / github 开关的 State 镜像 ----
-     * prefs.gitEnabled 是 SharedPreferences 直读，不是 Compose State：
-     * 开关 checked 直接绑它的话，点了视觉不动（要等别的事件触发重组才刷新），
-     * 表现为"卡、不实时"。这里各维护一份 mutableStateOf 镜像，UI 读镜像，
-     * setter 双写（prefs 持久化 + 镜像驱动重组）。 */
-    var gitEnabled by mutableStateOf(prefs.gitEnabled)
-        private set
-    var githubEnabled by mutableStateOf(prefs.githubEnabled)
-        private set
-
-    fun applyGitEnabled(on: Boolean) {
-        prefs.gitEnabled = on
-        gitEnabled = on
-        // 开启时顺手把项目就绪成 git 仓库：用户开了隔离，下一句新建会话就该直接生效。
-        // ensureProjectInited 里 runtime() 构造 + git 探测是重 IO(proot 容器 shell)，
-        // 之前同步跑在点击回调里，主线程被阻塞几百毫秒——开关"卡一下"的体感来源。
-        // 挪到 IO 协程：UI 先翻转，仓库在后台就绪。
-        if (on) scope.launch(Dispatchers.IO) { ensureProjectInited() }
-    }
-
-    fun applyGithubEnabled(on: Boolean) {
-        prefs.githubEnabled = on
-        githubEnabled = on
-    }
-
-    private fun ensureProjectInited() {
-        if (!prefs.gitEnabled) return
-        val dir = prefs.projectDir
-        if (dir.isBlank()) return
-        val rt = runtime()
-        if (!gitRepo.isRepo(rt, dir)) {
-            val r = gitRepo.init(rt, dir)
-            if (r.code == 0 || r.stdout.contains("GIT_OK_INITED")) prefs.projectGitInited = true
-        } else {
-            prefs.projectGitInited = true
-        }
-        gitRepo.ensureGitignore(rt, dir)
-        // main 还没有任何提交时补一个初始快照，让 main 有 HEAD——worktree 切分支要靠它做 base
-        if (prefs.projectGitInited && !gitRepo.hasHead(rt, dir)) {
-            gitRepo.commit(rt, dir, "chore: 机枢初始快照")
-        }
-    }
-
-    /**
-     * 新建对话的分支+工作副本：从 main 切出 session-<id> 分支，复制一份完整工作副本到
-     * <项目名>.<分支名> 目录（git worktree 与主仓库共享 .git），再回写会话的 branch/workdir。
-     */
-    /**
-     * 确保项目是个可用的 git 仓库（主对话建分支、团队派遣共用）：
-     * 不是仓库就地 init，补 .gitignore，没有 HEAD 就落一个初始快照。
-     * 返回是否就绪（git 关闭/项目为空返回 false）。
-     */
-    private fun ensureProjectGit(project: String): Boolean {
-        if (!prefs.gitEnabled) return false
-        if (project.isBlank()) return false
-        val rt = runtime()
-        if (!gitRepo.isRepo(rt, project)) {
-            val r = gitRepo.init(rt, project)
-            if (r.code == 0 || r.stdout.contains("GIT_OK_INITED")) prefs.projectGitInited = true
-        }
-        gitRepo.ensureGitignore(rt, project)
-        if (!gitRepo.hasHead(rt, project)) gitRepo.commit(rt, project, "chore: 机枢初始快照")
-        return true
-    }
-
-    /** worktree 放项目同级：项目名.分支名（主对话 session 分支与团队 team/ 分支同一套命名，永不互相覆盖）。 */
-    private fun worktreePathFor(project: String, branch: String): String {
-        val projName = File(project).name
-        val parent = File(project).parent ?: "/root"
-        return parent + "/" + projName + "." + branch
-    }
-
-    private fun prepareBranchWorkspace(sessionId: Long) {
-        val project = prefs.projectDir
-        if (!ensureProjectGit(project)) return
-        val rt = runtime()
-        val branch = "session-$sessionId"
-        val workdir = worktreePathFor(project, branch)
-        val r = gitRepo.worktreeAdd(rt, project, branch, workdir)
-        if (r.code == 0 || r.stdout.contains("===GIT_RC=0===")) {
-            repo.updateSessionBranch(session.sessionId, branch, workdir)
-            refreshGitStatus()
-        }
-    }
+    /* ---- git / github 开关与仓库就绪（拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发 ---- */
+    var gitEnabled: Boolean
+        get() = git.gitEnabled
+        private set(v) { git.gitEnabled = v }
+    var githubEnabled: Boolean
+        get() = git.githubEnabled
+        private set(v) { git.githubEnabled = v }
+    fun applyGitEnabled(on: Boolean) = git.applyGitEnabled(on)
+    fun applyGithubEnabled(on: Boolean) = git.applyGithubEnabled(on)
+    private fun ensureProjectInited() = git.ensureProjectInited()
+    private fun ensureProjectGit(project: String): Boolean = git.ensureProjectGit(project)
+    private fun worktreePathFor(project: String, branch: String): String = git.worktreePathFor(project, branch)
+    private fun prepareBranchWorkspace(sessionId: Long) = git.prepareBranchWorkspace(sessionId)
 
     fun healA11yOnStart() {
         if (!prefs.autoHealA11y) return
@@ -3080,109 +2240,12 @@ class AppState(val ctx: Context) {
         }
     }
 
-    /** 删除会话前清理其 git 分支与工作副本；main 主对话不动（主仓库不能删）。 */
-    private fun cleanupSessionGit(sessionId: Long) {
-        val bw = repo.sessionBranchWorkdir(sessionId) ?: return
-        val branch = bw.first
-        val workdir = bw.second
-        val project = prefs.projectDir
-        if (project.isBlank() || branch.isBlank() || branch == "main") return
-        val rt = runtime()
-        if (workdir.isNotBlank()) gitRepo.worktreeRemove(rt, project, workdir)
-        gitRepo.deleteBranch(rt, project, branch)
-    }
-
-    /** 刷新当前对话的 git 状态：所在分支 + 工作副本是否有未提交改动（供界面实时提醒）。 */
-    fun refreshGitStatus() {
-        val id = session.sessionId
-        val bw = repo.sessionBranchWorkdir(id)
-        val branch = bw?.first?.ifBlank { "main" } ?: "main"
-        val workdir = bw?.second ?: ""
-        git.currentBranch = branch
-        if (branch == "main" || workdir.isBlank()) { git.gitDirty = false; return }
-        scope.launch(Dispatchers.IO) {
-            git.gitDirty = gitRepo.status(runtime(), workdir).isNotBlank()
-        }
-    }
-
-    /** 当前对话工作副本的提交历史（oid + 标题），供回退选择。 */
-    fun gitLog(): List<Pair<String, String>> {
-        val id = session.sessionId
-        val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return emptyList()
-        val r = gitRepo.log(runtime(), workdir, 30)
-        if (r.code != 0) return emptyList()
-        return r.stdout.lines().filter { it.isNotBlank() }.mapNotNull { line ->
-            val t = line.trim()
-            val oid = t.substringBefore(' ').takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            val msg = t.substringAfter(' ', "").ifBlank { "(无标题)" }
-            oid to msg
-        }
-    }
-
-    /** 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。 */
-    /**
-     * 把当前对话的分支合并回 main：先只读预检冲突，干净才真正合并；main 对话不可合并。
-     *
-     * 合并前必须先提交工作副本的改动。`git worktree add -b session-x` 只是把分支指到 main，
-     * 之后所有工具改动都停留在工作区里、从未 commit —— 直接 merge 会得到
-     * `Already up to date.` 且 RC=0，代码判为成功、提示「已合并」，
-     * 而 main 一个字节都没变。这是和团队任务同源的数据丢失点。
-     */
-    fun mergeCurrentToMain() {
-        val id = session.sessionId
-        val bw = repo.sessionBranchWorkdir(id)
-        val branch = bw?.first ?: ""
-        val workdir = bw?.second ?: ""
-        val project = prefs.projectDir
-        if (branch.isBlank() || branch == "main" || project.isBlank()) {
-            shell.notice = "只有项目对话能合并回主对话（main）"; return
-        }
-        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
-        git.gitBusy = true
-        scope.launch(Dispatchers.IO) {
-            try {
-                val rt = runtime()
-                if (workdir.isNotBlank()) {
-                    runCatching { gitRepo.commitAllIfDirty(rt, workdir, "session($branch): 合并前快照") }
-                }
-                val chk = gitRepo.mergeCheck(rt, project, branch)
-                when (chk.code) {
-                    0 -> {
-                        val m = gitRepo.merge(rt, project, branch, "merge: " + branch + " -> main")
-                        shell.notice = if (m.code == 0 || m.stdout.contains("===GIT_RC=0==="))
-                            "已合并 " + branch + " 到 main"
-                        else "合并失败：" + m.stdout.substringBefore("===GIT_RC=").take(200)
-                    }
-                    1 -> shell.notice = "检测到冲突，已停止，未改动 main。可回主对话手动解决。" + chk.stdout.substringBefore("===GIT_RC=").take(200)
-                    else -> shell.notice = "预检失败：" + chk.stdout.substringBefore("===GIT_RC=").take(200)
-                }
-            } catch (e: Exception) {
-                shell.notice = "合并出错：" + e.message
-            } finally {
-                git.gitBusy = false
-                refreshGitStatus()
-            }
-        }
-    }
-
-    /** 回退当前对话工作副本到指定 commit（--hard 丢弃其后改动，需用户确认）。 */
-    fun rollbackTo(commit: String) {
-        val id = session.sessionId
-        val workdir = repo.sessionBranchWorkdir(id)?.second?.takeIf { it.isNotBlank() } ?: return
-        if (git.gitBusy) { shell.notice = "另一个 git 操作正在进行"; return }
-        git.gitBusy = true
-        scope.launch(Dispatchers.IO) {
-            try {
-                val r = gitRepo.reset(runtime(), workdir, commit)
-                shell.notice = if (r.code == 0) "已回退到 " + commit else "回退失败：" + r.stderr.take(200)
-            } catch (e: Exception) {
-                shell.notice = "回退出错：" + e.message
-            } finally {
-                git.gitBusy = false
-                refreshGitStatus()
-            }
-        }
-    }
+    /* ---- git 清理/状态/合并/回滚（拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发 ---- */
+    private fun cleanupSessionGit(sessionId: Long) = git.cleanupSessionGit(sessionId)
+    fun refreshGitStatus() = git.refreshGitStatus()
+    fun gitLog(): List<Pair<String, String>> = git.gitLog()
+    fun mergeCurrentToMain() = git.mergeCurrentToMain()
+    fun rollbackTo(commit: String) = git.rollbackTo(commit)
 
     fun removeSession(id: Long) {
         if (turn.busy) { shell.notice = "运行中不能删除会话"; return }
@@ -4415,58 +3478,6 @@ class AppState(val ctx: Context) {
         marker.createNewFile()
     }
 }
-
-/* ---------------- 可选工具定义（模块二） ---------------- */
-
-data class EnvToolItem(
-    val id: String,
-    val name: String,
-    val desc: String,
-    val checkCmd: String,
-    val installCmd: String,
-    /** apt 环境(Ubuntu/Debian/Kali)的安装命令；空=回退用 installCmd(yum) */
-    val aptInstallCmd: String = "",
-)
-
-val ENV_TOOLS = listOf(
-    EnvToolItem("python", "Python 3", "解释器 + pip，跑脚本/数据处理", "python3 --version 2>&1", "yum install -y python3 python3-pip", "apt-get update && apt-get install -y python3 python3-pip"),
-    EnvToolItem("uv", "uv", "飞快的 Python 包/环境管理器", "uv --version 2>&1", "pip3 install uv 2>&1", "apt-get update && apt-get install -y python3 python3-pip && pip3 install uv"),
-    EnvToolItem("node", "Node.js", "JS 运行时 + npm，前端/构建脚本", "node --version 2>&1", "yum install -y nodejs npm", "apt-get update && apt-get install -y nodejs npm"),
-    EnvToolItem("ssh", "SSH 客户端", "ssh/scp，连远程服务器", "ssh -V 2>&1", "yum install -y openssh-clients", "apt-get update && apt-get install -y openssh-client"),
-    EnvToolItem("kimi", "Kimi CLI", "Moonshot Kimi 命令行（需自配 key）", "kimi --version 2>&1", "pip3 install kimi 2>&1", "apt-get update && apt-get install -y python3 python3-pip && pip3 install kimi"),
-    EnvToolItem("apk", "APK 分析", "aapt2 拆包看权限/图标/Manifest", "aapt2 version 2>&1", "echo aapt2 已随 Android SDK 内置", ""),
-)
-
-/**
- * 场景 provision（8 种）：一次装好一类开发环境的完整依赖。
- * 复用 EnvToolItem：checkCmd 判断就绪、aptInstallCmd 一键装齐。
- */
-val ENV_SCENARIOS = listOf(
-    EnvToolItem("sc_base", "基础构建", "build-essential / git / curl，编译 C/C++ 与拉代码",
-        "gcc --version >/dev/null 2>&1 && git --version >/dev/null 2>&1",
-        "", "apt-get update && apt-get install -y build-essential git curl ca-certificates"),
-    EnvToolItem("sc_common", "常用工具", "压缩 / 文本 / 进程查看：unzip zip file less procps",
-        "unzip -v >/dev/null 2>&1 && less --version >/dev/null 2>&1",
-        "", "apt-get update && apt-get install -y unzip zip file less procps psmisc"),
-    EnvToolItem("sc_python", "Python 开发", "python3 + pip + venv，跑脚本 / 数据处理",
-        "python3 --version >/dev/null 2>&1 && pip3 --version >/dev/null 2>&1",
-        "yum install -y python3 python3-pip", "apt-get update && apt-get install -y python3 python3-pip python3-venv"),
-    EnvToolItem("sc_node", "Node.js", "node + npm，前端 / 构建脚本",
-        "node --version >/dev/null 2>&1",
-        "yum install -y nodejs npm", "apt-get update && apt-get install -y nodejs npm"),
-    EnvToolItem("sc_go", "Go", "golang 工具链",
-        "go version >/dev/null 2>&1",
-        "yum install -y golang", "apt-get update && apt-get install -y golang"),
-    EnvToolItem("sc_php", "PHP", "php-cli",
-        "php --version >/dev/null 2>&1",
-        "yum install -y php-cli", "apt-get update && apt-get install -y php-cli"),
-    EnvToolItem("sc_rust", "Rust", "rustc + cargo",
-        "rustc --version >/dev/null 2>&1",
-        "yum install -y rust cargo", "apt-get update && apt-get install -y rustc cargo"),
-    EnvToolItem("sc_flutter", "Flutter", "JDK21 + Flutter SDK 装到 /opt/flutter（耗时较长）",
-        "test -x /opt/flutter/bin/flutter",
-        "", "apt-get update && apt-get install -y openjdk-21-jdk curl unzip xz-utils && mkdir -p /opt/flutter && curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_arm64-stable.tar.xz | tar -xJ -C /opt/flutter --strip-components=1 && ln -sf /opt/flutter/bin/flutter /usr/local/bin/flutter"),
-)
 
 /* ---------------- 角色卡（模块四） ---------------- */
 
