@@ -345,6 +345,8 @@ fun JiShuApp(state: AppState) {
                 onClosed = { quickPanelOpen = false },
                 onInvoke = { action -> runFeatureAction(action) },
             )
+            // 液体玻璃探针（临时验证用，验证完移除）
+            GlassProbeOverlay()
         }
     }
 
