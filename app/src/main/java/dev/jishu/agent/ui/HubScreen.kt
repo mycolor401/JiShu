@@ -290,8 +290,8 @@ private fun HubLegacyArea(app: AppState) {
         JFlatSection(title = "进行中", trailing = {
             JChip(
                 if (idle) "空闲" else "${active.size} 个任务",
-                if (idle) TextSub else AccentDeep,
-                if (idle) CardAlt else AccentSoft,
+                if (idle) TextSub else TextMain,
+                if (idle) CardAlt else Line,
             )
         }) {
             if (active.isEmpty()) {

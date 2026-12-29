@@ -319,9 +319,7 @@ fun CharacterDetailScreen(
         }
         Spacer(Modifier.height(14.dp))
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Surface(shape = RoundedCornerShape(30.dp), color = AccentSoft, border = BorderStroke(1.dp, AccentLine), modifier = Modifier.size(108.dp)) {
-                Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 54.sp) }
-            }
+            Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 64.sp) }
             Spacer(Modifier.height(12.dp))
             Text(c.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             val sub = buildString {
@@ -330,7 +328,7 @@ fun CharacterDetailScreen(
             }
             if (sub.isNotBlank()) JHint(sub)
             if (c.tags.isNotEmpty()) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                c.tags.forEach { JChip(it, AccentDeep, AccentSoft) }
+                c.tags.forEach { JChip(it, TextSub, CardAlt) }
             }
         }
         // 专属技能：卡上声明的技能会注入人设块，这里顺手把「本机没装」的标出来，
@@ -343,8 +341,8 @@ fun CharacterDetailScreen(
                 c.skills.forEach { s ->
                     JChip(
                         if (s in have) s else "$s（未安装）",
-                        if (s in have) AccentDeep else TextDim,
-                        if (s in have) AccentSoft else Card,
+                        if (s in have) TextMain else TextDim,
+                        if (s in have) Line else Card,
                     )
                 }
             }
@@ -366,8 +364,8 @@ fun CharacterDetailScreen(
         if (greetings.isNotEmpty()) {
             JRawLabel("开场白")
             greetings.forEachIndexed { i, g ->
-                JCard(bg = if (i == picked) AccentSoft else Card, border = if (i == picked) Accent else Line, onClick = { picked = i }) {
-                    Text("开场白 ${i + 1}", color = if (i == picked) AccentDeep else TextSub, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                JCard(bg = if (i == picked) Line else Card, border = Color.Transparent, onClick = { picked = i }) {
+                    Text("开场白 ${i + 1}", color = if (i == picked) TextMain else TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     JHint(g.take(140))
                 }
                 Spacer(Modifier.height(6.dp))

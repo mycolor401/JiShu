@@ -550,69 +550,52 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 JHint("点卡片切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
 
                 Spacer(Modifier.height(2.dp))
+                // 扁平模型列表：去掉彩色卡片与字母圆头像，名字 16sp + 纯文字标记 + 灰色模型名
                 profiles.forEach { prof ->
                     val selected = prof.id == activeId
-                    Surface(
-                        color = if (selected) AccentSoft else CardAlt,
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, if (selected) AccentLine else Color.Transparent),
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable {
-                            p.selectProfile(prof.id)
-                            activeId = prof.id
-                            testResult = ""
-                        },
-                    ) {
+                    Column(Modifier.fillMaxWidth()) {
                         Row(
-                            Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    p.selectProfile(prof.id)
+                                    activeId = prof.id
+                                    testResult = ""
+                                }
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selected) Accent else Color.White,
-                                modifier = Modifier.size(32.dp),
-                            ) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        prof.name.take(1),
-                                        color = if (selected) Color.White else TextSub,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                            Column(Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    // 档案名用户自填，可能很长；后面最多还跟三个 JChip。
-                                    // 名字拿剩余空间并单行省略（fill=false：短名仍是自然宽），
-                                    // 否则长名字 + 三个 chip 一起抢宽会把 chip 压扁成竖排字。
                                     Text(
                                         prof.name,
-                                        color = if (selected) AccentDeep else TextMain,
-                                        fontSize = 14.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextMain,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Normal,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (selected) {
                                         Spacer(Modifier.width(6.dp))
-                                        JChip("当前", AccentDeep, Color.White)
+                                        Text("当前", color = AccentDeep, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                     }
                                     if (prof.vision) {
-                                        Spacer(Modifier.width(4.dp))
-                                        JChip("图片", AccentDeep, AccentLine)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("图片", color = TextDim, fontSize = 12.sp)
                                     }
                                     if (prof.apiKey.isBlank()) {
-                                        Spacer(Modifier.width(4.dp))
-                                        JChip("缺密钥", Danger, DangerSoft)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("缺密钥", color = Danger, fontSize = 12.sp)
                                     }
                                 }
                                 Text(
                                     "${prof.model.ifBlank { "未填模型" }} · ${hostOf(prof.baseUrl)}",
                                     color = TextDim,
-                                    fontSize = 10.sp,
+                                    fontSize = 11.5.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(top = 1.dp),
+                                    modifier = Modifier.padding(top = 2.dp),
                                 )
                                 // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
                                 val extra = prof.models.count { it.isNotBlank() && it != prof.model }
@@ -620,15 +603,16 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                     Text(
                                         "另有 $extra 个模型可在对话页切换",
                                         color = TextDim,
-                                        fontSize = 11.sp,
+                                        fontSize = 12.sp,
                                         modifier = Modifier.padding(top = 1.dp),
                                     )
                                 }
                             }
                             TextButton(onClick = { editModel = prof }) {
-                                Text("编辑", color = TextSub, fontSize = 11.5.sp)
+                                Text("编辑", color = TextSub, fontSize = 13.sp)
                             }
                         }
+                        JDivider(Modifier.padding(start = 4.dp))
                     }
                 }
 
@@ -678,11 +662,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                 Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = if (on) AccentSoft else CardAlt,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (on) AccentLine else Color.Transparent,
-                                ),
+                                color = if (on) Line else CardAlt,
+                                border = BorderStroke(1.dp, Color.Transparent),
                                 modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
                                     thinkLvl = v
                                     p.thinkingLevel = v
@@ -695,12 +676,12 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                                     Text(
                                         Thinking.label(v),
                                         color = when {
-                                            on -> AccentDeep
+                                            on -> TextMain
                                             beyond -> TextSub.copy(alpha = 0.45f)
                                             else -> TextSub
                                         },
                                         fontSize = 13.sp,
-                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                                     )
                                 }
                             }
@@ -1158,7 +1139,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
                         engines.forEach { (code, label) ->
                             val on = voiceAsrEngine == code
-                            JChip(label, if (on) Color.White else TextSub, if (on) AccentDeep else CardAlt) {
+                            JChip(label, if (on) TextMain else TextSub, if (on) Line else CardAlt) {
                                 voiceAsrEngine = code
                                 p.voiceAsrEngine = code
                             }
@@ -1173,15 +1154,15 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     Row(
                         Modifier.fillMaxWidth().padding(top = 4.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(if (voiceAsrProfileId.isBlank()) AccentSoft else CardAlt)
+                            .background(if (voiceAsrProfileId.isBlank()) Line else Color.Transparent)
                             .clickable { voiceAsrProfileId = ""; p.voiceAsrProfileId = "" }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             "跟随当前激活档案",
-                            color = if (voiceAsrProfileId.isBlank()) AccentDeep else TextMain,
-                            fontSize = 12.sp,
+                            color = TextMain,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f),
                         )
@@ -1195,7 +1176,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(if (on) AccentSoft else CardAlt)
+                                .background(if (on) Line else Color.Transparent)
                                 .clickable { voiceAsrProfileId = prof.id; p.voiceAsrProfileId = prof.id }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1203,9 +1184,9 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     prof.name + (if (prof.id == p.activeProfileId) " · 当前激活" else ""),
-                                    color = if (on) AccentDeep else TextMain,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    color = TextMain,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1242,7 +1223,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                         val langs = listOf("zh-CN" to "中文", "en-US" to "English", "ja-JP" to "日本語")
                         langs.forEach { (code, label) ->
                             val on = voiceLang == code
-                            JChip(label, if (on) Color.White else TextSub, if (on) AccentDeep else CardAlt) {
+                            JChip(label, if (on) TextMain else TextSub, if (on) Line else CardAlt) {
                                 voiceLang = code
                                 p.voiceLanguage = code
                             }
@@ -1584,11 +1565,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 if (catShow("about")) {
                 JCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = RoundedCornerShape(12.dp), color = AccentSoft, modifier = Modifier.size(40.dp)) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("枢", color = AccentDeep, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
+                        Text("枢", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Medium)
                         Column(Modifier.padding(start = 11.dp)) {
                             Text("机枢 JiShu", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             Text(
@@ -1832,15 +1809,15 @@ private fun ScheduleLogDialog(
 @Composable
 private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
-        color = if (selected) AccentSoft else CardAlt,
+        color = if (selected) Line else CardAlt,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(1.dp, if (selected) Accent else Color.Transparent),
+        border = BorderStroke(1.dp, Color.Transparent),
         modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() },
     ) {
         Text(
             text,
-            color = if (selected) AccentDeep else TextSub,
-            fontSize = 12.5.sp,
+            color = if (selected) TextMain else TextSub,
+            fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         )
@@ -2045,7 +2022,7 @@ private fun ModelEditorDialog(
                             val picked = baseUrl.trim() == v.baseUrl
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (picked) AccentSoft else CardAlt,
+                                color = if (picked) Line else CardAlt,
                                 modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
                                     baseUrl = v.baseUrl
                                     apiType = v.apiType
@@ -2059,9 +2036,9 @@ private fun ModelEditorDialog(
                             ) {
                                 Text(
                                     v.label,
-                                    color = if (picked) AccentDeep else TextSub,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (picked) TextMain else TextSub,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (picked) FontWeight.Medium else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 )
                             }
@@ -2083,16 +2060,16 @@ private fun ModelEditorDialog(
                         val on = apiType == t
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (on) AccentSoft else CardAlt,
-                            border = BorderStroke(1.dp, if (on) AccentLine else Color.Transparent),
+                            color = if (on) Line else CardAlt,
+                            border = BorderStroke(1.dp, Color.Transparent),
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { apiType = t },
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(
                                     Endpoints.typeLabel(t),
-                                    color = if (on) AccentDeep else TextMain,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = TextMain,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                                 )
                                 Text(
                                     Endpoints.typeHint(t),
@@ -2165,7 +2142,7 @@ private fun ModelEditorDialog(
                                     // 清单是保存时写进档案 models 的数据来源，清掉就存不进去了
                                     .clickable { model = id }
                                     .background(
-                                        if (id == model) AccentSoft else Color.Transparent,
+                                        if (id == model) Line else Color.Transparent,
                                         RoundedCornerShape(8.dp),
                                     )
                                     .padding(horizontal = 8.dp, vertical = 7.dp),
@@ -2173,11 +2150,11 @@ private fun ModelEditorDialog(
                             ) {
                                 Text(
                                     id,
-                                    color = if (id == model) AccentDeep else TextMain,
-                                    fontSize = 13.sp,
+                                    color = TextMain,
+                                    fontSize = 14.sp,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (id == model) Text("当前", color = AccentDeep, fontSize = 11.sp)
+                                if (id == model) Text("当前", color = TextSub, fontSize = 12.sp)
                             }
                         }
                     }
@@ -2362,16 +2339,16 @@ internal fun McpEditorDialog(
 @Composable
 private fun LevelRow(selected: Boolean, title: String, desc: String, onClick: () -> Unit) {
     Surface(
-        color = if (selected) AccentSoft else CardAlt,
+        color = if (selected) Line else CardAlt,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (selected) AccentLine else Color.Transparent),
+        border = BorderStroke(1.dp, Color.Transparent),
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() },
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
                 shape = CircleShape,
-                color = if (selected) Accent else Color.White,
-                border = BorderStroke(1.dp, if (selected) Accent else Track),
+                color = if (selected) TextMain else Color.White,
+                border = BorderStroke(1.dp, if (selected) TextMain else Track),
                 modifier = Modifier.size(18.dp),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2383,11 +2360,11 @@ private fun LevelRow(selected: Boolean, title: String, desc: String, onClick: ()
             Column(Modifier.padding(start = 10.dp).weight(1f)) {
                 Text(
                     title,
-                    color = if (selected) AccentDeep else TextMain,
-                    fontSize = 13.sp,
+                    color = TextMain,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                 )
-                Text(desc, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 1.dp))
+                Text(desc, color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 1.dp))
             }
         }
     }
@@ -2473,8 +2450,8 @@ private fun LevelChip(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) AccentSoft else CardAlt,
-        border = BorderStroke(1.dp, if (selected) Accent else Line),
+        color = if (selected) Line else CardAlt,
+        border = BorderStroke(1.dp, Color.Transparent),
         modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() },
     ) {
         Row(
@@ -2483,14 +2460,14 @@ private fun LevelChip(
             horizontalArrangement = Arrangement.Center,
         ) {
             if (selected) {
-                Icon(Icons.Filled.CheckCircle, null, tint = Accent, modifier = Modifier.size(15.dp))
+                Icon(Icons.Filled.Check, null, tint = TextMain, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
             }
             Text(
                 title,
-                color = if (selected) AccentDeep else TextSub,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) TextMain else TextSub,
+                fontSize = 14.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
             )
         }
     }
@@ -2602,8 +2579,8 @@ private fun SettingSection(
         }
         if (expanded) {
             Column(
-                Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content,
             )
         }
@@ -2727,27 +2704,27 @@ private fun PermRow(
             ps.granted -> {}
             // 无障碍且设备有 root：直接一键写系统设置，比让用户跑一趟系统页省事
             onRootEnable != null -> Surface(
-                color = AccentSoft,
+                color = Line,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = !busy, onClick = onRootEnable),
             ) {
                 Text(
                     if (busy) "开启中…" else "一键开启",
-                    color = if (busy) TextDim else AccentDeep,
-                    fontSize = 11.5.sp,
+                    color = if (busy) TextDim else TextMain,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
             else -> Surface(
-                color = AccentSoft,
+                color = Line,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpen),
             ) {
                 Text(
                     "去开启",
-                    color = AccentDeep,
-                    fontSize = 11.5.sp,
+                    color = TextMain,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                 )
@@ -3133,8 +3110,8 @@ private fun MediaSection(app: AppState) {
                     val on = cfg.provider == id
                     Surface(
                         shape = RoundedCornerShape(9.dp),
-                        color = if (on) AccentSoft else CardAlt,
-                        border = BorderStroke(1.dp, if (on) AccentLine else Color.Transparent),
+                        color = if (on) Line else CardAlt,
+                        border = BorderStroke(1.dp, Color.Transparent),
                         modifier = Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).clickable {
                             onCfg(cfg.copy(provider = id, model = defaults[id] ?: cfg.model))
                         },
@@ -3145,9 +3122,9 @@ private fun MediaSection(app: AppState) {
                         ) {
                             Text(
                                 label,
-                                color = if (on) AccentDeep else TextSub,
-                                fontSize = 11.sp,
-                                fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (on) TextMain else TextSub,
+                                fontSize = 12.sp,
+                                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                             )
                         }

@@ -278,8 +278,8 @@ private fun MemoryEditDialog(
                     listOf("preference", "fact", "project", "other").forEach { k ->
                         JChip(
                             kindLabel(k),
-                            if (kind == k) AccentDeep else TextSub,
-                            if (kind == k) AccentSoft else CardAlt,
+                            if (kind == k) TextMain else TextSub,
+                            if (kind == k) Line else CardAlt,
                             onClick = { kind = k },
                         )
                     }

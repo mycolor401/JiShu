@@ -891,7 +891,7 @@ private fun CapFlatRow(
             Modifier
                 .fillMaxWidth()
                 .then(if (onClick != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() } else Modifier)
-                .background(if (selected) AccentSoft else Color.Transparent)
+                .background(if (selected) Line else Color.Transparent)
                 .padding(horizontal = 6.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

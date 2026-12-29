@@ -370,7 +370,7 @@ internal fun TeamConflictFileDialog(app: AppState, projectDir: String, file: Str
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     titles.forEachIndexed { i, t ->
                         Box(Modifier.clickable { tab = i }) {
-                            JChip(t, if (tab == i) AccentDeep else TextSub, if (tab == i) AccentSoft else CardAlt)
+                            JChip(t, if (tab == i) TextMain else TextSub, if (tab == i) Line else CardAlt)
                         }
                     }
                 }

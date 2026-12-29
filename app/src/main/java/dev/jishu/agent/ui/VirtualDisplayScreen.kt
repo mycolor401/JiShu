@@ -513,8 +513,8 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     JFlatSection(title = "画面", trailing = {
                         JChip(
                             if (auto) "自动刷新" else "已暂停",
-                            if (auto) AccentDeep else TextSub,
-                            if (auto) AccentSoft else CardAlt,
+                            if (auto) TextMain else TextSub,
+                            if (auto) Line else CardAlt,
                             onClick = { auto = !auto },
                         )
                     }) {

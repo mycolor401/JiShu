@@ -334,24 +334,43 @@ fun JCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            // clip 必须在 clickable 之前：Material 涟漪画在矩形 bounds 上，
-            // 不裁的话展开卡片四周会露出四个灰色方角（用户实测反馈）。
-            // clip 到 CardShape 后涟漪被收进圆角内，边框与内容观感不变。
-            .then(if (onClick != null) Modifier.clip(CardShape).clickable { onClick() } else Modifier),
-        shape = CardShape,
-        color = bg,
-        border = BorderStroke(1.dp, border),
-    ) {
-        Box {
-            if (LocalJiShuColors.current.dark) GlassHighlight()
-            Column(
-                Modifier.padding(pad),
-                verticalArrangement = Arrangement.spacedBy(gap),
-                content = content,
-            )
+    // ChatGPT / Muse 式扁平卡：默认底色（Card）且无描边的卡不再画成白圆角块，
+    // 直接以透明 Column 落在页面底色上，形成「标题 + 内容 + 细分割线」的扁平分组。
+    // 只有显式传了其它底色（CardAlt 代码块 / WarnSoft / DangerSoft 提示块）才保留圆角块。
+    val flat = bg == Card && border == Color.Transparent
+    if (flat) {
+        Column(
+            modifier
+                .fillMaxWidth()
+                .then(
+                    if (onClick != null) {
+                        Modifier.clip(RoundedCornerShape(14.dp)).clickable { onClick() }
+                    } else Modifier
+                )
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            content = content,
+        )
+    } else {
+        Surface(
+            modifier = modifier
+                .fillMaxWidth()
+                // clip 必须在 clickable 之前：Material 涟漪画在矩形 bounds 上，
+                // 不裁的话展开卡片四周会露出四个灰色方角（用户实测反馈）。
+                // clip 到 CardShape 后涟漪被收进圆角内，边框与内容观感不变。
+                .then(if (onClick != null) Modifier.clip(CardShape).clickable { onClick() } else Modifier),
+            shape = CardShape,
+            color = bg,
+            border = BorderStroke(1.dp, border),
+        ) {
+            Box {
+                if (LocalJiShuColors.current.dark) GlassHighlight()
+                Column(
+                    Modifier.padding(pad),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                    content = content,
+                )
+            }
         }
     }
 }
@@ -360,7 +379,7 @@ fun JCard(
 @Composable
 fun JCardTitle(text: String, trailing: @Composable (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(text, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
@@ -427,7 +446,7 @@ fun JRawLabel(text: String) {
 fun JHint(text: String, maxLines: Int = 1) {
     // 判据从「字数 > 26」改成排版后的真实截断：字数阈值在不同屏宽/字号下不准，
     // 短文案会挂上一个点了没变化的点击区，长文案在宽屏上又可能没被截断。
-    ExpandableDesc(text, maxLines = maxLines, lineHeight = 16.sp)
+    ExpandableDesc(text, maxLines = maxLines, lineHeight = 17.sp)
 }
 
 /**
@@ -504,7 +523,7 @@ fun JButton(
 ) {
     val (container, content) = when (kind) {
         JBtn.Primary -> Accent to Color.White
-        JBtn.Secondary -> AccentSoft to AccentDeep
+        JBtn.Secondary -> CardAlt to TextMain
         JBtn.Ghost -> CardAlt to TextSub
         JBtn.Danger -> DangerSoft to Danger
     }
@@ -672,9 +691,9 @@ fun JChip(text: String, fg: Color, bg: Color, onClick: (() -> Unit)? = null) {
         Text(
             text,
             color = fg,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
         )
     }
 }
@@ -691,8 +710,9 @@ fun JPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val fg = if (selected) Color.White else TextSub
-    val bg = if (selected) Accent else CardAlt
+    // 中性选中态：不再用主色实心胶囊，选中是一块浅灰底 + 深色字（ChatGPT / Muse 风格）
+    val fg = if (selected) TextMain else TextSub
+    val bg = if (selected) Line else CardAlt
     Surface(
         modifier = modifier.clip(RoundedCornerShape(999.dp)).clickable { onClick() },
         shape = RoundedCornerShape(999.dp),
@@ -814,13 +834,13 @@ fun JSwitchRow(
     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             if (title.isNotEmpty()) {
-                Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal)
             }
             if (subtitle != null) {
                 ExpandableDesc(
                     subtitle,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
@@ -844,9 +864,9 @@ fun JSwitchRow(
 fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = CardShape,
+        shape = RoundedCornerShape(16.dp),
         color = Card,
-        border = BorderStroke(1.dp, Line),
+        border = BorderStroke(1.dp, Color.Transparent),
     ) {
         Column(
             // 固定最小高度 + 上下对称内边距：数值位数变化（52 / 128000）时卡片不会跳，
@@ -906,14 +926,14 @@ fun JNavRow(
             Text(
                 title,
                 color = if (enabled) TextMain else TextDim,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
             )
             if (!subtitle.isNullOrBlank()) {
                 ExpandableDesc(
                     subtitle,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
@@ -936,12 +956,12 @@ fun JNavRow(
 fun JInfoRow(title: String, subtitle: String? = null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = TextMain.copy(alpha = 0.72f), fontSize = 14.sp, fontWeight = FontWeight.Normal)
             if (!subtitle.isNullOrBlank()) {
                 ExpandableDesc(
                     subtitle,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
@@ -969,16 +989,16 @@ fun JListRow(
             Text(
                 title,
                 color = TextMain,
-                fontSize = 15.sp,
-                fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.Medium,
+                fontSize = if (titleMono) 14.sp else 16.sp,
+                fontWeight = if (titleMono) FontWeight.Medium else FontWeight.Normal,
                 fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.Default,
             )
             if (subtitle != null) {
                 Text(
                     subtitle,
                     color = TextDim,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
@@ -1095,12 +1115,12 @@ fun JTile(
     Surface(
         shape = shape,
         color = when {
-            selected -> AccentSoft
+            selected -> Line
             onCard -> CardAlt
             else -> Card
         },
         border = BorderStroke(1.dp, when {
-            selected -> AccentLine
+            selected -> Color.Transparent
             onCard -> Color.Transparent
             else -> Line
         }),
@@ -1163,8 +1183,8 @@ fun JGroupLabel(text: String) {
         text,
         color = TextSub,
         fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 8.dp, top = 10.dp, bottom = 2.dp),
+        fontWeight = FontWeight.Medium,
+        modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
     )
 }
 
@@ -1383,7 +1403,7 @@ fun JSegmented(
                     label = "seg_bg_$i",
                 )
                 val segFg by androidx.compose.animation.animateColorAsState(
-                    targetValue = if (on) AccentDeep else TextSub,
+                    targetValue = if (on) TextMain else TextSub,
                     animationSpec = spring(stiffness = Spring.StiffnessMedium),
                     label = "seg_fg_$i",
                 )

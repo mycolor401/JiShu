@@ -169,7 +169,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                     val active = s.id == state.session.sessionId
                     var menuOpen by remember(s.id) { mutableStateOf(false) }
                     Surface(
-                        color = if (active) AccentSoft else Color.Transparent,
+                        color = if (active) Line else Color.Transparent,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -183,9 +183,9 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     (if (s.pinned) "📌 " else "") + s.title.ifBlank { "未命名会话" },
-                                    color = if (active) AccentDeep else TextMain,
-                                    fontSize = 15.sp,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = TextMain,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

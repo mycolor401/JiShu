@@ -976,7 +976,7 @@ fun ChatScreen(
                     Row(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (followsGlobal || dangling) AccentSoft else Color.Transparent)
+                            .background(if (followsGlobal || dangling) Line else Color.Transparent)
                             .clickable {
                                 state.switchSessionModel("")
                                 showModelPick = false
@@ -987,7 +987,7 @@ fun ChatScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "跟随全局",
-                                color = if (followsGlobal || dangling) AccentDeep else TextMain,
+                                color = TextMain,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -1026,7 +1026,7 @@ fun ChatScreen(
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (on && !expanded) AccentSoft else Color.Transparent)
+                                    .background(if (on && !expanded) Line else Color.Transparent)
                                     // 有子模型时点档案行 = 展开/收起，不直接绑定（直接绑默认模型会让人误选）
                                     // 没有子模型时点档案行 = 绑定它的默认模型，与原行为一致
                                     .clickable {
@@ -1043,8 +1043,8 @@ fun ChatScreen(
                                         // 否则长名字会把计数挤成竖排（审批弹窗踩过同一个坑）。
                                         Text(
                                             p.name,
-                                            color = if (on) AccentDeep else TextMain,
-                                            fontSize = 13.sp,
+                                            color = TextMain,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -1096,7 +1096,7 @@ fun ChatScreen(
                                         Modifier.fillMaxWidth()
                                             .padding(start = 16.dp)
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(if (subOn) AccentSoft else Color.Transparent)
+                                            .background(if (subOn) Line else Color.Transparent)
                                             .clickable {
                                                 state.switchSessionModel(p.id, if (m == p.model) "" else m)
                                                 showModelPick = false
@@ -1107,7 +1107,7 @@ fun ChatScreen(
                                         Text(
                                             // 列表里空间宽裕，给 30 字上限
                                             dev.jishu.agent.core.ModelName.short(m, 30),
-                                            color = if (subOn) AccentDeep else TextSub,
+                                            color = if (subOn) TextMain else TextSub,
                                             fontSize = 13.sp,
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                             modifier = Modifier.weight(1f),
@@ -1163,7 +1163,7 @@ fun ChatScreen(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (on) AccentSoft else Color.Transparent)
+                                .background(if (on) Line else Color.Transparent)
                                 .clickable { state.setThinkingLevel(v); showThinkPick = false }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1171,7 +1171,7 @@ fun ChatScreen(
                             Text(
                                 Thinking.label(v) + " — " + desc,
                                 color = when {
-                                    on -> AccentDeep
+                                    on -> TextMain
                                     beyond -> TextSub.copy(alpha = 0.55f)
                                     else -> TextMain
                                 },
