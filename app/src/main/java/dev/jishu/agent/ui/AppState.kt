@@ -3855,7 +3855,7 @@ class AppState(val ctx: Context) {
                     if (!ephemeralTurn && ok && sid == session.sessionId && prefs.voiceAutoSpeak && replyFull.isNotBlank()) {
                         stopSpeaking()
                         val plain = replyFull.trim()
-                        val startedSpeak = tts.speak(plain) {
+                        val startedSpeak = ttsState.speak(plain) {
                             if (speakingText == plain) speakingText = ""
                         }
                         if (startedSpeak) speakingText = plain
@@ -4337,7 +4337,7 @@ class AppState(val ctx: Context) {
 
     fun dispose() {
         runCatching { stopSpeaking() }
-        runCatching { tts.shutdown() }
+        runCatching { ttsState.shutdown() }
         job?.cancel()
         scope.cancel()
     }

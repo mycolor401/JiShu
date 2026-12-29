@@ -39,6 +39,11 @@ class TtsState(ctx: Context, private val onNotice: (String) -> Unit) {
         }
     }
 
+    /** 自动朗读直达引擎（回合结束时用，不走 toggle 语义）。 */
+    fun speak(text: String, onDone: () -> Unit): Boolean = tts.speak(text, onDone)
+
+    fun shutdown() = tts.shutdown()
+
     fun stopSpeaking() {
         tts.stop()
         if (speakingText.isNotEmpty()) speakingText = ""
