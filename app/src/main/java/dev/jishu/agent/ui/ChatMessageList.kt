@@ -185,7 +185,6 @@ internal fun MessageList(
     modifier: Modifier = Modifier,
     focusMgr: FocusManager,
     clipboard: ClipboardManager,
-    onSetCopyTarget: (CopyTarget?) -> Unit,
     onPickQuick: (String) -> Unit,
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
     onOpenFile: ((Attachment) -> Unit)? = null,
@@ -306,7 +305,6 @@ internal fun MessageList(
                         clipboard = clipboard,
                         onPreviewImages = onPreviewImages,
                         onOpenFile = onOpenFile,
-                        onSetCopyTarget = onSetCopyTarget,
                     )
                     return@itemsIndexed
                 }
@@ -317,10 +315,6 @@ internal fun MessageList(
                         index = g.index,
                         streaming = false,
                         isLastAssistant = g.index == lastAssistantIdx,
-                        onLongPress = { at, r ->
-                            if (g.assistant.text.isNotBlank())
-                                onSetCopyTarget(CopyTarget(g.index, g.assistant.text, at, r, user = false))
-                        },
                         onCopy = { txt ->
                             if (txt.isNotBlank()) {
                                 clipboard.setText(AnnotatedString(txt))
@@ -353,13 +347,6 @@ internal fun MessageList(
                 m,
                 index = i,
                 cfg = state.themeConfig,
-                // 长按：直接进入选择文字。刻意不收键盘——打字时想复制一段，
-                // 键盘一收整屏重排，用户还得等键盘缩回去再选，手就被打断了。
-                onLongPress = { at, r ->
-                    if (m.text.isNotBlank()) {
-                        onSetCopyTarget(CopyTarget(i, m.text, at, r, user = m.role == Role.USER))
-                    }
-                },
                 onCopy = { txt ->
                     if (txt.isNotBlank()) {
                         clipboard.setText(AnnotatedString(txt))
@@ -591,9 +578,6 @@ internal fun MessageRow(
     liveTail: Boolean = false,
     index: Int = -1,
     cfg: ThemeConfig = ThemeConfig(),
-    selected: Boolean = false,
-    onLongPress: ((IntOffset, androidx.compose.ui.geometry.Rect) -> Unit)? = null,
-    onSelBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     onCopy: ((String) -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
@@ -716,12 +700,6 @@ internal fun MessageRow(
             if (m.text.isNotBlank()) {
                 // 用户气泡也能长按自由选中复制：绿底上用半透明白色高亮，避免默认蓝色看不清
                 CopyLongPressBox(
-                    keyword = m.text,
-                    selected = selected,
-                    borderColor = Accent,
-                    shape = BubbleShape,
-                    onLongPress = { at, r -> onLongPress?.invoke(at, r) },
-                    onBounds = { r -> onSelBounds?.invoke(r) },
                     // 浅色气泡：选区高亮走默认主题色
                     onLight = false,
                 ) {
@@ -795,12 +773,6 @@ internal fun MessageRow(
             // 无条件画会留下一个空白白块（实测截图里整屏都是空气泡）。
             if (m.text.isNotBlank()) {
             CopyLongPressBox(
-                keyword = m.text,
-                selected = selected,
-                borderColor = Accent,
-                shape = BubbleShape,
-                onLongPress = { at, r -> onLongPress?.invoke(at, r) },
-                onBounds = { r -> onSelBounds?.invoke(r) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = if (m.reasoning.isNotBlank()) 8.dp else 0.dp),
@@ -2044,10 +2016,6 @@ internal fun TurnBlock(
     // 漏传这两个回调的表现是「发出去时能点，助手一回复就点不动了」。
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
     onOpenFile: ((Attachment) -> Unit)? = null,
-    // 长按复制靠这个回调把「复制哪条、锚点在哪」抛给页面层弹浮条。
-    // 漏传的表现是：长按只有震动，没有复制条（震动在 CopyLongPressBox 里，
-    // 浮条在页面层，中间断了一环就只剩前者）。
-    onSetCopyTarget: (CopyTarget?) -> Unit,
 ) {
     // 三处复制按钮共用。提示语写在真实写入之后，不再出现「说复制了但没复制」。
     val copy: (String) -> Unit = { txt ->
@@ -2064,11 +2032,6 @@ internal fun TurnBlock(
                 m = u,
                 index = g.userIndex,
                 cfg = state.themeConfig,
-                onLongPress = { at, r ->
-                    if (u.text.isNotBlank()) {
-                        onSetCopyTarget(CopyTarget(g.userIndex, u.text, at, r, user = true))
-                    }
-                },
                 onCopy = copy,
                 onPreviewImages = onPreviewImages,
                 onOpenFile = onOpenFile,
@@ -2118,7 +2081,6 @@ internal fun TurnBlock(
                     liveTail = running,
                     onPreviewImages = onPreviewImages,
                     onOpenFile = onOpenFile,
-                    onSetCopyTarget = onSetCopyTarget,
                 )
             }
         }
@@ -2144,11 +2106,6 @@ internal fun TurnBlock(
                 // 用户看到的就是「这一步早想完了还写着思考中，得等下一步完成才变」。
                 streaming = false,
                 cfg = state.themeConfig,
-                onLongPress = { at, r ->
-                    if (a.text.isNotBlank()) {
-                        onSetCopyTarget(CopyTarget(g.answerIndex, a.text, at, r, user = false))
-                    }
-                },
                 onCopy = copy,
                 onPreviewImages = onPreviewImages,
                 onOpenFile = onOpenFile,
@@ -2186,7 +2143,6 @@ private fun ProcFlatRange(
     liveTail: Boolean = false,
     onPreviewImages: ((List<String>, Int) -> Unit)?,
     onOpenFile: ((Attachment) -> Unit)?,
-    onSetCopyTarget: (CopyTarget?) -> Unit,
 ) {
     var i = from
     while (i < to) {
@@ -2208,13 +2164,6 @@ private fun ProcFlatRange(
                         index = -1,
                         liveTail = liveTail,
                         cfg = state.themeConfig,
-                        // 中间进展也要能长按复制：内容同样是模型说的话。
-                        // index 传 -1（这类消息不在可编辑列表里），复制本身不需要下标。
-                        onLongPress = { at, r ->
-                            if (item.text.isNotBlank()) {
-                                onSetCopyTarget(CopyTarget(-1, item.text, at, r, user = false))
-                            }
-                        },
                         onCopy = copy,
                         onPreviewImages = onPreviewImages,
                         onOpenFile = onOpenFile,

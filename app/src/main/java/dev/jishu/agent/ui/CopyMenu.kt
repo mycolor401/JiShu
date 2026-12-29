@@ -62,19 +62,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
- * 一次长按复制请求：哪条消息、复制什么、触点在哪（窗口坐标，用来定位浮动菜单）。
- */
-data class CopyTarget(
-    val index: Int,
-    val text: String,
-    val anchor: IntOffset,
-    /** 消息在窗口里的矩形，用来把可选中文本"就位"覆盖在原气泡上 */
-    val rect: Rect = Rect.Zero,
-    /** 用户气泡（绿底白字）和助手气泡（白底深字）配色不同 */
-    val user: Boolean = false,
-)
-
-/**
  * 一条待引用的摘录。
  *
  * 为什么只用一条、不做列表：输入框上方是条窄带，堆两条以上就会把输入区顶得很高；
@@ -97,34 +84,6 @@ data class Quote(
 }
 
 /**
- * 沉默的系统文本工具条。
- *
- * SelectionContainer 选完字会调 LocalTextToolbar.showMenu()，默认实现是借系统
- * ActionMode 弹一个 PopupWindow（「复制 / 全选」那个白盒子）。它有三个毛病：
- * 位置由系统按选区矩形算，靠屏幕右边时会被裁掉；每个气泡各持一份 SelectionManager，
- * 旧的不收就一直叠着；它自己吃掉返回键后选区还留在屏上，再按一次返回直接退出 App。
- *
- * 这里做成完全静默：不再借系统 ActionMode，工具条改由页面层自绘（位置自算 + 可钳制）。
- *
- * 为什么不再从 showMenu 里抓 onCopyRequested：那个回调只在 SelectionManager
- * 持有焦点时才会被调（updateSelectionToolbar 第一件事就是查 hasFocus），
- * 而我们要保键盘就必须禁焦点 —— 键盘开着时永远抓不到；更糟的是所有气泡共用一个
- * 槽位，会去调用上一个（可能已销毁的）气泡残留的旧选区，表现就是「点了复制没反应」。
- * 现在改由 [SelectionBridge] 直接读 registrar 里的 subselections，与焦点无关。
- */
-private object SilentTextToolbar : TextToolbar {
-    override val status: TextToolbarStatus get() = TextToolbarStatus.Hidden
-    override fun hide() {}
-    override fun showMenu(
-        rect: Rect,
-        onCopyRequested: (() -> Unit)?,
-        onPasteRequested: (() -> Unit)?,
-        onCutRequested: (() -> Unit)?,
-        onSelectAllRequested: (() -> Unit)?,
-    ) {}
-}
-
-/**
  * 让「滚进视口」的滚动距离恒为 0。
  *
  * 选区容器拿到焦点时，Compose 会沿祖先链发 bringIntoView 请求，消息列表那个
@@ -144,9 +103,6 @@ internal object NoScrollIntoSight : androidx.compose.foundation.gestures.BringIn
         childPosition: Float,
     ): Float = 0f
 }
-
-/** 当前有没有气泡处在「已选中」态（由页面层 copyTarget 驱动）。关掉时用来清选区。 */
-val LocalCopySelectionActive = compositionLocalOf { false }
 
 /**
  * 吞掉焦点带出来的「把我滚进视口」请求。
@@ -210,7 +166,7 @@ internal class TextHitRegistry {
     fun hit(root: Offset, slop: Float): Boolean = targets.any { it.contains(root, slop) }
 }
 
-val LocalTextHitRegistry = compositionLocalOf<TextHitRegistry?> { null }
+internal val LocalTextHitRegistry = compositionLocalOf<TextHitRegistry?> { null }
 
 /** 文本块登记进所在气泡的命中表；配合 Modifier.textHitTarget + Text.onTextLayout 使用。 */
 @Composable
@@ -238,10 +194,10 @@ internal fun Modifier.textHitTarget(t: TextHitTarget?): Modifier =
  *    `TextInputService.stopInput()` → `hideSoftInput`，键盘当场收起（升到 1.8.3
  *    也照样，bytecode 里仍是 `requestFocus-3ESFkO8$default`）。把焦点能力关掉，
  *    选区照建（startSelection 不查 hasFocus），键盘不动。
- * 2. **屏蔽系统工具条**（见上 SilentTextToolbar），工具条交给页面层。
- * 3. **关闭用 `key(resetTick)` 重建**：SelectionManager 的 onRelease 才会清
- *    subselections（高亮），而它只在失焦时才被调 —— 我们把焦点关了，就得靠
- *    丢弃整棵 SelectionContainer 来清高亮。只置 selection = null 清不掉。
+ * 2. **工具条用系统自带的**：不再覆盖 LocalTextToolbar，长按选中后由系统 ActionMode
+ *    出「复制 / 全选 / 朗读 / 搜索…」，页面层不再自绘浮条。
+ * 3. **关闭用 `key(resetTick)` 重建**：长按落在文字之外的空白时，系统手势仍会
+ *    就近选一个词并弹工具条，这里重建 SelectionContainer 并隐藏系统工具条把它清掉。
  *
  * 另外：不用 keyword 做 key。流式输出时文本每 40ms 变一次，key 一变整棵子树
  * 被重建，用户正选着的字会瞬间消失。
@@ -249,18 +205,6 @@ internal fun Modifier.textHitTarget(t: TextHitTarget?): Modifier =
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CopyLongPressBox(
-    /** 调用方用来标识「这是哪条消息」（不参与 key，仅保留语义） */
-    keyword: Any?,
-    /** 兼容旧调用点，现在不再使用（选区由 SelectionContainer 管） */
-    selected: Boolean = false,
-    /** 兼容旧调用点，现在不再使用 */
-    borderColor: Color = Color.Transparent,
-    /** 兼容旧调用点，现在不再使用 */
-    shape: Shape = RoundedCornerShape(0.dp),
-    /** 选区建立时回调：给页面层的浮条一个锚点（气泡上沿中点 + 气泡矩形） */
-    onLongPress: (IntOffset, Rect) -> Unit = { _, _ -> },
-    /** 兼容旧调用点，现在不再使用 */
-    onBounds: ((Rect) -> Unit)? = null,
     /** 深色底（用户气泡）上用白色高亮，浅色底上用主色 */
     onLight: Boolean = false,
     modifier: Modifier = Modifier,

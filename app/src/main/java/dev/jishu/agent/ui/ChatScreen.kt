@@ -741,7 +741,6 @@ fun ChatScreen(
             modifier = Modifier.weight(1f),
             focusMgr = focusMgr,
             clipboard = clipboard,
-            onSetCopyTarget = {},
             onPickQuick = { state.composer.chatInput = it },
             onPreviewImages = { paths, idx -> viewer = paths to idx },
             onOpenFile = { openAttachment(it) },

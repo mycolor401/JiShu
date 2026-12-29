@@ -921,7 +921,6 @@ internal fun StepBlock(
     index: Int,
     streaming: Boolean,
     isLastAssistant: Boolean,
-    onLongPress: (androidx.compose.ui.unit.IntOffset, androidx.compose.ui.geometry.Rect) -> Unit,
     onCopy: (String) -> Unit,
     onRetry: (() -> Unit)?,
     onDelete: (() -> Unit)? = null,
@@ -946,13 +945,7 @@ internal fun StepBlock(
         // 正文（进展消息）：ColorOS 助手气泡，纯白无描边，支持长按自由选中复制。
         // 中间步骤只有思考没有正文时不画气泡——否则出现一个空白色块。
         if (assistant.text.isNotBlank()) {
-        CopyLongPressBox(
-            keyword = assistant.text,
-            selected = false,
-            borderColor = Accent,
-            shape = BubbleShape,
-            onLongPress = { at, r -> onLongPress(at, r) },
-        ) {
+        CopyLongPressBox {
             Surface(color = Card, shape = BubbleShape, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
                     MdText(assistant.text, cursor = streaming)
