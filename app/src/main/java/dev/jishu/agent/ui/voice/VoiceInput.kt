@@ -52,8 +52,10 @@ import dev.jishu.agent.core.VoiceState
 import dev.jishu.agent.ui.AccentDeep
 import dev.jishu.agent.ui.AccentSoft
 import dev.jishu.agent.ui.AppState
+import dev.jishu.agent.ui.CardAlt
 import dev.jishu.agent.ui.Danger
 import dev.jishu.agent.ui.DangerSoft
+import dev.jishu.agent.ui.TextMain
 import dev.jishu.agent.ui.Perms
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
