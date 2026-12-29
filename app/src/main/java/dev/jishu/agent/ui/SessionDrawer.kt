@@ -217,9 +217,9 @@ fun SessionDrawer(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JPill("会话 " + activeCount, !viewArchived) { showArchived = false }
+                    JPill("会话 " + activeCount, !viewArchived, { showArchived = false })
                     if (archivedCount > 0) {
-                        JPill("已归档 " + archivedCount, viewArchived) { showArchived = true }
+                        JPill("已归档 " + archivedCount, viewArchived, { showArchived = true })
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
