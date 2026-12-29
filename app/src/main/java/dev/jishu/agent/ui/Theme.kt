@@ -77,6 +77,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
+import io.github.suqi8.coui.kmp.theme.ThemeController
 
 /* ============================================================
  * 机枢设计系统 · ColorOS 取向的浅色体系
@@ -144,6 +147,13 @@ fun JiShuTheme(
     )
     // fontScale 只缩放 sp 文字、不动 dp：改 LocalDensity 的 fontScale，
     // 几百处字号无需逐个乘系数，滑块一拖全局生效。
+    val couiController = remember(colors.dark, colors.accent) {
+        ThemeController(
+            colorSchemeMode = if (colors.dark) ColorSchemeMode.Dark else ColorSchemeMode.Light,
+            keyColor = colors.accent,
+            isDark = colors.dark,
+        )
+    }
     androidx.compose.runtime.CompositionLocalProvider(
         LocalJiShuColors provides colors,
         androidx.compose.ui.platform.LocalDensity provides object : androidx.compose.ui.unit.Density {
@@ -152,7 +162,9 @@ fun JiShuTheme(
         },
     ) {
         MaterialTheme(colorScheme = scheme) {
-            Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
+            COUITheme(controller = couiController) {
+                Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
+            }
         }
     }
 }
@@ -312,10 +324,10 @@ fun JCard(
     modifier: Modifier = Modifier,
     // 全局收紧：基线是 pad16/gap10，二级分区卡叠起来后白卡内部空一大片
     // （模型页圈出来的那块）。改 pad12/gap8 让所有卡都紧凑些，别的地方同样受益。
-    pad: Dp = 12.dp,
+    pad: Dp = 14.dp,
     bg: Color = Card,
     border: Color = Line,
-    gap: Dp = 8.dp,
+    gap: Dp = 10.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -345,7 +357,7 @@ fun JCard(
 @Composable
 fun JCardTitle(text: String, trailing: @Composable (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text(text, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
@@ -566,17 +578,18 @@ fun JField(
 
 @Composable
 fun JChip(text: String, fg: Color, bg: Color, onClick: (() -> Unit)? = null) {
+    val shape = RoundedCornerShape(999.dp)
     Surface(
-        shape = ChipShape,
+        shape = shape,
         color = bg,
-        modifier = if (onClick != null) Modifier.clip(ChipShape).clickable { onClick() } else Modifier,
+        modifier = if (onClick != null) Modifier.clip(shape).clickable { onClick() } else Modifier,
     ) {
         Text(
             text,
             color = fg,
             fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         )
     }
 }
@@ -1084,11 +1097,11 @@ data class JiShuColors(
     val warnSoft: Color = Color(0xFFFFF3E3),
     val danger: Color = Color(0xFFDB4A44),
     val dangerSoft: Color = Color(0xFFFCECEB),
-    val cardRadius: Dp = 18.dp,
-    val bubbleRadius: Dp = 20.dp,
-    val fieldRadius: Dp = 14.dp,
-    val chipRadius: Dp = 8.dp,
-    val buttonRadius: Dp = 14.dp,
+    val cardRadius: Dp = 24.dp,
+    val bubbleRadius: Dp = 22.dp,
+    val fieldRadius: Dp = 16.dp,
+    val chipRadius: Dp = 11.dp,
+    val buttonRadius: Dp = 16.dp,
     // 选中/展开态描边：原来各处硬编码 BFE8D8 / CFEDE1，暗色下是一圈发白绿边。
     val accentLine: Color = accent,
     // 开关/滑块未选中轨道：原来 Theme.kt 与 TerminalScreen.kt 各写了一份。
@@ -1102,16 +1115,16 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     // 暗色分层策略：靠「明度差 + 提亮描边 + 顶部高光」建立层次，不靠阴影。
     // 旧值 card/bg 仅 1.12:1、line/card 1.24:1，卡片和背景糊成一片——
     // 这是暗色模式看不出卡片结构的根因，不是缺模糊效果。
-    val bg = if (dark) Color(0xFF0F1218) else Color(0xFFEEF0F3)
-    val card = if (dark) Color(0xFF1F2630) else Color(0xFFFFFFFF)
+    val bg = if (dark) Color(0xFF0C0E12) else Color(0xFFF2F3F7)
+    val card = if (dark) Color(0xFF181B22) else Color(0xFFFFFFFF)
     // cardAlt 保持比 card 更亮：工具卡/思考块是浮在内容前面的次级表面。
-    val cardAlt = if (dark) Color(0xFF2A323D) else Color(0xFFF5F7F9)
-    val textMain = if (dark) Color(0xFFF0F3F8) else Color(0xFF16181D)
-    val textSub = if (dark) Color(0xFFA8B2C1) else Color(0xFF6B7280)
+    val cardAlt = if (dark) Color(0xFF232830) else Color(0xFFF7F8FB)
+    val textMain = if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B)
+    val textSub = if (dark) Color(0xFFA9B2C0) else Color(0xFF636B78)
     // textDim 6B7280(3.28:1) → 8892A3(4.85:1)：11sp 副标题/耗时/模型名过 WCAG AA。
-    val textDim = if (dark) Color(0xFF8892A3) else Color(0xFF9AA1AA)
+    val textDim = if (dark) Color(0xFF828C9B) else Color(0xFF9199A6)
     // line 2E3238(1.24:1) → 38414F(1.48:1)：玻璃感的边界靠这圈线立起来。
-    val line = if (dark) Color(0xFF38414F) else Color(0xFFEDEFF2)
+    val line = if (dark) Color(0xFF323843) else Color(0xFFE8EAF0)
     val accentSoft = androidx.compose.ui.graphics.lerp(accent, if (dark) card else Color.White, 0.88f)
     val accentDeep = androidx.compose.ui.graphics.lerp(accent, if (dark) Color.White else Color.Black, 0.22f)
     val warn = if (dark) Color(0xFFF2BD68) else Color(0xFFE07C00)
@@ -1129,8 +1142,8 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
         accent = accent, accentSoft = accentSoft, accentDeep = accentDeep,
         textMain = textMain, textSub = textSub, textDim = textDim, line = line,
         warn = warn, warnSoft = warnSoft, danger = danger, dangerSoft = dangerSoft,
-        cardRadius = r(18f), bubbleRadius = r(20f), fieldRadius = r(14f),
-        chipRadius = r(8f), buttonRadius = r(14f),
+        cardRadius = r(24f), bubbleRadius = r(22f), fieldRadius = r(16f),
+        chipRadius = r(11f), buttonRadius = r(16f),
         accentLine = accentLine, track = track, glassAlpha = glassAlpha,
     )
 }

@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -34,7 +36,8 @@ import java.util.Locale
 /**
  * 中枢页的卡片组件（按 [RunCard.kind] 分派渲染）。
  *
- * 原则：卡片只读 RunCard 与 AppState 的公开动作，不直接碰队列 / 引擎内部；
+ * COUI 重做版：大圆角卡片 + 统一「状态胶囊 → 标题 → 正文 → 操作」层级，
+ * 只读 RunCard 与 AppState 的公开动作，不直接碰队列 / 引擎内部；
  * 倒计时与已用时由 HubScreen 的秒针 tick 驱动重算，卡片本身无状态。
  */
 
@@ -42,11 +45,13 @@ import java.util.Locale
 @Composable
 fun HubSectionHeader(title: String, badge: String, color: Color) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp, start = 2.dp),
+        Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        Text(badge, color = color, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        if (badge.isNotBlank()) {
+            Text(badge, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -64,48 +69,60 @@ fun HubRunCard(card: RunCard, app: AppState, now: Long) {
     }
 }
 
+/** 卡片顶部：状态胶囊 + 右侧时间/倒计时 */
+@Composable
+private fun CardTopRow(chip: String, fg: Color, bg: Color, trail: String = "", trailColor: Color = TextDim) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        JChip(chip, fg, bg)
+        Spacer(Modifier.weight(1f))
+        if (trail.isNotBlank()) {
+            Text(trail, color = trailColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun CardHeadline(text: String, size: Int = 16) {
+    Text(
+        text,
+        color = TextMain,
+        fontSize = size.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 /** 审批卡：允许 / 总是允许（可授权粒度时出现）/ 拒绝，按 token 定向处置 */
 @Composable
 private fun ApprovalHubCard(card: RunCard, app: AppState) {
     JCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip("审批", Danger, DangerSoft)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (card.remainSec > 0) {
-                Text(
-                    "${card.remainSec}s",
-                    color = if (card.remainSec <= 15) Danger else TextDim,
-                    fontSize = 11.sp,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-            }
-        }
+        CardTopRow(
+            "需要审批", Danger, DangerSoft,
+            trail = if (card.remainSec > 0) "${card.remainSec}s 后超时" else "",
+            trailColor = if (card.remainSec in 1..15) Danger else TextDim,
+        )
+        CardHeadline(card.title)
         Text(
             card.payload.ifBlank { card.subtitle },
             color = TextSub,
             fontSize = 12.sp,
+            lineHeight = 18.sp,
             fontFamily = FontFamily.Monospace,
-            maxLines = 2,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         )
         if (card.source.isNotBlank()) {
             Text(
                 "来自 ${card.source} · 点此打开会话",
                 color = AccentDeep,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier.clickable { app.openSessionFromHub(card.sessionId) },
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JButton("允许", small = true, kind = JBtn.Primary, modifier = Modifier.weight(1f)) {
                 app.answerApproval(ApprovalDecision.ALLOW_ONCE, card.token)
             }
@@ -125,26 +142,25 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
 @Composable
 private fun AskHubCard(card: RunCard, app: AppState) {
     JCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip("提问", Warn, WarnSoft)
-            Spacer(Modifier.width(8.dp))
-            Text("机枢想问你", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (card.remainSec > 0) {
-                Text("${card.remainSec}s", color = if (card.remainSec <= 15) Danger else TextDim, fontSize = 11.sp)
-            }
-        }
+        CardTopRow(
+            "提问", Warn, WarnSoft,
+            trail = if (card.remainSec > 0) "${card.remainSec}s 后自动跳过" else "",
+            trailColor = if (card.remainSec in 1..15) Danger else TextDim,
+        )
+        CardHeadline("机枢想问你")
         Text(
             card.payload.ifBlank { card.subtitle },
             color = TextSub,
-            fontSize = 12.sp,
-            maxLines = 2,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
         if (card.source.isNotBlank()) {
-            Text("来自 ${card.source}", color = TextDim, fontSize = 11.sp)
+            Text("来自 ${card.source}", color = TextDim, fontSize = 12.sp)
         }
-        Row(Modifier.fillMaxWidth()) {
-            JButton("去回答", small = true, kind = JBtn.Primary) {
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            JButton("去回答", small = true, kind = JBtn.Primary, modifier = Modifier.weight(1f)) {
                 app.openSessionFromHub(card.sessionId)
             }
         }
@@ -154,30 +170,19 @@ private fun AskHubCard(card: RunCard, app: AppState) {
 @Composable
 private fun TeamReviewHubCard(card: RunCard, app: AppState) {
     JCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip("待审查", Warn, WarnSoft)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Text(card.subtitle, color = TextSub, fontSize = 12.sp)
+        CardTopRow("待审查", Warn, WarnSoft)
+        CardHeadline(card.title)
+        Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
         if (card.payload.isNotBlank()) {
             Text(
                 card.payload.replace(Regex("\\s+"), " ").trim(),
                 color = TextDim,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JButton("审查", small = true, kind = JBtn.Primary, modifier = Modifier.weight(1f)) {
                 app.openTeamBoard(card.taskId)
             }
@@ -191,30 +196,19 @@ private fun TeamReviewHubCard(card: RunCard, app: AppState) {
 @Composable
 private fun TeamFailedHubCard(card: RunCard, app: AppState) {
     JCard {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip("失败", Danger, DangerSoft)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Text(card.subtitle, color = TextSub, fontSize = 12.sp)
+        CardTopRow("失败", Danger, DangerSoft)
+        CardHeadline(card.title)
+        Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
         if (card.payload.isNotBlank()) {
             Text(
                 card.payload,
                 color = TextDim,
-                fontSize = 11.sp,
+                fontSize = 12.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JButton("重试", small = true, kind = JBtn.Primary, modifier = Modifier.weight(1f)) {
                 app.reworkTeamTask(card.taskId)
             }
@@ -229,26 +223,13 @@ private fun TeamFailedHubCard(card: RunCard, app: AppState) {
 private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
     val elapsed = if (card.startedAt > 0L) RunCenter.formatElapsed(now - card.startedAt) else ""
     JCard(onClick = { app.openSessionFromHub(card.sessionId) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip("运行中", AccentDeep, AccentSoft)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (elapsed.isNotBlank()) {
-                Text("已用 $elapsed", color = TextDim, fontSize = 11.sp)
-            }
-        }
+        CardTopRow("运行中", AccentDeep, AccentSoft, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
+        CardHeadline(card.title)
         Text(
             card.subtitle,
             color = TextSub,
-            fontSize = 12.sp,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -256,18 +237,18 @@ private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
         if (prog != null) {
             LinearProgressIndicator(
                 progress = prog,
-                modifier = Modifier.fillMaxWidth().height(4.dp),
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
                 color = Accent,
                 trackColor = CardAlt,
             )
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (card.progressText.isNotBlank()) {
-                Text(card.progressText, color = AccentDeep, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                Text(card.progressText, color = AccentDeep, fontSize = 12.sp, modifier = Modifier.weight(1f))
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            Text("点开查看", color = TextDim, fontSize = 11.sp)
+            Text("点开查看", color = TextDim, fontSize = 12.sp)
         }
     }
 }
@@ -276,60 +257,34 @@ private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
 private fun TeamRunningHubCard(card: RunCard, app: AppState, now: Long) {
     val elapsed = if (card.startedAt > 0L) RunCenter.formatElapsed(now - card.startedAt) else ""
     JCard(onClick = { app.openTeamBoard(card.taskId) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip("团队", AccentDeep, AccentSoft)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (elapsed.isNotBlank()) {
-                Text("已用 $elapsed", color = TextDim, fontSize = 11.sp)
-            }
-        }
-        Text(card.subtitle, color = TextSub, fontSize = 12.sp)
+        CardTopRow("团队运行中", AccentDeep, AccentSoft, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
+        CardHeadline(card.title)
+        Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 private fun TurnDoneHubCard(card: RunCard, app: AppState) {
     val (chipText, chipFg, chipBg) = when {
-        card.ok -> Triple("完成", AccentDeep, AccentSoft)
+        card.ok -> Triple("已完成", AccentDeep, AccentSoft)
         card.stopped -> Triple("已停止", TextSub, CardAlt)
         else -> Triple("出错", Danger, DangerSoft)
     }
     JCard(onClick = { app.openSessionFromHub(card.sessionId) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip(chipText, chipFg, chipBg)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            val tm = hhmm(card.updatedAt)
-            if (tm.isNotBlank()) Text(tm, color = TextDim, fontSize = 11.sp)
-        }
+        CardTopRow(chipText, chipFg, chipBg, trail = hhmm(card.updatedAt))
+        CardHeadline(card.title, size = 15)
         if (card.subtitle.isNotBlank()) {
             Text(
                 card.subtitle,
                 color = TextSub,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         if (card.durationMs > 0L) {
-            Text("用时 ${RunCenter.formatElapsed(card.durationMs)}", color = TextDim, fontSize = 11.sp)
+            Text("用时 ${RunCenter.formatElapsed(card.durationMs)}", color = TextDim, fontSize = 12.sp)
         }
     }
 }
@@ -339,22 +294,9 @@ private fun TeamDoneHubCard(card: RunCard, app: AppState) {
     val fg = if (card.ok) AccentDeep else TextSub
     val bg = if (card.ok) AccentSoft else CardAlt
     JCard(onClick = { app.openTeamBoard(card.taskId) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JChip(if (card.ok) "已合并" else "已停止", fg, bg)
-            Spacer(Modifier.width(8.dp))
-            Text(
-                card.title,
-                color = TextMain,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            val tm = hhmm(card.updatedAt)
-            if (tm.isNotBlank()) Text(tm, color = TextDim, fontSize = 11.sp)
-        }
-        Text(card.subtitle, color = TextSub, fontSize = 12.sp)
+        CardTopRow(if (card.ok) "已合并" else "已停止", fg, bg, trail = hhmm(card.updatedAt))
+        CardHeadline(card.title, size = 15)
+        Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
     }
 }
 
@@ -362,7 +304,15 @@ private fun TeamDoneHubCard(card: RunCard, app: AppState) {
 @Composable
 fun HubStartCard(app: AppState) {
     JCard(onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) }) {
-        Text("问点什么，或把活交给机枢…", color = TextSub, fontSize = 14.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "问点什么，或把活交给机枢…",
+                color = TextSub,
+                fontSize = 15.sp,
+                modifier = Modifier.weight(1f),
+            )
+            Text("→", color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             JChip("新建对话", AccentDeep, AccentSoft, onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) })
             JChip("新建团队", AccentDeep, AccentSoft, onClick = { app.openTeamBoard() })
