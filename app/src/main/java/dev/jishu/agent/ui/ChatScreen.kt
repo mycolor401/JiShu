@@ -1683,16 +1683,7 @@ internal fun EmptyState(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = AccentSoft,
-            border = androidx.compose.foundation.BorderStroke(1.dp, AccentLine),
-            modifier = Modifier.size(66.dp),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(32.dp))
-            }
-        }
+        Icon(Icons.Outlined.Hub, null, tint = Accent, modifier = Modifier.size(40.dp))
         Text(
             "有什么可以帮你？",
             color = TextMain,
@@ -1756,42 +1747,26 @@ internal fun EmptyState(
             Icons.Outlined.ContentPaste to "把剪贴板内容整理成待办写到文件",
             Icons.Outlined.FolderOpen to "列一下 /sdcard/Download 最近的文件",
         )
-        Column(
-            Modifier.fillMaxWidth().padding(top = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            tips.chunked(2).forEach { pair ->
+        Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
+            tips.forEach { (icon, text) ->
                 Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onPick(text) }
+                        .padding(horizontal = 8.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    pair.forEach { (icon, text) ->
-                        Surface(
-                            color = Card,
-                            shape = RoundedCornerShape(20.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(20.dp))
-                                .clickable { onPick(text) },
-                        ) {
-                            Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
-                                Icon(icon, null, tint = Accent, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text,
-                                    color = TextMain,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 8.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    Icon(icon, null, tint = TextSub, modifier = Modifier.size(20.dp))
+                    Text(
+                        text,
+                        color = TextMain,
+                        fontSize = 15.sp,
+                        lineHeight = 21.sp,
+                        modifier = Modifier.padding(start = 14.dp).weight(1f),
+                    )
                 }
+                JDivider(Modifier.padding(start = 42.dp))
             }
         }
     }

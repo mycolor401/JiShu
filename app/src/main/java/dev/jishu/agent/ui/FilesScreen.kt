@@ -410,13 +410,13 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             items(entries, key = { it.path }) { f ->
                 val isDir = f.isDirectory
                 val picked = selected.contains(f.path)
-                // 选中态用整行浅色底而不是换一张卡片：原来是 bg 参数切换，
-                // 卡片圆角和间距不变但底色突变，多选时整页像在闪。
+                // 选中态用整行浅灰底而不是换一张卡片。
+                Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (picked) AccentSoft else Color.Transparent)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (picked) CardAlt else Color.Transparent)
                         .combinedClickable(
                             onClick = {
                                 if (selecting) {
@@ -437,7 +437,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                                 selected = if (picked) selected - f.path else selected + f.path
                             },
                         )
-                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                        .padding(horizontal = 4.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 勾选框：用图标而不是 ☑/☐ 文字，和系统多选一致，也不受字体影响对齐
@@ -453,25 +453,17 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     // 类型图标：原来是一列 emoji（📁📦🖼🎵🎬🗜📕📄），
                     // emoji 在不同 ROM 上字形与基线都不一样，混在灰黑界面里很跳。
                     // 换成同族线性图标，颜色按类型区分，文件夹统一用主色实心。
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (isDir) AccentSoft else CardAlt),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (isDir) Icons.Outlined.Folder else fileIcon(f),
-                            contentDescription = null,
-                            tint = if (isDir) AccentDeep else TextSub,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-                    Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                    Icon(
+                        if (isDir) Icons.Outlined.Folder else fileIcon(f),
+                        contentDescription = null,
+                        tint = if (isDir) TextMain else TextSub,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(
                             f.name,
                             color = TextMain,
-                            fontSize = 14.5.sp,
+                            fontSize = 16.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -484,7 +476,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         } else {
                             "${fmtFileSize(f.length())} · ${fmtFileTime(f.lastModified())}"
                         }
-                        Text(meta, color = TextDim, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+                        Text(meta, color = TextDim, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
                     }
                     if (!selecting) {
                         Icon(
@@ -498,6 +490,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                                 .padding(horizontal = 2.dp),
                         )
                     }
+                }
+                JDivider(Modifier.padding(start = 40.dp, end = 4.dp))
                 }
             }
 

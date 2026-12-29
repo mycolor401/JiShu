@@ -550,9 +550,9 @@ fun JIconButton(
     icon: ImageVector,
     desc: String,
     modifier: Modifier = Modifier,
-    // 顶栏默认裸图标（无外圈描边），更像 ChatGPT 的极简顶栏
+    // 顶栏按钮默认白色圆形浮钮（对齐 ChatGPT / Muse 的顶栏样式）
     tint: Color = TextMain,
-    bg: Color = Color.Transparent,
+    bg: Color = Card,
     border: Color = Color.Transparent,
     onClick: () -> Unit,
 ) {

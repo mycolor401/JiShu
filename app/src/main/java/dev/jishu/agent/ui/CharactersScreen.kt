@@ -218,25 +218,19 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             items(list, key = { it.id }) { c ->
                 Column(Modifier.fillMaxWidth()) {
                     Row(
-                        Modifier.fillMaxWidth().clickable { detail = c }.padding(horizontal = 4.dp, vertical = 10.dp),
+                        Modifier.fillMaxWidth().clickable { detail = c }.padding(horizontal = 4.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(9.dp),
-                            color = CardAlt,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(c.avatar.ifBlank { "🙂" }, fontSize = 19.sp)
-                            }
+                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            Text(c.avatar.ifBlank { "🙂" }, fontSize = 24.sp)
                         }
-                        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     c.name,
                                     color = TextMain,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Normal,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
@@ -256,8 +250,8 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                                 Text(
                                     oneLine,
                                     color = TextDim,
-                                    fontSize = 12.sp,
-                                    lineHeight = 16.sp,
+                                    fontSize = 13.sp,
+                                    lineHeight = 17.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(top = 2.dp),
@@ -269,7 +263,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp)
+                            .padding(start = 52.dp, end = 4.dp)
                             .height(1.dp)
                             .background(Line.copy(alpha = 0.7f)),
                     )

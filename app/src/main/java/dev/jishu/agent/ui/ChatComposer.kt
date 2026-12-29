@@ -224,23 +224,18 @@ internal fun ParamText(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = CardAlt,
+    Text(
+        label,
+        color = TextSub,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Normal,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick),
-    ) {
-        Text(
-            label,
-            color = TextSub,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-        )
-    }
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+    )
 }
 
 /** 把一段文本交给系统分享面板（只分享，不往输入框里塞）。 */

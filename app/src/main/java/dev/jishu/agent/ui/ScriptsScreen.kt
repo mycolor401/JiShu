@@ -237,8 +237,8 @@ private fun ScriptRow(
                 Text(
                     script.name,
                     color = TextMain,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -246,8 +246,8 @@ private fun ScriptRow(
                     Text(
                         script.description,
                         color = TextDim,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
@@ -321,25 +321,27 @@ private fun RunLogCard(app: AppState) {
     val ok = log.startsWith("✓")
     val bad = log.startsWith("✗")
 
-    JCard(
-        bg = if (bad) WarnSoft else CardAlt,
-        border = if (bad) Warn else Line,
-    ) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            JCardTitle(
+            Text(
                 if (app.script.runningScript != null) "运行日志（进行中）" else "上次运行结果",
-                trailing = {
-                    if (app.script.runningScript == null && log.isNotBlank()) {
-                        JButton("清空", small = true, kind = JBtn.Ghost) { app.clearScriptLog() }
-                    }
-                },
+                color = if (bad) Warn else TextMain,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                modifier = Modifier.weight(1f),
             )
+            if (app.script.runningScript == null && log.isNotBlank()) {
+                JButton("清空", small = true, kind = JBtn.Ghost) { app.clearScriptLog() }
+            }
         }
+        Spacer(Modifier.height(8.dp))
         Box(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 240.dp)
-                .verticalScroll(rememberScrollState()),
+                .heightIn(max = 150.dp)
+                .background(CardAlt, RoundedCornerShape(12.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Text(
                 log.ifBlank { "（无输出）" },
@@ -355,6 +357,8 @@ private fun RunLogCard(app: AppState) {
             log.contains("条件未命中") -> JHint("执行完毕，但有条件未命中，请确认上方日志是否符合预期")
             else -> JHint("全部步骤完成")
         }
+        Spacer(Modifier.height(6.dp))
+        JDivider()
     }
 }
 

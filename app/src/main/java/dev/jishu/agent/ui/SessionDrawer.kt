@@ -132,21 +132,8 @@ fun SessionDrawer(
                         letterSpacing = 0.3.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = Accent,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { onClose(); state.newSession() },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Edit, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("新对话", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                    JIconButton(Icons.Outlined.Edit, "新对话", bg = CardAlt) {
+                        onClose(); state.newSession()
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -161,30 +148,22 @@ fun SessionDrawer(
                         .clickable { onOpenHub() },
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                        Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (badge > 0) Accent else CardAlt,
-                            modifier = Modifier.size(38.dp),
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Outlined.SpaceDashboard,
-                                    null,
-                                    tint = if (badge > 0) Color.White else TextSub,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                        Spacer(Modifier.width(11.dp))
+                        Icon(
+                            Icons.Outlined.SpaceDashboard,
+                            null,
+                            tint = TextMain,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "任务中枢",
-                                color = if (badge > 0) AccentDeep else TextMain,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                color = TextMain,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Normal,
                             )
                             Text(
                                 buildString {
@@ -193,17 +172,11 @@ fun SessionDrawer(
                                     if (snap.runningCount > 0) append("运行中 ").append(snap.runningCount)
                                     if (isEmpty()) append("一切安静")
                                 },
-                                color = if (snap.needYouCount > 0) AccentDeep else TextDim,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(top = 1.dp),
+                                color = TextDim,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.padding(top = 2.dp),
                             )
                         }
-                        Icon(
-                            Icons.Filled.ChevronRight,
-                            null,
-                            tint = TextDim,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -211,24 +184,34 @@ fun SessionDrawer(
                 JSearchField(q, { q = it }, placeholder = "搜索会话")
                 Spacer(Modifier.height(8.dp))
 
-                // 会话 / 已归档 切换 + 行尾 ⋮ 操作提示
+                // 会话 / 已归档：纯文字标签，选中只加深字重（不用实心彩色胶囊）
                 Row(
-                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JPill("会话 " + activeCount, !viewArchived, { showArchived = false })
-                    if (archivedCount > 0) {
-                        JPill("已归档 " + archivedCount, viewArchived, { showArchived = true })
-                    }
-                    Spacer(Modifier.weight(1f))
                     Text(
-                        "点 ⋮ 可直接管理",
-                        color = TextDim,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        "会话 $activeCount",
+                        color = if (!viewArchived) TextMain else TextDim,
+                        fontSize = 15.sp,
+                        fontWeight = if (!viewArchived) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { showArchived = false }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
+                    if (archivedCount > 0) {
+                        Text(
+                            "已归档 $archivedCount",
+                            color = if (viewArchived) TextMain else TextDim,
+                            fontSize = 15.sp,
+                            fontWeight = if (viewArchived) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { showArchived = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
 
                 if (hits.isEmpty()) {
@@ -268,12 +251,12 @@ fun SessionDrawer(
                                             .weight(1f)
                                             .clip(RoundedCornerShape(8.dp))
                                             .clickable { onClose(); state.switchSession(s.id) }
-                                            .padding(vertical = 6.dp),
+                                            .padding(vertical = 8.dp),
                                     ) {
                                         Text(
                                             (if (s.pinned) "📌 " else "") + s.title.ifBlank { "未命名会话" },
                                             color = TextMain,
-                                            fontSize = 15.sp,
+                                            fontSize = 16.sp,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -281,7 +264,7 @@ fun SessionDrawer(
                                         Text(
                                             "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条",
                                             color = TextDim,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.sp,
                                             modifier = Modifier.padding(top = 2.dp),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -356,12 +339,12 @@ fun SessionDrawer(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .clickable { onOpenManager() }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .padding(horizontal = 4.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.Edit, null, tint = TextSub, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text("全屏会话管理", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Icon(Icons.Outlined.Edit, null, tint = TextMain, modifier = Modifier.size(21.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text("全屏会话管理", color = TextMain, fontSize = 16.sp, modifier = Modifier.weight(1f))
                         Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(19.dp))
                     }
                 }
@@ -376,16 +359,15 @@ fun SessionDrawer(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .clickable { onOpenSettings() }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .padding(horizontal = 4.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.Tune, null, tint = TextSub, modifier = Modifier.size(19.dp))
-                        Spacer(Modifier.width(10.dp))
+                        Icon(Icons.Outlined.Tune, null, tint = TextMain, modifier = Modifier.size(21.dp))
+                        Spacer(Modifier.width(14.dp))
                         Text(
                             "管理中心",
                             color = TextMain,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
+                            fontSize = 16.sp,
                             modifier = Modifier.weight(1f),
                         )
                         Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(19.dp))

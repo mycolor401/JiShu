@@ -2533,29 +2533,21 @@ private fun SettingSection(
                 .padding(horizontal = 4.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(9.dp),
-                color = tint.copy(alpha = 0.13f),
-                modifier = Modifier.size(30.dp),
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
-                }
-            }
-            Column(Modifier.weight(1f).padding(start = 11.dp)) {
+            Icon(icon, null, tint = if (warn) Warn else TextMain, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
                 Text(
                     title,
                     color = if (warn) Warn else TextMain,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     summary,
                     color = if (warn) Warn else TextDim,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
@@ -2582,7 +2574,7 @@ private fun SettingSection(
         Box(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp)
+                .padding(start = 40.dp, end = 4.dp)
                 .height(1.dp)
                 .background(Line.copy(alpha = 0.7f)),
         )
@@ -2605,29 +2597,21 @@ private fun JumpSection(
             .padding(horizontal = 4.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            shape = RoundedCornerShape(9.dp),
-            color = tint.copy(alpha = 0.13f),
-            modifier = Modifier.size(30.dp),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
-            }
-        }
-        Column(Modifier.weight(1f).padding(start = 11.dp)) {
+        Icon(icon, null, tint = TextMain, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(
                 title,
                 color = TextMain,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 summary,
                 color = TextDim,
-                fontSize = 12.sp,
-                lineHeight = 16.sp,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
@@ -2643,7 +2627,7 @@ private fun JumpSection(
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp)
+            .padding(start = 40.dp, end = 4.dp)
             .height(1.dp)
             .background(Line.copy(alpha = 0.7f)),
     )
