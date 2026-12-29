@@ -165,6 +165,9 @@ class PendingState(
     fun syncPendingUi(sid: Long) {
         pendingUiBySession[sid] = pendingQueue(sid).toList()
     }
+
+    /**
+     * 入队一条待发消息（队列 + UI 镜像 + 按模式决定是否推引擎插话总线）。
      *
      * 只有 [SendMode.INTERJECT] 才推总线：那条通道的语义是「下一步生效」——
      * 引擎每一轮迭代边界 poll 一次，取到就当成正式用户消息写进历史。
@@ -227,7 +230,7 @@ class PendingState(
             m.files + m.images.map { p ->
                 dev.jishu.agent.core.Attachment(p, java.io.File(p).name, true, java.io.File(p).length())
             },
-            mode = dev.jishu.agent.core.SendMode.INTERRUPT,
+            dev.jishu.agent.core.SendMode.INTERRUPT,
         )
     }
 

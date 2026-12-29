@@ -204,11 +204,9 @@ class UiShellState(
     }
 
     /**
+     * 启动自愈：覆盖安装后系统会摘掉无障碍服务，有 root 就静默补写回来。
      * 放后台线程，等 3 秒确认结果；失败不吵用户（能力页仍然可以看到未开启状态）。
      */
-    /* ---- git / github 开关与仓库就绪（拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发 ---- */
-    var gitEnabled: Boolean
-        get() = git.gitEnabled
     fun healA11yOnStart() {
         if (!prefs.autoHealA11y) return
         scope.launch {

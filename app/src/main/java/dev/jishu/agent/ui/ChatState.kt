@@ -81,6 +81,8 @@ interface ChatHost {
     fun isEphemeralId(sid: Long): Boolean
     fun reload(afterLoad: (() -> Unit)? = null): Unit
     fun runtime(): AndroidToolRuntime
+    fun isPinnedSession(sid: Long): Boolean
+    fun switchSession(id: Long): Unit
 }
 
 /**
@@ -128,6 +130,8 @@ class ChatState(
     private fun isEphemeralId(sid: Long): Boolean = host.isEphemeralId(sid)
     private fun reload(afterLoad: (() -> Unit)? = null): Unit = host.reload(afterLoad)
     private fun runtime(): AndroidToolRuntime = host.runtime()
+    private fun isPinnedSession(sid: Long): Boolean = host.isPinnedSession(sid)
+    private fun switchSession(id: Long): Unit = host.switchSession(id)
     private fun reloadTasks(): Unit = session.reloadTasks()
     private val runningJobs: MutableMap<Long, Job> get() = pending.runningJobs
     private val job: Job? get() = pending.job

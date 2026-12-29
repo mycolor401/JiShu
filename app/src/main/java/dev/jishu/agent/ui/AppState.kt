@@ -809,6 +809,8 @@ class AppState(val ctx: Context) {
             override fun reload(afterLoad: (() -> Unit)?): Unit =
                 this@AppState.reload(afterLoad)
             override fun runtime(): AndroidToolRuntime = this@AppState.runtime()
+            override fun isPinnedSession(sid: Long): Boolean = this@AppState.isPinnedSession(sid)
+            override fun switchSession(id: Long): Unit = this@AppState.switchSession(id)
         },
     )
     fun clearAlwaysAllow(): Unit = chat.clearAlwaysAllow()
@@ -985,7 +987,9 @@ class AppState(val ctx: Context) {
     /** 正在探测服务是否已连上：onResume 与进能力页的 LaunchedEffect 常同时触发，防重复起协程 */
     fun refreshA11y(): Unit = shell.refreshA11y()
 
-     * 启动自愈：覆盖安装后系统会摘掉无障碍服务，有 root 就静默补写回来。
+    /* ---- git / github 开关与仓库就绪（拆分第二轮第 7 步，见 GitState.kt）：逻辑已搬走，此处只转发 ---- */
+    var gitEnabled: Boolean
+        get() = git.gitEnabled
         private set(v) { git.gitEnabled = v }
     var githubEnabled: Boolean
         get() = git.githubEnabled
@@ -997,6 +1001,10 @@ class AppState(val ctx: Context) {
     private fun worktreePathFor(project: String, branch: String): String = git.worktreePathFor(project, branch)
     private fun prepareBranchWorkspace(sessionId: Long): Unit = git.prepareBranchWorkspace(sessionId)
 
+    /**
+     * 启动自愈：覆盖安装后系统会摘掉无障碍服务，有 root 就静默补写回来。
+     * 放后台线程，等 3 秒确认结果；失败不吵用户（能力页仍然可以看到未开启状态）。
+     */
     fun healA11yOnStart(): Unit = shell.healA11yOnStart()
 
     /** 当前模型能不能查余额（大多数厂商没有这个接口，那就干脆不显示） */
