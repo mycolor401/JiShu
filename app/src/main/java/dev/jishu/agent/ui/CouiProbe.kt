@@ -42,7 +42,6 @@ import io.github.suqi8.coui.kmp.window.WindowListPopup
 import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownItem
-import io.github.suqi8.coui.kmp.menu.WindowDropdownMenu
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -158,7 +157,7 @@ fun CouiProbeScreen() {
                     )
                     TextButton(text = "Dialog", onClick = { showDialog = true })
                     // 批3探针：Window* 变体无需 Scaffold 宿主（根宿主已撤），
-                    // 签名以官方文档 WindowDialog/WindowListPopup/WindowDropdownMenu 页为准。
+                    // 签名以官方文档 WindowDialog/WindowListPopup 页为准。
                     WindowDialog(
                         show = false,
                         title = "probe",
@@ -181,15 +180,18 @@ fun CouiProbeScreen() {
                     ) {
                         ListPopupColumn { Text("probe") }
                     }
-                    WindowDropdownMenu(
-                        title = "probe",
-                        entry = DropdownEntry(
-                            items = listOf(
-                                DropdownItem(text = "A", selected = true, onClick = {}),
-                                DropdownItem(text = "Delete", alert = true, onClick = {}),
-                            ),
+                    // 探针结论（CI #46，coui-ui 2.3.0）：官方文档现行版的
+                    // io.github.suqi8.coui.kmp.menu.WindowDropdownMenu 在 2.3.0
+                    // 构件中不存在（menu 包未解析），生产菜单走 WindowListPopup，
+                    // 故不实例化。DropdownEntry/DropdownItem 在 basic 包存在，
+                    // 保留独立构造验证签名。
+                    val probeEntry = DropdownEntry(
+                        items = listOf(
+                            DropdownItem(text = "A", selected = true, onClick = {}),
+                            DropdownItem(text = "Delete", alert = true, onClick = {}),
                         ),
                     )
+                    check(probeEntry.toString().isNotEmpty())
                     OverlayDialog(
                         title = "probe",
                         summary = "probe",
