@@ -3391,12 +3391,12 @@ private fun MediaSection(app: AppState) {
 @Composable
 private fun ThemeSection(app: AppState) {
     val cfg = app.themeConfig
-    JCard {
-        JCardTitle("主题与样式")
-        JHint("按「先挑一套 → 看效果 → 微调」排：预设 → 预览 → 颜色 → 栏板玻璃 → 文字布局。")
 
-        // ① 预设主题放最前：多数人挑一套就走，一键动作不该埋在预览和滑块后面
-        JRawLabel("预设主题")
+    // 分组白卡（与管理中心一级/子页统一口径）：原来整页一张巨卡、段间只靠
+    // 分割线+小标签，分界不清；现在五组各自成卡落在灰底上。
+    // ① 预设主题放最前：多数人挑一套就走，一键动作不该埋在预览和滑块后面
+    JFlatSection(title = "预设主题") {
+        JHint("按「先挑一套 → 看效果 → 微调」排：预设 → 预览 → 颜色 → 栏板玻璃 → 文字布局。")
         val themePresets = listOf(
             "暗夜" to ThemeConfig(dark = true, accentArgb = 0xFF00A870.toInt()),
             "纸白" to ThemeConfig(dark = false, accentArgb = 0xFF3B82F6.toInt()),
@@ -3416,21 +3416,30 @@ private fun ThemeSection(app: AppState) {
             modifier = Modifier.padding(top = 8.dp),
         )
 
-        // 我的主题：存当前配置 / 一键套用
+        // 我的主题：存当前配置 / 一键套用。两钮等宽填满整行（单钮时整行宽），
+        // 不再左贴一小块、右侧留空。
         val saved = decodeThemeConfig(app.customThemePreset)
         Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
+            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            JButton("存为我的主题", kind = JBtn.Secondary, small = true, onClick = { app.saveCustomThemePreset() })
+            JButton(
+                "存为我的主题", kind = JBtn.Secondary, small = true,
+                modifier = Modifier.weight(1f),
+                onClick = { app.saveCustomThemePreset() },
+            )
             if (saved != null) {
-                JButton("我的主题", kind = JBtn.Ghost, small = true, onClick = { app.applyThemeConfig(saved) })
+                JButton(
+                    "我的主题", kind = JBtn.Ghost, small = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { app.applyThemeConfig(saved) },
+                )
             }
         }
+    }
 
-        // ② 实时预览紧跟预设：点完预设立刻在下方看到效果，不用退到聊天页猜
-        JDivider()
-        JRawLabel("实时预览")
+    // ② 实时预览紧跟预设：点完预设立刻在下方看到效果，不用退到聊天页猜
+    JFlatSection(title = "实时预览") {
         Surface(color = CardAlt, shape = BubbleShape, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                 Text("这是一条助手消息预览，标题、正文与强调色的效果。", color = TextMain, fontSize = 13.sp)
@@ -3446,7 +3455,7 @@ private fun ThemeSection(app: AppState) {
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
+            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -3454,30 +3463,36 @@ private fun ThemeSection(app: AppState) {
             JStatusChip("标签", JChipKind.Ok)
             Text("Aa 字号预览", color = TextMain, fontSize = 15.sp)
         }
+    }
 
-        // ③ 颜色：明暗与主色是一组决策（先定底再定色），收进同一段
-        JDivider()
-        JRawLabel("明暗与主色")
+    // ③ 颜色：明暗与主色是一组决策（先定底再定色），收进同一段
+    JFlatSection(title = "明暗与主色") {
         JSwitchRow(
             title = "暗色模式",
             subtitle = "底色/文字/描边整套切换",
             checked = cfg.dark,
             onChange = { app.applyThemeConfig(cfg.copy(dark = it)) },
         )
+        JDivider()
         val presets = listOf(
             0xFF00A870.toInt(), 0xFF3B82F6.toInt(), 0xFF8B5CF6.toInt(),
             0xFFF59E0B.toInt(), 0xFFEF4444.toInt(), 0xFF06B6D4.toInt(),
             0xFFEC4899.toInt(), 0xFF14B8A6.toInt(), 0xFF6366F1.toInt(),
             0xFF84CC16.toInt(), 0xFFF97316.toInt(), 0xFF94A3B8.toInt(),
         )
-        Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 色板整行均布：原来固定间距左贴、右侧空一大截；SpaceBetween 让
+        // 首尾圆点与卡内边距对齐，圆点加大到 38dp 好点。
+        Column(
+            Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             presets.chunked(6).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     row.forEach { argb ->
                         val selected = argb == cfg.accentArgb
                         Box(
                             Modifier
-                                .size(34.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color(argb))
                                 .border(if (selected) 2.5.dp else 1.dp, if (selected) TextMain else Line, CircleShape)
@@ -3494,15 +3509,19 @@ private fun ThemeSection(app: AppState) {
             onChange = { hexInput = it },
             placeholder = "#7C4DFF",
         )
-        JButton("应用自定义色", kind = JBtn.Secondary, small = true, onClick = {
-            val c = parseHexColor(hexInput)
-            if (c != null) app.applyThemeConfig(cfg.copy(accentArgb = c))
-        })
+        JButton(
+            "应用自定义色", kind = JBtn.Secondary, small = true,
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            onClick = {
+                val c = parseHexColor(hexInput)
+                if (c != null) app.applyThemeConfig(cfg.copy(accentArgb = c))
+            },
+        )
+    }
 
-        // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（底栏已移除）。
-        // 与上面的「玻璃高光」是两回事：那个是卡片表面的高光层，这个是栏板的半透明。
-        JDivider()
-        JRawLabel("栏板玻璃")
+    // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（底栏已移除）。
+    // 与下面的「卡片高光」是两回事：那个是卡片表面的高光层，这个是栏板的半透明。
+    JFlatSection(title = "栏板玻璃") {
         val glass = app.glassCfg
         JSwitchRow(
             title = "顶栏玻璃（二级页）",
@@ -3510,12 +3529,14 @@ private fun ThemeSection(app: AppState) {
             checked = glass.top,
             onChange = { app.applyGlass(glass.copy(top = it)) },
         )
+        JDivider()
         JSwitchRow(
             title = "对话页顶栏玻璃",
             subtitle = "消息从顶栏与任务卡下滚过；关闭即还原",
             checked = glass.chat,
             onChange = { app.applyGlass(glass.copy(chat = it)) },
         )
+        JDivider()
         JRangeRow(
             title = "玻璃不透明度",
             value = glass.alpha,
@@ -3524,10 +3545,12 @@ private fun ThemeSection(app: AppState) {
             valueText = "${(glass.alpha * 100).toInt()}%",
         )
         JHint("越低越透（下限 50% 保证文字可读）；100% = 不透明。各顶栏共用这一档强度。")
+        Spacer(Modifier.height(6.dp))
+    }
 
-        // ⑤ 文字与布局：四个缩放滑块一组；卡片高光属于表面质感，跟圆角放一起
-        JDivider()
-        JRawLabel("文字与布局")
+    // ⑤ 文字与布局：缩放滑块一组；卡片高光属于表面质感，跟圆角放一起。
+    // 滑块行之间加内缩分割线，行界与开关行一致，不再连成一片。
+    JFlatSection(title = "文字与布局") {
         JRangeRow(
             title = "卡片高光",
             value = cfg.glassAlpha,
@@ -3535,18 +3558,21 @@ private fun ThemeSection(app: AppState) {
             onChange = { app.applyThemeConfig(cfg.copy(glassAlpha = it)) },
             valueText = "${(cfg.glassAlpha * 100).toInt()}%",
         )
+        JDivider()
         JRangeRow(
             title = "圆角",
             value = cfg.radiusScale,
             valueRange = 0.5f..1.6f,
             onChange = { app.applyThemeConfig(cfg.copy(radiusScale = it)) },
         )
+        JDivider()
         JRangeRow(
             title = "字号",
             value = cfg.fontScale,
             valueRange = 0.85f..1.3f,
             onChange = { app.applyThemeConfig(cfg.copy(fontScale = it)) },
         )
+        JDivider()
         JRangeRow(
             title = "对话字号",
             value = cfg.chatFontScale,
@@ -3554,18 +3580,21 @@ private fun ThemeSection(app: AppState) {
             onChange = { app.applyThemeConfig(cfg.copy(chatFontScale = it)) },
             valueText = "%.2f×".format(cfg.chatFontScale),
         )
+        JDivider()
         JRangeRow(
             title = "行距",
             value = cfg.lineHeightScale,
             valueRange = 0.9f..1.5f,
             onChange = { app.applyThemeConfig(cfg.copy(lineHeightScale = it)) },
         )
+        JDivider()
         JRangeRow(
             title = "代码字号",
             value = cfg.codeFontScale,
             valueRange = 0.8f..1.5f,
             onChange = { app.applyThemeConfig(cfg.copy(codeFontScale = it)) },
         )
+        Spacer(Modifier.height(6.dp))
     }
 }
 
