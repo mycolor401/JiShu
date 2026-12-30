@@ -68,8 +68,38 @@ public final class VdDaemon {
      * v4：FLAGS 从 AUTO_MIRROR(16) 改成 OWN_CONTENT_ONLY(8)。改行为必须同时升 PROTO，
      * 否则 App 升级后 ping 到旧 daemon 仍报 v3 被判定"版本匹配"，直接复用那个还在
      * 镜像主屏的旧进程——新 FLAGS 根本没机会生效（实测：装了新包第一次开还是套娃）。
+     *
+     * v6：socket 加鉴权（getPeerCredentials 校验调用方 UID + auth 令牌握手）。
+     * 必须升 PROTO，否则 App 会继续复用那个「谁连都能控」的旧 daemon。
+     *
+     * v7：FLAGS 增加 TRUSTED(0x400)。同样必须升 PROTO——旧 daemon 进程还活着并持有
+     * 一块**不可信**的虚屏，App 若按 v6 匹配就会直接复用，新 FLAGS 永远没机会生效。
+     *
+     * v8：三处行为修正，必须升 PROTO 否则装完新包仍在跑旧 daemon：
+     *  1) token/pid 改成「赢下单例之后才写」——旧版先覆盖 token 再退场，
+     *     会把活着那个 daemon 的令牌改成正跑不着的值；
+     *  2) 同帧缓存记档位、按请求档位回落——旧版把 scale=3 的缓存直接当 scale=1
+     *     交出去，网格坐标全错三分之一；
+     *  3) releaseAll / applySize 一并清缓存。
      */
-    private static final int PROTO = 5;
+    private static final int PROTO = 8;
+
+    /**
+     * 允许连 socket 的调用方 UID；-1 = 未指定（只在手动调试时）。
+     *
+     * daemon 以 root 跑，能截屏、能注入输入。旧实现任何能连上 abstract socket 的
+     * 本地进程都能发 `shot <任意路径>`（root 写文件）、`exit`（直接杀进程）——
+     * 这是 root 进程里不该存在的信任边界。App 启动 daemon 时把它自己的 uid 传进来
+     * （[Process.myUid]，见 VirtualDisplayControl.startDaemon），accept 后逐个比对。
+     */
+    private static volatile int expectedUid = -1;
+
+    /**
+     * 握手令牌：daemon 启动时随机生成、写到 dir/token（App 私有目录，App 可读）。
+     * 连接第一条命令必须是 `auth <token>`，否则直接断开。
+     * 与 UID 校验构成两层：UID 防别的 App，token 防同 UID 或调试期的误连。
+     */
+    private static volatile String authToken = "";
 
     /*
      * VirtualDisplay 标志位。常量值以 android.jar 里的 DisplayManager 为准（javap 可查）：
@@ -90,8 +120,45 @@ public final class VdDaemon {
      *                        否则读不到控件树
      *   OWN_CONTENT_ONLY(8)  只显示显式投到这块屏上的应用（am start --display N），不再镜像主屏
      *   SUPPORTS_TOUCH(64)   声明支持触摸，input 注入才会落在这个 display 上
+     *   TRUSTED(0x400)       把这屏标记成「可信屏」，否则 ColorOS 会拒绝应用自己发起的启动
+     *
+     * 【为什么必须有 TRUSTED —— 2026-12-21 逐层反编译定位，别删】
+     * 现象：拼多多 / Gmail / TG 用 am start --display N 能"启动成功"，150ms 后自己跳回主屏。
+     *
+     * 调用链（services.jar → RootWindowContainer → ActivityRecord → ActivityTaskSupervisor）：
+     *   RootWindowContainer.canLaunchOnDisplay(r, displayId)
+     *     → ActivityRecord.canBeLaunchedOnDisplay(displayId)
+     *       → ActivityTaskSupervisor.canPlaceEntityOnDisplay(displayId, pid, uid, aInfo)
+     *
+     * canPlaceEntityOnDisplay 的关键分支（ActivityTaskSupervisor.smali 约 7305~7369 行）：
+     *   if (!display.isTrusted()) {
+     *       if ((aInfo.flags & 0x80000000) == 0        // FLAG_ALLOW_UNTRUSTED_ACTIVITY_EMBEDDING
+     *           && !isPuttDisplay(displayId)            // ColorOS 专有的两类特权屏
+     *           && !isMirageDisplay(displayId)) {
+     *           Slog.w("WindowManager", "Not allow to launch " + r + " on display " + displayId);
+     *           return false;
+     *       }
+     *   }
+     *
+     * 实测日志（Gmail）：W/WindowManager: Not allow to launch ActivityRecord{
+     *   .../.ConversationListActivityGmail} on display 3，紧邻一行
+     *   W/ActivityTaskManager: "Launch on display check:  allow putt or mirage task on virtual display"。
+     *
+     * 为什么第一跳看起来是成功的：`am start` 的调用方是 uid 0（shell/root），
+     * 它在更靠前的 isCallerAllowedToLaunchOnDisplay 里被 INTERNAL_SYSTEM_WINDOW 直接放行。
+     * 但应用起来后自己会再发一次 NEW_TASK（拼多多是 HomeActivity，mCallingUid=10342 = 它自己），
+     * 这次调用方是被启动的应用、没有豁免权限，于是必撞 isTrusted 检查并被搬回主屏。
+     * 所以这不是「应用不支持多屏」，是这块屏没有被系统标记为可信。
+     *
+     * 值为 0x400（android.jar 的公开 stub 里没有这个常量，它是 @SystemApi 隐藏的，
+     * 用 javap 查 DisplayManager 查不到；真值取自 framework.jar 反编译：
+     *   .field public static final whitelist VIRTUAL_DISPLAY_FLAG_TRUSTED:I = 0x400
+     * ），所以这里写字面量，不要试图引用 DisplayManager 常量。
+     *
+     * 权限：创建 trusted 虚屏需要 ADD_TRUSTED_DISPLAY（"Requires ADD_TRUSTED_DISPLAY
+     * permission to create a trusted virtual display."）。daemon 以 uid 0 跑，天然持有。
      */
-    private static final int FLAGS = 1 | 8 | 64;
+    private static final int FLAGS = 1 | 8 | 64 | 0x400;
 
     private static final int MAX_W = 3840;
     private static final int MAX_H = 3840;
@@ -152,8 +219,79 @@ public final class VdDaemon {
      * 所以取不到新帧时回落这份缓存：画面停在最后一帧，而不是变空白。
      * live 线程同理：没新帧就不写盘（索引不变 → App 侧 seq 不变 → 跳过重绘），
      * 静止时零 IO，既不卡也不费电。
+     *
+     * 【缓存必须记着自己的档位，回落时按请求档位挑】
+     * 这一版 1438 修掉的静默错误：缓存是按 liveScale（默认 3）存的，而 `frame 1`
+     * （screenshot 工具要的原画质）在静止屏上也直接把这帧 1/3 尺寸的图交了出去。
+     * 上层拿到的图宽只有 480，却按「这就是 1440 宽的屏」画网格 —— 网格上标的
+     * 每个坐标都只有真实值的三分之一，模型照着点全部偏到左上角。这种错没有任何
+     * 报错，只有"点不准"，比直接失败难查得多。
+     * 现在：同档直接用；缓存更细（档位更小）就整除下采样；缓存更粗就返回 null
+     * （宁可回 noframe 让上层走无障碍/screencap 的原画质路径，也不能把半尺寸当原图）。
      */
     private static volatile Frame lastFrame;
+
+    /** 与 [lastFrame] 配套：那一帧是按几倍下采样存的（0 = 无缓存）。 */
+    private static volatile int lastFrameScale = 0;
+
+    /**
+     * 缓存档位取 2：预览（VirtualDisplayScreen）和 snapshotViaFile 的默认档都是 2，
+     * 静止屏回落最常命中的就是这一档。1 档一帧 18MB，放进定时回购太贵；
+     * 需要 1 档时（screenshot 工具）缓存比它粗，按上面的规则回 noframe 并走兜底链。
+     */
+    private static final int CACHE_SCALE = 2;
+
+    /** 存一帧进回落缓存。只接受「不比 CACHE_SCALE 粗」的档，免得粗帧顶掉细帧。 */
+    private static void cacheFrame(Frame f, int scale) {
+        if (f == null || scale < 1 || scale > CACHE_SCALE) return;
+        lastFrame = f;
+        lastFrameScale = scale;
+    }
+
+    /** 清掉回落缓存（屏销毁 / 换尺寸时必须清，否则会拿上一块屏的旧画面）。 */
+    private static void clearCache() {
+        lastFrame = null;
+        lastFrameScale = 0;
+    }
+
+    /**
+     * 取一个与请求档位匹配的缓存帧：同档直接给，缓存更细就下采样，缓存更粗给 null。
+     */
+    private static Frame cachedFor(int scale) {
+        Frame c = lastFrame;
+        int cs = lastFrameScale;
+        if (c == null || cs <= 0) return null;
+        if (cs == scale) return c;
+        if (cs < scale && scale % cs == 0) return downsampleFrame(c, scale / cs);
+        return null;
+    }
+
+    /** 从缓存帧再下采样 k 倍（最近邻，与 copyFrame 同一套取点规则）。 */
+    private static Frame downsampleFrame(Frame src, int k) {
+        if (k <= 1) return src;
+        int w = Math.max(1, src.w / k);
+        int h = Math.max(1, src.h / k);
+        byte[] dst = new byte[w * h * 4];
+        int di = 0;
+        for (int y = 0; y < h; y++) {
+            int row = y * k * src.stridePx * 4;
+            for (int x = 0; x < w; x++) {
+                int p = row + x * k * 4;
+                if (p + 3 >= src.data.length) break;
+                dst[di] = src.data[p];
+                dst[di + 1] = src.data[p + 1];
+                dst[di + 2] = src.data[p + 2];
+                dst[di + 3] = src.data[p + 3];
+                di += 4;
+            }
+        }
+        Frame f = new Frame();
+        f.w = w;
+        f.h = h;
+        f.stridePx = w;
+        f.data = dst;
+        return f;
+    }
 
     private static void startLiveThread() {
         Thread t = new Thread(new Runnable() {
@@ -178,7 +316,7 @@ public final class VdDaemon {
                         }
                         try {
                             Frame f = copyFrame(img, liveScale);
-                            lastFrame = f;
+                            cacheFrame(f, liveScale);
                             // 只写「索引没指的那块」：buf 就是要写的块
                             writeFrameFile(new File(dir, "f" + buf + ".raw"), f);
                             // 写完才切索引（rename 原子），读者不会读到半帧
@@ -230,8 +368,11 @@ public final class VdDaemon {
             Runtime.getRuntime().halt(2);
         }
         log("start v2 pid=" + Process.myPid() + " dir=" + dir.getAbsolutePath());
-        writePidFile();
-
+        // argv[1]：App 的 uid（VirtualDisplayControl 传 Process.myUid()）。
+        // 没传 = 手动调试模式（不校验 uid，但仍要 auth 令牌）。
+        if (args.length > 1) {
+            try { expectedUid = Integer.parseInt(args[1].trim()); } catch (Throwable ignored) { }
+        }
         /*
          * 单例：用 abstract socket 名做互斥，而不是文件锁。
          *
@@ -241,19 +382,42 @@ public final class VdDaemon {
          * 天然就是一把不会残留的单例锁。
          *
          * bind 失败有两种原因，必须区分开，否则会把「socket 不可用」误判成「已有 daemon」：
-         *  - 名字被占   → 真的已有 daemon，halt 退场
+         *  - 名字被占   → 真的已有 daemon，退场
          *  - socket 不可用（SELinux 拦、名字被禁）→ 只跑文件通道，功能不受影响
+         *
+         * 【顺序不能反：令牌和 pid 必须在「确认自己赢了单例」之后才写】
+         * 之前把 writeText(token) 写在 bindSocket 之前 —— 多起一个 daemon（并发
+         * ensureDaemon / 手动调试）时，后来者会把 dir/token 覆盖成自己的随机令牌，
+         * 然后才因为 EADDRINUSE 退场。活着那个 daemon 内存里还是旧令牌，App 读到的
+         * 却是新令牌 → App 每条命令都被 `err auth required` 拒掉，直到下一次
+         * ensureDaemon 发现 ping 不通才自愈。这期间所有 send() 都是静默失败。
+         * 同理，落败的一方也绝不能走 halt()：halt 会写 status=idle，把活着那个
+         * daemon 的心跳改成「没屏」，App 的 peekAny / list 就以为屏没了。
          */
         LocalServerSocket server = bindSocket();
         if (server == null) {
             if (socketInUse) {
-                // 名字被占 = 真的已有 daemon 在跑，本次直接退场
+                // 名字被占 = 真的已有 daemon 在跑。什么都别碰，直接退场。
                 log("exit: another daemon owns @" + SOCK_NAME);
-                halt(0);
+                Runtime.getRuntime().halt(0);
             }
             // socket 本身建不起来（被 SELinux 拦等）：只跑文件通道，功能不受影响，只是慢一点
             log("socket unavailable, file channel only");
         }
+
+        // 每次启动换一把新令牌：旧令牌即便泄露，重启 daemon 后也作废。
+        try {
+            byte[] rnd = new byte[16];
+            new java.security.SecureRandom().nextBytes(rnd);
+            StringBuilder sb = new StringBuilder();
+            for (byte b : rnd) sb.append(String.format("%02x", b));
+            authToken = sb.toString();
+        } catch (Throwable t) {
+            authToken = Long.toHexString(new java.util.Random().nextLong());
+        }
+        writeText(new File(dir, "token"), authToken);
+        writePidFile();
+
         clearStale();
 
         try {
@@ -513,7 +677,9 @@ public final class VdDaemon {
                          * 缓存里仍留着可显示的最后一帧。
                          */
                         try {
-                            lastFrame = copyFrame(img, liveScale > 0 ? liveScale : 3);
+                            // 缓存固定存 CACHE_SCALE 档（2）：与预览 / snapshotViaFile 的默认档一致，
+                            // 静止屏回落最常命中的就是这一档。
+                            cacheFrame(copyFrame(img, CACHE_SCALE), CACHE_SCALE);
                         } catch (Throwable ignored) {
                         }
                         img.close();
@@ -584,6 +750,30 @@ public final class VdDaemon {
                             lastSeq = seq;
                         }
                         if (body.isEmpty()) continue;
+                        /*
+                         * 文件通道也要鉴权。
+                         *
+                         * 1432 只给 socket（serve()）加了 uid + token 两重校验，漏了这条路：
+                         * startFileChannel 直接读 dir/cmd 就 handle(body)。而 daemon 是 root，
+                         * 能截屏、能建虚拟屏 —— 任何能写这个文件的进程都能控制它。
+                         * 实测本机 files/jishu_vd 的权限是 drwxrwxrwx，等于敞着。
+                         *
+                         * 格式：#<seq> auth:<token> <真实命令>
+                         * token 不匹配 → 回 err 不执行（fail closed，不是放行）。
+                         */
+                        String authTok = null;
+                        if (body.startsWith("auth:")) {
+                            int sp2 = body.indexOf(' ');
+                            if (sp2 > 0) {
+                                authTok = body.substring(5, sp2);
+                                body = body.substring(sp2 + 1).trim();
+                            }
+                        }
+                        boolean authed = authTok != null && !authToken.isEmpty() && authToken.equals(authTok);
+                        if (!authed || body.isEmpty()) {
+                            if (seq >= 0) writeText(new File(dir, "result"), "#" + seq + " err auth required");
+                            continue;
+                        }
                         // 有命令进来就记一下时间：后面 2 秒内走 5ms 快档（连发场景的关键）
                         lastCmdAt = System.currentTimeMillis();
                         String out;
@@ -606,12 +796,74 @@ public final class VdDaemon {
 
     private static volatile String lastBody = "";
 
+    /**
+     * 校验一条连接的调用方身份。
+     *
+     * 两层：
+     *  1) SO_PEERCRED（[LocalSocket.getPeerCredentials]）拿对端 UID，必须等于 App 的 uid
+     *     （启动时由 argv[1] 传入）。取不到凭据或 UID 不符直接拒。
+     *  2) 握手令牌：连接第一条命令必须是 `auth <token>`，且 token 与 daemon 启动时
+     *     写进 dir/token 的一致。对不上直接断开。
+     *
+     * 为什么两层都要：PID/UID 在 root 域下不可伪造，但同 UID 的其它进程（或调试时的
+     * `app_process` 自己）也能连 —— 令牌把权限收到「读过 dir/token 的那个 App 实例」。
+     * 单靠 UID 不够，单靠令牌不够（令牌文件可被同 uid 读，uid 校验才是硬边界）。
+     */
+    private static boolean checkPeer(LocalSocket s) {
+        try {
+            android.net.Credentials c = s.getPeerCredentials();
+            if (c == null) {
+                // 拿不到凭据：不放行（没有 uid 就无从判断对方是谁）
+                log("auth reject: no peer credentials");
+                return false;
+            }
+            if (expectedUid >= 0 && c.getUid() != expectedUid) {
+                log("auth reject: uid " + c.getUid() + " != " + expectedUid);
+                return false;
+            }
+            return true;
+        } catch (Throwable t) {
+            /*
+             * 取凭据本身抛异常（个别 ROM / app_process 环境下 LocalSocket 没实现
+             * SO_PEERCRED）：这时降级为「只靠令牌」—— 仍然拒掉没有令牌的连接，
+             * 只是少了一层 UID 校验。不降级的话整条 socket 通道会全废，
+             * 而文件通道本来就没有 UID 校验，功能会整体退化到很慢的路径。
+             * 留一条日志，方便事后判断本机到底处在哪一档。
+             */
+            log("peercred unavailable, fallback to token-only: " + describe(t));
+            return true;
+        }
+    }
+
     private static void serve(LocalSocket s) {
         OutputStream out = null;
         try {
             s.setSoTimeout(120000);
+            if (!checkPeer(s)) {
+                // 非本 App 的连接：什么都不回，直接关掉
+                try { s.close(); } catch (Throwable ignored) { }
+                return;
+            }
             BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), "UTF-8"));
             out = s.getOutputStream();
+            // ---- 握手：第一条必须是 auth <token> ----
+            String first = in.readLine();
+            if (first == null) return;
+            String f = first.trim();
+            boolean authed = false;
+            if (f.startsWith("auth ")) {
+                String got = f.substring(5).trim();
+                authed = !authToken.isEmpty() && authToken.equals(got);
+            }
+            if (!authed) {
+                writeLine(out, "err auth required");
+                out.flush();
+                log("auth reject: bad token");
+                return;
+            }
+            writeLine(out, "ok auth");
+            out.flush();
+
             String line;
             while ((line = in.readLine()) != null) {
                 String cmd = line.trim();
@@ -699,7 +951,8 @@ public final class VdDaemon {
             int scale = clamp(num(p.length > 1 ? p[1] : null, 1), 1, 8);
             Image img = grab();
             if (img == null) {
-                Frame c = lastFrame;
+                // 按请求档位挑缓存：档位对不上就回 noframe，绝不能把半尺寸当原图交出去
+                Frame c = cachedFor(scale);
                 if (c == null) return "ok noframe";
                 writeLine(out, "ok frame " + c.w + " " + c.h + " " + c.stridePx + " " + c.data.length);
                 out.write(c.data);
@@ -708,7 +961,7 @@ public final class VdDaemon {
             }
             try {
                 Frame f = copyFrame(img, scale);
-                lastFrame = f;
+                cacheFrame(f, scale);
                 writeLine(out, "ok frame " + f.w + " " + f.h + " " + f.stridePx + " " + f.data.length);
                 out.write(f.data);
                 out.flush();
@@ -720,6 +973,40 @@ public final class VdDaemon {
         if (op.equals("shot")) {
             if (p.length < 2) return "err usage: shot <path> [scale]";
             /*
+             * 只允许写到 App 私有通信目录（argv[0]）里的文件。
+             *
+             * 旧实现直接 new FileOutputStream(new File(p[1]))：daemon 是 root，
+             * 谁连上 socket 就能让它往任意路径写 18MB 的帧数据（覆盖系统文件、
+             * 塞满 /data）。虽然现在 socket 已经有 UID+令牌校验，这一层仍然要加：
+             * 纵深防御，且能挡住「令牌泄露后随手写任意路径」。
+             *
+             * 用 canonicalPath 比对而不是 startsWith 字符串前缀：
+             * 前缀比较 "/data/x/jishu_vd" 会把 "/data/x/jishu_vd_evil" 也放过去。
+             * 另外拒绝符号链接：连到 /system 的软链能绕过目录限制。
+             */
+            File rawTarget = new File(p[1]);
+            String canon;
+            try {
+                canon = rawTarget.getCanonicalPath();
+            } catch (Throwable t) {
+                return "err bad path";
+            }
+            String dirCanon;
+            try {
+                dirCanon = dir.getCanonicalPath();
+            } catch (Throwable t) {
+                dirCanon = dir.getAbsolutePath();
+            }
+            if (!canon.startsWith(dirCanon + File.separator)) {
+                log("shot reject: path outside " + dirCanon + " -> " + canon);
+                return "err path must be inside " + dirCanon;
+            }
+            if (java.nio.file.Files.exists(rawTarget.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    && java.nio.file.Files.isSymbolicLink(rawTarget.toPath())) {
+                log("shot reject: symlink " + canon);
+                return "err symlink not allowed";
+            }
+            /*
              * scale 默认 2：原尺寸 1440x3168 的一帧裸 RGBA 是 **18MB**，
              * 写盘 + App 读盘 + 解码三笔开销叠起来，预览必然卡。
              * 预览只需要看得清界面，1/2 边长就能把数据量压到 1/4（约 4.5MB）。
@@ -728,8 +1015,9 @@ public final class VdDaemon {
             int scale = clamp(num(p.length > 2 ? p[2] : null, 2), 1, 8);
             Image img = grab();
             if (img == null) {
-                // 静止屏没新帧 → 回落最后一帧缓存，别让用户看空白
-                Frame c = lastFrame;
+                // 静止屏没新帧 → 按请求档位回落缓存，别让用户看空白。
+                // 档位不匹配（要 1 档却只有 2 档缓存）就回 noframe，让上层走兜底链拿原画质。
+                Frame c = cachedFor(scale);
                 if (c == null) return "ok noframe";
                 FileOutputStream fo2 = new FileOutputStream(new File(p[1]));
                 try {
@@ -743,7 +1031,7 @@ public final class VdDaemon {
             }
             try {
                 Frame f = copyFrame(img, scale);
-                lastFrame = f;
+                cacheFrame(f, scale);
                 FileOutputStream fo = new FileOutputStream(new File(p[1]));
                 try {
                     fo.write(("JVD1\n" + f.w + " " + f.h + " " + f.stridePx + " " + f.data.length + "\n").getBytes("UTF-8"));
@@ -820,8 +1108,8 @@ public final class VdDaemon {
     // ------------------------------------------------------------------ 屏操作
 
     private static void applySize(int w, int h, int dpi) throws Exception {
-        // 换尺寸/换屏：旧帧的宽高已经不对，必须丢缓存，否则会画花
-        lastFrame = null;
+        // 换尺寸/换屏：旧帧的宽高已经不对，必须丢缓存（档位一起清），否则会画花
+        clearCache();
         ImageReader old = reader;
         // 尺寸变了必须换 reader：ImageReader 的宽高在构造后不可改
         ImageReader nr = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
@@ -852,6 +1140,8 @@ public final class VdDaemon {
         try { if (vd != null) vd.release(); } catch (Throwable t) { log("release fail: " + t); }
         vd = null;
         dispId = -1;
+        // 屏没了，回落缓存也必须清：否则 destroy 之后再 shot 还能拿到上一块屏的旧画面
+        clearCache();
         try { if (reader != null) reader.close(); } catch (Throwable ignored) { }
         reader = null;
         curW = 0;

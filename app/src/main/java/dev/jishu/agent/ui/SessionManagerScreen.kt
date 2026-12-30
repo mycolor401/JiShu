@@ -1,0 +1,351 @@
+package dev.jishu.agent.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material3.Icon
+import io.github.suqi8.coui.kmp.basic.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 会话管理全屏二级页（取代旧的「会话」弹窗）：
+ * 从会话抽屉「管理全部会话 · 置顶 · 归档」进入，返回回主屏。
+ *
+ * 功能与旧弹窗一一对应：搜索、全部/已归档筛选、点行切换会话、行尾 ⋮ 菜单
+ * （重命名 / 置顶 / 归档 / 绑定角色 / 导出 / 删除）、右上「新对话」。
+ * 顶栏按新方案不再显示大标题：← + 一行「N 个会话 · 已归档 M」状态摘要。
+ */
+@Composable
+fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
+    val p = state.prefs
+    var q by remember { mutableStateOf("") }
+    // 0 = 活跃会话（默认，不含已归档），1 = 已归档
+    var filter by remember { mutableStateOf(0) }
+    var renamingId by remember { mutableStateOf<Long?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var bindingId by remember { mutableStateOf<Long?>(null) }
+    var deleteTarget by remember { mutableStateOf<Long?>(null) }
+
+    val all = remember(q, state.sessionMetas) { state.searchSessions(q) }
+    val list = remember(all, filter) {
+        all.filter { if (filter == 1) it.meta.archived else !it.meta.archived }
+    }
+    val activeCount = remember(state.sessionMetas) { state.sessionMetas.count { !it.archived } }
+    val archivedCount = remember(state.sessionMetas) { state.sessionMetas.count { it.archived } }
+    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+
+    // 空串 = 该会话跟随全局，直接显示全局当前模型名，让「跟随」在列表里也是可见的
+    val modelNameOf: (String) -> String = { raw ->
+        val (pid, m) = dev.jishu.agent.core.decodeSessionBinding(raw)
+        val prof = p.profiles.firstOrNull { it.id == pid } ?: p.activeProfile
+        if (m.isNotBlank() && m != prof.model) "${prof.name} · $m" else prof.name
+    }
+
+    fun pick(id: Long) {
+        if (id != state.session.sessionId) state.switchSession(id)
+        onBack()
+    }
+
+    fun bindRole(id: Long, roleId: String) {
+        // 只有当前会话能直接改引擎角色；给别的会话绑角色只写库，切过去时生效
+        if (id == state.session.sessionId) {
+            if (roleId.isBlank()) state.unbindSessionCharacter() else state.bindSessionCharacter(roleId)
+        } else {
+            state.bindSessionCharacterById(id, roleId)
+        }
+    }
+
+    val summary = buildString {
+        append(activeCount).append(" 个会话 · 已归档 ").append(archivedCount)
+        if (q.isNotBlank()) append(" · 命中 ").append(all.size).append(" 个")
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        var headerPx by remember { mutableStateOf(with(density) { 56.dp.roundToPx() }) }
+        JHeader(
+            title = "会话管理",
+            subtitle = summary,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .zIndex(1f)
+                .onSizeChanged { headerPx = it.height },
+            actions = {
+                JButton("新对话", small = true, kind = JBtn.Secondary) {
+                    state.newSession()
+                    onBack()
+                }
+            },
+        )
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp,
+                top = with(density) { headerPx.toDp() } + 10.dp,
+                bottom = 28.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "search") {
+                JCard(gap = 10.dp) {
+                    JSearchField(q, { q = it }, placeholder = "搜索会话：标题或聊天内容")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        JPill("全部", filter == 0, { filter = 0 })
+                        JPill("已归档", filter == 1, { filter = 1 })
+                        Spacer(Modifier.weight(1f))
+                        // 只报当前筛选下的条数，避免「明明有 30 个却只显示 2 个」的困惑
+                        JStatusChip("${list.size} 个")
+                    }
+                }
+            }
+            if (list.isEmpty()) {
+                item(key = "empty") {
+                    JCard {
+                        JHint(
+                            if (q.isBlank()) (if (filter == 1) "没有已归档的会话" else "还没有会话")
+                            else "没搜到包含「$q」的会话"
+                        )
+                    }
+                }
+            } else {
+                items(list, key = { it.meta.id }) { hit ->
+                    val s = hit.meta
+                    val active = s.id == state.session.sessionId
+                    var menuOpen by remember(s.id) { mutableStateOf(false) }
+                    JCard(
+                        bg = if (active) AccentSoft else Card,
+                        pad = 14.dp,
+                        onClick = { pick(s.id) },
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    (if (s.pinned) "📌 " else "") + s.title.ifBlank { "未命名会话" },
+                                    color = TextMain,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                                )
+                                Text(
+                                    "${fmt.format(Date(s.updatedAt))} · ${s.messageCount} 条 · ${modelNameOf(s.modelProfile)}",
+                                    color = TextDim,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.padding(top = 3.dp),
+                                )
+                                if (hit.snippet.isNotBlank()) {
+                                    ExpandableDesc(
+                                        hit.snippet,
+                                                                                color = TextSub,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
+                                }
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { menuOpen = true },
+                                    modifier = Modifier.size(32.dp),
+                                            backgroundColor = Color.Transparent, cornerRadius = 16.dp, minWidth = 32.dp, minHeight = 32.dp,
+                                ) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        "更多操作",
+                                        tint = TextSub,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                JMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false },
+                                    containerColor = Card,
+                                    shape = CardShape,
+                                ) {
+                                    JMenuItem(
+                                        text = { Text("重命名", fontSize = 13.sp) },
+                                        onClick = { menuOpen = false; renamingId = s.id; renameText = s.title },
+                                    )
+                                    JMenuItem(
+                                        text = { Text(if (s.pinned) "取消置顶" else "置顶", fontSize = 13.sp) },
+                                        onClick = { menuOpen = false; state.setSessionPinned(s.id, !s.pinned) },
+                                    )
+                                    JMenuItem(
+                                        text = { Text(if (s.archived) "取消归档" else "归档", fontSize = 13.sp) },
+                                        onClick = { menuOpen = false; state.setSessionArchived(s.id, !s.archived) },
+                                    )
+                                    JMenuItem(
+                                        text = { Text("绑定角色", fontSize = 13.sp) },
+                                        onClick = { menuOpen = false; bindingId = s.id },
+                                    )
+                                    JMenuItem(
+                                        text = { Text("导出", fontSize = 13.sp) },
+                                        onClick = { menuOpen = false; state.exportSession(s.id) },
+                                    )
+                                    JMenuItem(
+                                        text = { Text("删除", fontSize = 13.sp, color = Danger) },
+                                        onClick = { menuOpen = false; deleteTarget = s.id },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 重命名弹层：预填当前标题，空标题不落库
+    if (renamingId != null) {
+        JAlertDialog(
+            onDismissRequest = { renamingId = null },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("重命名会话", fontSize = 15.sp) },
+            text = {
+                JInput(
+                    value = renameText,
+                    onChange = { renameText = it },
+                    singleLine = true,
+                    label = "会话标题",
+                )
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    state.renameSession(renamingId!!, renameText)
+                    renamingId = null
+                }) { Text("保存", color = AccentDeep) }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { renamingId = null }) { Text("取消", color = TextDim) }
+            },
+        )
+    }
+    // 删除二次确认：与对话页「删除当前会话」一致，不可逆且会清 git 分支与工作副本
+    if (deleteTarget != null) {
+        val target = state.sessionMetas.firstOrNull { it.id == deleteTarget }
+        JAlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("删除会话？", color = Danger, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
+            text = {
+                Text(
+                    "会删除「${target?.title?.ifBlank { "未命名会话" } ?: "该会话"}」的全部消息，并清理它的 git 分支与工作副本，" +
+                        "删除后无法恢复。",
+                    color = TextSub,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    val id = deleteTarget
+                    deleteTarget = null
+                    if (id != null) state.removeSession(id)
+                }) { Text("删除", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { deleteTarget = null }) { Text("取消", color = TextSub, fontSize = 13.sp) }
+            },
+        )
+    }
+    // 绑角色弹层：列全部角色 + 「默认人格」解绑项
+    if (bindingId != null) {
+        JAlertDialog(
+            onDismissRequest = { bindingId = null },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("会话绑定角色", fontSize = 15.sp) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    JHint("绑定后本会话按该角色的人设/世界书/剧情记忆对话。选「默认人格」解绑。")
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            bindRole(bindingId!!, "")
+                            bindingId = null
+                        }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("🎭", fontSize = 18.sp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("默认人格", color = TextMain, fontSize = 16.sp)
+                    }
+                    state.chars.characters.filter { it.enabled }.forEach { c ->
+                        JDivider(Modifier.padding(start = 28.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                bindRole(bindingId!!, c.id)
+                                bindingId = null
+                            }.padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(c.avatar, fontSize = 18.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, color = TextMain, fontSize = 16.sp)
+                                if (c.description.isNotBlank()) {
+                                    ExpandableDesc(
+                                        c.description,
+                                                                                fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = { bindingId = null }) { Text("取消", color = TextDim) }
+            },
+        )
+    }
+}

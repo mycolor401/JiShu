@@ -64,9 +64,18 @@ object LeastPrivilege {
         return if (write) PathVerdict.NEED_APPROVAL else PathVerdict.ALLOW
     }
 
-    /** 命令里的破坏性模式。命中即 HIGH——这些一旦执行不可逆或影响整机。 */
+    /**
+     * 命令里的破坏性模式。命中即 HIGH——这些一旦执行不可逆或影响整机。
+     *
+     * 第一条 rm 正则以前是 `rm` + 若干 -r/-f + 任意绝对路径 —— 只要目标是绝对路径就命中，
+     * 于是「删 /sdcard 下的临时目录」这种日常清理也 HIGH、每次都弹窗。
+     * 现在收紧成「根目录，或系统分区那几个顶层目录」才算；普通路径交回 MEDIUM 档位。
+     */
     private val HIGH_PATTERNS = listOf(
-        Regex("""\brm\s+(-[rRfF]+\s+)*/"""),   // rm -rf /
+        // 删根：rm -rf /   或   rm -rf 后跟一个星号
+        Regex("""\brm\s+(-[rRfF]+\s+)*/\*?(\s|$|[;&|])"""),
+        // 删系统分区的顶层目录（/system /data /vendor /boot …）
+        Regex("""\brm\s+(-[rRfF]+\s+)*/(system|data|vendor|boot|proc|sys|dev|persist)\b"""),
         Regex("""\bmkfs\b"""),
         Regex("""\bdd\s+if=.*of=/dev/"""),
         Regex("""\b(reboot|shutdown|poweroff)\b"""),

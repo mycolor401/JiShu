@@ -23,7 +23,7 @@ import java.util.Locale
  * 手写持久化（离线环境无 Room）。
  * 三张表：sessions / messages / checkpoints —— 对应 TaiXu 的「可恢复会话 + 文件 checkpoint」。
  */
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 18) {
 
     companion object {
         /**
@@ -64,7 +64,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
                 workdir TEXT NOT NULL DEFAULT '',
                 character_id TEXT NOT NULL DEFAULT '',
                 compact_upto INTEGER NOT NULL DEFAULT 0,
-                compact_digest TEXT NOT NULL DEFAULT ''
+                compact_digest TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0,
+                ephemeral INTEGER NOT NULL DEFAULT 0
             )"""
         )
         // 会话列表按 updated_at 倒序排，没这个索引每次都要全表扫 + 排序
@@ -104,6 +107,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
                 ms INTEGER NOT NULL DEFAULT 0,
                 reasoning_ms INTEGER NOT NULL DEFAULT 0,
                 files TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                completion_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_tokens INTEGER NOT NULL DEFAULT 0,
+                gen_ms INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             )"""
         )
@@ -133,6 +141,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
         db.execSQL("CREATE INDEX idx_task_session ON tasks(session_id, id)")
         // v15：会话级用量账本（新装库与 onUpgrade 共用同一段 DDL，见 createSessionUsageTable）
         createSessionUsageTable(db)
+        // v16：同一提问的多版回答（重答/编辑重发保留旧版）。新装库直接建好
+        createAnswerVariantsTable(db)
         // v7：全文检索索引（外部内容表 + 触发器同步），新装库直接建好
         createFtsIndex(db)
     }
@@ -175,7 +185,6 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
                     branch TEXT NOT NULL DEFAULT '',
                     workdir TEXT NOT NULL DEFAULT '',
                     model_id TEXT NOT NULL DEFAULT '',
-                character_id TEXT NOT NULL DEFAULT '',
                     retries INTEGER NOT NULL DEFAULT 0,
                     result TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
@@ -274,8 +283,53 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "jishu.db", null, 15) {
         if (oldVersion < 15) {
             createSessionUsageTable(db)
         }
+        // v16：三样一起加（同一次迁移，免得再过一版）
+        //  - messages.model：这条回复是哪个模型写的（时间戳行里显示模型名要用）
+        //  - sessions.pinned / archived：会话置顶与归档（列表排序与筛选）
+        //  - answer_variants：同一提问的多个回答（重答/编辑重发保留旧版，可切上一版下一版）
+        if (oldVersion < 16) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            createAnswerVariantsTable(db)
+        }
+        // v17：临时会话（离开即删、不进历史、不写记忆）。只加一列，旧会话默认 ephemeral=0
+        if (oldVersion < 17) {
+            db.execSQL("ALTER TABLE sessions ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0")
+        }
+        // v18：每条助手回复的真实用量（服务端 usage）与生成耗时（首个增量 → 流结束）。
+        // 只加列，老消息默认 0 = 没记录：界面据此回退到按字数估算并标 ≈，不需要回填。
+        if (oldVersion < 18) {
+            db.execSQL("ALTER TABLE messages ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE messages ADD COLUMN gen_ms INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
+    /**
+     * 建「同一提问的多版回答」表。onCreate 与 onUpgrade 共用，避免两处漂移。
+     *
+     * 口径：表里放的是**非当前版**（当前版永远在 messages 表里那张 assistant 行）。
+     * 切版本 = 把当前版存进来、把目标版换出去。所以「总版数 = 表里条数 + 1」，
+     * 这个不变量让「当前是哪一版」不用额外列也能算出来。
+     */
+    fun createAnswerVariantsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS answer_variants(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                user_msg_id INTEGER NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                reasoning TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_variant_session ON answer_variants(session_id, user_msg_id)"
+        )
+    }
     /**
      * 建 FTS5 全文索引表 + 三个同步触发器。
      * onCreate（新装库）与 onUpgrade（老库升级）共用，避免两处逻辑漂移。
@@ -336,6 +390,12 @@ data class SessionMeta(
     val characterId: String = "",
     /** 会话绑定的模型档案 id；空串 = 跟随全局默认。列表页据此显示每个会话用哪个模型 */
     val modelProfile: String = "",
+    /** 置顶：列表里排在前面（不受最近更新影响），借 dsh-Go 的会话治理思路 */
+    val pinned: Boolean = false,
+    /** 已归档：列表默认不显示，可在「已归档」筛选里找回 */
+    val archived: Boolean = false,
+    /** 临时会话：不进历史列表、不写记忆、离开即删（只应出现在当前打开会话上，列表查询已过滤） */
+    val ephemeral: Boolean = false,
 )
 
 /** 搜索结果：会话 + 一句命中上下文（标题命中时为空） */
@@ -410,8 +470,15 @@ class SessionRepo(context: Context) {
          * 加列时只改一处就会出现「读出来的 ok 其实是 files」这类静默错位。
          * 现在读取与分支复制共用这一份，加字段只改这里。
          */
+        /**
+         * v16 起末尾追加两列：`model`（这条回复是哪个模型写的，时间戳行显示用）、
+         * `created_at`（消息时间）。
+         *
+         * 只能**追加**不能插队：forkSession 与 loadMessages 都按下标硬取 0..10，
+         * 插到中间会让「读出来的 ok 其实是 files」。
+         */
         const val MESSAGE_BODY_COLUMNS =
-            "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, files, ok, ms, reasoning_ms"
+            "role, content, reasoning, tool_calls, tool_call_id, tool_name, images, files, ok, ms, reasoning_ms, model, created_at, prompt_tokens, completion_tokens, cached_tokens, gen_ms"
     }
 
     /** 每个会话自上次进程启动以来追加了多少条消息，用于给裁剪检查降频。 */
@@ -420,7 +487,13 @@ class SessionRepo(context: Context) {
     /** 数据库连接暴露给 TeamRepo 共用：同名 helper 各开一份会有连接竞争，团队任务表与会话表同库。 */
     internal val db = Db(context.applicationContext)
 
-    fun createSession(title: String = DEFAULT_TITLE, branch: String = "main", workdir: String = "", characterId: String = ""): Long {
+    fun createSession(
+        title: String = DEFAULT_TITLE,
+        branch: String = "main",
+        workdir: String = "",
+        characterId: String = "",
+        ephemeral: Boolean = false,
+    ): Long {
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
             put("title", title)
@@ -429,15 +502,42 @@ class SessionRepo(context: Context) {
             put("branch", branch)
             put("workdir", workdir)
             put("character_id", characterId)
+            put("ephemeral", if (ephemeral) 1 else 0)
         }
         return db.writableDatabase.insert("sessions", null, cv)
     }
 
-    /** 角色独立对话：找该角色最近更新的会话，没有返回 null。 */
+    /** 该会话是否临时会话。 */
+    fun isEphemeral(sessionId: Long): Boolean =
+        db.readableDatabase.rawQuery(
+            "SELECT 1 FROM sessions WHERE id=? AND ephemeral=1 LIMIT 1",
+            arrayOf(sessionId.toString())
+        ).use { it.moveToFirst() }
+
+    /**
+     * 清掉所有残留的临时会话（含消息、任务、checkpoint、用量），返回删掉的会话数。
+     * 启动时在 IO 线程调用，清掉上个进程被杀死后留下的临时数据。
+     */
+    fun purgeEphemeral(): Int {
+        val ids = mutableListOf<Long>()
+        db.readableDatabase.rawQuery("SELECT id FROM sessions WHERE ephemeral=1", null).use { c ->
+            while (c.moveToNext()) ids += c.getLong(0)
+        }
+        ids.forEach { deleteSession(it) }
+        return ids.size
+    }
+
+    /**
+     * 角色独立对话：找该角色最近更新的**未归档**会话，没有返回 null。
+     *
+     * 过滤 archived 同上：角色入口是「点这个角色就进它的会话」，
+     * 归档过的会话不该被它翻出来（否则归档又白做）。归档后点角色会新建一个，符合直觉。
+     */
     fun findSessionByCharacter(characterId: String): SessionMeta? {
         if (characterId.isBlank()) return null
         db.readableDatabase.rawQuery(
-            "SELECT id, title, updated_at, character_id FROM sessions WHERE character_id = ? ORDER BY updated_at DESC LIMIT 1",
+            """SELECT id, title, updated_at, character_id FROM sessions
+               WHERE character_id = ? AND archived=0 AND ephemeral=0 ORDER BY updated_at DESC LIMIT 1""",
             arrayOf(characterId)
         ).use { c ->
             if (c.moveToNext()) {
@@ -518,9 +618,16 @@ class SessionRepo(context: Context) {
             "SELECT 1 FROM sessions WHERE id=? LIMIT 1", arrayOf(id.toString())
         ).use { it.moveToFirst() }
 
+    /**
+     * 最近更新的**未归档**会话 id；没有就返回 null。
+     *
+     * 必须过滤 archived：冷启动恢复、删会话后的落脚点都走这里，
+     * 不过滤的话用户刚归档的会话一重启又被打开——「归档」等于白做。
+     * 全部会话都被归档时返回 null，调用方会新建一个会话，这是合理的兜底。
+     */
     fun latestSessionId(): Long? =
         db.readableDatabase.rawQuery(
-            "SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 1", null
+            "SELECT id FROM sessions WHERE archived=0 AND ephemeral=0 ORDER BY updated_at DESC LIMIT 1", null
         ).use { if (it.moveToFirst()) it.getLong(0) else null }
 
     /**
@@ -534,11 +641,12 @@ class SessionRepo(context: Context) {
         val out = mutableListOf<SessionMeta>()
         db.readableDatabase.rawQuery(
             """SELECT s.id, s.title, s.updated_at, COUNT(m.id), s.branch, s.workdir, s.character_id,
-                      s.model_profile
+                      s.model_profile, s.pinned, s.archived
                FROM sessions s LEFT JOIN messages m ON m.session_id = s.id
+               WHERE s.ephemeral=0
                GROUP BY s.id, s.title, s.updated_at, s.branch, s.workdir, s.character_id,
-                        s.model_profile
-               ORDER BY s.updated_at DESC""",
+                        s.model_profile, s.pinned, s.archived
+               ORDER BY s.pinned DESC, s.updated_at DESC""",
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -548,10 +656,30 @@ class SessionRepo(context: Context) {
                     workdir = c.getString(5) ?: "",
                     characterId = c.getString(6) ?: "",
                     modelProfile = c.getString(7) ?: "",
+                    pinned = c.getInt(8) != 0,
+                    archived = c.getInt(9) != 0,
                 )
             }
         }
         return out
+    }
+
+    /** 置顶 / 取消置顶。置顶的排在最前，不与「最近更新」抢位。 */
+    fun setSessionPinned(sessionId: Long, pinned: Boolean) {
+        db.writableDatabase.update(
+            "sessions",
+            ContentValues().apply { put("pinned", if (pinned) 1 else 0) },
+            "id=?", arrayOf(sessionId.toString())
+        )
+    }
+
+    /** 归档 / 取消归档。归档只是列表里收起，消息一条不动。 */
+    fun setSessionArchived(sessionId: Long, archived: Boolean) {
+        db.writableDatabase.update(
+            "sessions",
+            ContentValues().apply { put("archived", if (archived) 1 else 0) },
+            "id=?", arrayOf(sessionId.toString())
+        )
     }
 
     /**
@@ -606,8 +734,8 @@ class SessionRepo(context: Context) {
             // 自然落到下面的 LIKE 兜底，不需要手动 clear。
             runCatching {
                 searchHits(
-                    where = "s.title LIKE ? OR s.id IN " +
-                        "(SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)",
+                    where = "(s.title LIKE ? OR s.id IN " +
+                        "(SELECT session_id FROM messages_fts WHERE messages_fts MATCH ?)) AND s.ephemeral=0",
                     args = arrayOf(kw, kw, phrase),
                     query = query,
                 )
@@ -615,8 +743,8 @@ class SessionRepo(context: Context) {
         }
 
         return searchHits(
-            where = "s.title LIKE ? OR EXISTS (SELECT 1 FROM messages m3 " +
-                "WHERE m3.session_id = s.id AND m3.content LIKE ?)",
+            where = "(s.title LIKE ? OR EXISTS (SELECT 1 FROM messages m3 " +
+                "WHERE m3.session_id = s.id AND m3.content LIKE ?)) AND s.ephemeral=0",
             args = arrayOf(kw, kw, kw),
             query = query,
         )
@@ -637,10 +765,11 @@ class SessionRepo(context: Context) {
                       (SELECT m2.content FROM messages m2
                          WHERE m2.session_id = s.id AND m2.content LIKE ?
                          ORDER BY m2.id LIMIT 1) AS hit,
-                      s.branch, s.workdir, s.character_id, s.model_profile
+                      s.branch, s.workdir, s.character_id, s.model_profile,
+                      s.pinned, s.archived
                FROM sessions s
                WHERE $where
-               ORDER BY s.updated_at DESC""",
+               ORDER BY s.pinned DESC, s.updated_at DESC""",
             args
         ).use { c ->
             while (c.moveToNext()) {
@@ -648,7 +777,9 @@ class SessionRepo(context: Context) {
                     branch = c.getString(5) ?: "main",
                     workdir = c.getString(6) ?: "",
                     characterId = c.getString(7) ?: "",
-                    modelProfile = c.getString(8) ?: "")
+                    modelProfile = c.getString(8) ?: "",
+                    pinned = c.getInt(9) != 0,
+                    archived = c.getInt(10) != 0)
                 out += SessionHit(meta, snippetAround(c.getString(4), query))
             }
         }
@@ -732,6 +863,8 @@ class SessionRepo(context: Context) {
 
     fun deleteSession(sessionId: Long) {
         db.writableDatabase.delete("messages", "session_id=?", arrayOf(sessionId.toString()))
+        // 多版回答也要跟着删：留着会在会话 id 被复用时串到新会话头上
+        db.writableDatabase.delete("answer_variants", "session_id=?", arrayOf(sessionId.toString()))
         db.writableDatabase.delete("checkpoints", "session_id=?", arrayOf(sessionId.toString()))
         // 任务属于会话：会话删了还留着任务行，会在下次同 id 复用时串到新会话里
         db.writableDatabase.delete("tasks", "session_id=?", arrayOf(sessionId.toString()))
@@ -780,14 +913,29 @@ class SessionRepo(context: Context) {
             put("ok", if (msg.toolOk) 1 else 0)
             put("ms", msg.ms)
             put("reasoning_ms", msg.reasoningMs)
+            put("model", msg.model)
+            put("prompt_tokens", msg.promptTokens)
+            put("completion_tokens", msg.completionTokens)
+            put("cached_tokens", msg.cachedTokens)
+            put("gen_ms", msg.genMs)
             put("created_at", createdAt)
         }
     }
 
-    fun appendMessage(sessionId: Long, msg: ChatMessage) {
-        db.writableDatabase.insert("messages", null, messageValues(sessionId, msg, System.currentTimeMillis()))
+    /**
+     * 追加一条消息，返回落库后的行主键（失败返回 -1）。
+     *
+     * 必须返回主键：界面里流式落下来的消息如果拿不到主键，dbId 就是 0，
+     * 于是「删除这一条」「切回答版本」这类按主键定位的操作全都会失效
+     * （旧实现用下标重数；现在改用主键，就得让写入方把主键带回去）。
+     */
+    fun appendMessage(sessionId: Long, msg: ChatMessage): Long {
+        val id = db.writableDatabase.insert(
+            "messages", null, messageValues(sessionId, msg, System.currentTimeMillis())
+        )
         touchSession(sessionId)
         maybeTrimSessionMessages(sessionId)
+        return id
     }
 
     /**
@@ -885,7 +1033,10 @@ class SessionRepo(context: Context) {
                FROM messages WHERE session_id=? AND id>? ORDER BY id ASC""",
             arrayOf(sessionId.toString(), afterId.toString())
         ).use { c ->
-            // 下标口径：0=id，其后严格对应 MESSAGE_BODY_COLUMNS 的 11 列
+            // 下标口径：0=id，其后严格对应 MESSAGE_BODY_COLUMNS 的 17 列
+            // 1=role 2=content 3=reasoning 4=tool_calls 5=tool_call_id 6=tool_name
+            // 7=images 8=files 9=ok 10=ms 11=reasoning_ms 12=model 13=created_at
+            // 14=prompt_tokens 15=completion_tokens 16=cached_tokens 17=gen_ms
             while (c.moveToNext()) {
                 val role = runCatching { Role.valueOf(c.getString(1)) }.getOrDefault(Role.USER)
                 val tcRaw = c.getString(4) ?: ""
@@ -925,6 +1076,12 @@ class SessionRepo(context: Context) {
                     toolOk = c.getInt(9) != 0,
                     ms = c.getLong(10),
                     reasoningMs = c.getLong(11),
+                    model = c.getString(12) ?: "",
+                    createdAt = c.getLong(13),
+                    promptTokens = c.getInt(14),
+                    completionTokens = c.getInt(15),
+                    cachedTokens = c.getInt(16),
+                    genMs = c.getLong(17),
                     id = c.getLong(0),
                 )
             }
@@ -965,6 +1122,101 @@ class SessionRepo(context: Context) {
         return 0L to ""
     }
 
+    /**
+     * 会话内消息检索（conversation_history 工具用）。
+     *
+     * 为什么要有：压缩只是推进模型侧水位线，原文一条不删，但模型看不见被归档的部分；
+     * 长任务里要回头核对「那句话原话是怎么说的」「那次报错的确切内容」时就抓瞎。
+     *
+     * FTS 优先（trigram 分词，对中文友好），不可用时回退 LIKE。
+     * @return 命中列表（消息序号从 1 起，按序号升序），最多 [limit] 条
+     */
+    fun searchMessagesInSession(sessionId: Long, query: String, limit: Int = 20): List<Pair<Int, ChatMessage>> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val out = ArrayList<Pair<Int, ChatMessage>>()
+        val kw = "%$q%"
+        val cols = MESSAGE_BODY_COLUMNS
+        // FTS5 trigram 要求查询至少 3 个字符；短查询直接走 LIKE，避免 MATCH 报错
+        if (Db.ftsAvailable && q.length >= 3) {
+            val ok = runCatching {
+                db.readableDatabase.rawQuery(
+                    """SELECT m.id, m.$cols,
+                              (SELECT COUNT(*) FROM messages m2
+                                 WHERE m2.session_id = m.session_id AND m2.id <= m.id) AS ord
+                       FROM messages m
+                       WHERE m.session_id=? AND m.id IN
+                         (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
+                       ORDER BY m.id ASC LIMIT ?""",
+                    arrayOf(sessionId.toString(), "\"" + q.replace("\"", "\"\"") + "\"", limit.toString())
+                ).use { c -> collectRows(c, out) }
+            }.isSuccess
+            if (ok) return out
+            out.clear()
+        }
+        db.readableDatabase.rawQuery(
+            """SELECT id, $cols,
+                      (SELECT COUNT(*) FROM messages m2
+                         WHERE m2.session_id = messages.session_id AND m2.id <= messages.id) AS ord
+               FROM messages
+               WHERE session_id=? AND (content LIKE ? OR reasoning LIKE ?)
+               ORDER BY id ASC LIMIT ?""",
+            arrayOf(sessionId.toString(), kw, kw, limit.toString())
+        ).use { c -> collectRows(c, out) }
+        return out
+    }
+
+    /**
+     * 上面的共用行映射：把游标读成 (会话内序号, ChatMessage)。
+     * 最后一列 ord 是 SQL 里用子查询算出来的真序号（1 起），不是命中顺序——
+     * 序号要能直接拿去 [messageAtOrdinal] 展开整条消息，必须从 1 数而不是从命中数。
+     */
+    private fun collectRows(
+        c: android.database.Cursor,
+        out: MutableList<Pair<Int, ChatMessage>>,
+    ) {
+        while (c.moveToNext()) {
+            val role = runCatching { Role.valueOf(c.getString(1)) }.getOrDefault(Role.USER)
+            val msg = ChatMessage(
+                role = role,
+                content = scrubNullTokens(c.getString(2) ?: ""),
+                reasoning = scrubNullTokens(c.getString(3) ?: ""),
+                toolName = c.getString(6),
+                toolOk = c.getInt(9) != 0,
+                id = c.getLong(0),
+            )
+            val ord = c.getInt(18)   // 0=id, 1..17=MESSAGE_BODY_COLUMNS, 18=ord
+            out.add(ord to msg)
+        }
+    }
+
+    /** 会话里的消息总数（给「第 N 条 / 共 M 条」定位用）。 */
+    fun countMessages(sessionId: Long): Int =
+        db.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE session_id=?", arrayOf(sessionId.toString())
+        ).use { c -> if (c.moveToNext()) c.getInt(0) else 0 }
+
+    /** 按会话内序号（1 起）取一条消息，越界返回 null。 */
+    fun messageAtOrdinal(sessionId: Long, ordinal: Int): ChatMessage? {
+        if (ordinal <= 0) return null
+        db.readableDatabase.rawQuery(
+            """SELECT id, $MESSAGE_BODY_COLUMNS FROM messages
+               WHERE session_id=? ORDER BY id ASC LIMIT 1 OFFSET ?""",
+            arrayOf(sessionId.toString(), (ordinal - 1).toString())
+        ).use { c ->
+            if (!c.moveToNext()) return null
+            val role = runCatching { Role.valueOf(c.getString(1)) }.getOrDefault(Role.USER)
+            return ChatMessage(
+                role = role,
+                content = scrubNullTokens(c.getString(2) ?: ""),
+                reasoning = scrubNullTokens(c.getString(3) ?: ""),
+                toolName = c.getString(6),
+                toolOk = c.getInt(9) != 0,
+                id = c.getLong(0),
+            )
+        }
+    }
+
     /** 推进压缩水位线：原文一行不删，只记录「模型侧从哪条之后开始看」 */
     fun setCompactState(sessionId: Long, upto: Long, digest: String) {
         db.writableDatabase.update(
@@ -975,6 +1227,183 @@ class SessionRepo(context: Context) {
             },
             "id=?", arrayOf(sessionId.toString())
         )
+    }
+
+
+    /**
+     * 一版回答（「多版回答」表里的一行）。
+     *
+     * 没有「哪版是当前版」的字段：表里存的**永远只是备选版**，当前版住在 messages 表
+     * 那张 assistant 行里。总版数 = 表里条数 + 1，当前是第几版按 createdAt 排出来。
+     * （原来有个 active 列，但从头到尾没人写过 1，也无人读它的语义 —— 删了。）
+     */
+    data class AnswerVariant(
+        val id: Long,
+        val content: String,
+        val reasoning: String,
+        val model: String,
+        val createdAt: Long,
+    )
+
+    /**
+     * 多版回答读写。
+     *
+     * 键用**提问消息的 DB 主键**（[userMsgId]），不用「第几条提问」这种序号：
+     * 序号会被「删掉中间一条消息」「裁剪最老的归档消息」整体顶偏，
+     * 顶偏之后版本就挂到别的轮次去了；主键只增不减，跨裁剪稳定。
+     *
+     * 口径：表里存的是**备选版**（不是当前版）；当前版住在 messages 那张 assistant 行里。
+     * 所以切版本 = 把当前版塞进备选表、把目标版写回 messages 行 ——
+     * 「模型上下文只读 messages」这条不变量保持不变，切到哪版就从哪版续聊。
+     *
+     * @param createdAt 这一版**原本**的落库时间：不能填 now()，否则版本按创建时间排序时
+     *        老版本全跑到后面去了（切上一版/下一版会乱序）。
+     */
+    fun addAnswerVariant(
+        sessionId: Long,
+        userMsgId: Long,
+        content: String,
+        reasoning: String,
+        model: String,
+        createdAt: Long = System.currentTimeMillis(),
+    ): Long {
+        if (userMsgId <= 0) return -1L
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            w.execSQL(
+                """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
+                   VALUES(?,?,?,?,?,?)""",
+                arrayOf<Any>(sessionId, userMsgId, content, reasoning, model, createdAt)
+            )
+            w.setTransactionSuccessful()
+        } finally {
+            w.endTransaction()
+        }
+        return db.readableDatabase.rawQuery(
+            "SELECT MAX(id) FROM answer_variants WHERE session_id=? AND user_msg_id=?",
+            arrayOf(sessionId.toString(), userMsgId.toString())
+        ).use { c -> if (c.moveToNext()) c.getLong(0) else -1L }
+    }
+
+    /**
+     * 整会话的备选版**创建时间**（提问消息 id → 时间列表）。
+     *
+     * 只取这两列：算「第几版 / 共几版」只需要时间，
+     * 而 content / reasoning 是几千字的大文本 —— 每次重算把整表正文读一遍纯属浪费
+     * （这个方法会在每次版本变化时被调，长会话里一读就是几十 KB）。
+     */
+    fun variantTimes(sessionId: Long): Map<Long, List<Long>> {
+        val out = HashMap<Long, MutableList<Long>>()
+        db.readableDatabase.rawQuery(
+            """SELECT user_msg_id, created_at FROM answer_variants
+               WHERE session_id=? ORDER BY created_at ASC, id ASC""",
+            arrayOf(sessionId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                out.getOrPut(c.getLong(0)) { ArrayList() }.add(c.getLong(1))
+            }
+        }
+        return out
+    }
+
+    /**
+     * 删掉某条提问**之后**的全部消息（保留该提问本身）。
+     *
+     * 与 [deleteFromUserAt] 的区别：那个连提问一起删（重新编辑要改措辞），
+     * 这个保留提问只清答案 —— 重答用，模型看到的历史正好停在这句提问上。
+     *
+     * 用提问消息主键定位而不是序号：界面下标与库里的序号口径不同（混着本地提示行），
+     * 主键是唯一不会错位的锚点。
+     */
+    fun deleteAfterUserMsg(sessionId: Long, userMsgId: Long): Int {
+        if (userMsgId <= 0) return 0
+        return db.writableDatabase.delete(
+            "messages", "session_id=? AND id>?", arrayOf(sessionId.toString(), userMsgId.toString())
+        )
+    }
+
+    /**
+     * 切版本：在当前版与某个备选版之间**交换**。
+     *
+     * 口径：备选表里永远存「不是当前版」的那些版本，当前版住在 messages 表那张
+     * assistant 行里。所以切一次 = 把备选行删掉 + 把当前版插成新备选行 + 把目标版
+     * 的内容写回 messages 行。这样「模型上下文只读 messages」这条不变量保持不变，
+     * 切到哪版就从哪版续聊。
+     *
+     * @param delta +1 下一版 / -1 上一版
+     * @return 切到的那个版本（调用方据此更新界面）；越界或没得切返回 null
+     */
+    fun switchVariant(
+        sessionId: Long,
+        userMsgId: Long,
+        messageId: Long,
+        curContent: String,
+        curReasoning: String,
+        curModel: String,
+        curCreatedAt: Long,
+        delta: Int,
+    ): AnswerVariant? {
+        if (delta == 0 || userMsgId <= 0) return null
+        val w = db.writableDatabase
+        w.beginTransaction()
+        try {
+            val others = ArrayList<AnswerVariant>()
+            w.rawQuery(
+                """SELECT id, content, reasoning, model, created_at FROM answer_variants
+                   WHERE session_id=? AND user_msg_id=? ORDER BY created_at ASC, id ASC""",
+                arrayOf(sessionId.toString(), userMsgId.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    others.add(
+                        AnswerVariant(
+                            c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "",
+                            c.getString(3) ?: "", c.getLong(4),
+                        )
+                    )
+                }
+            }
+            // 把当前版按时间插进序列，得到完整版本序列
+            val seq = ArrayList<AnswerVariant>(others)
+            val curVariant = AnswerVariant(-1L, curContent, curReasoning, curModel, curCreatedAt)
+            val curPos = seq.indexOfFirst { it.createdAt > curCreatedAt }
+                .let { if (it < 0) seq.size else it }
+            seq.add(curPos, curVariant)
+
+            val targetPos = curPos + delta
+            if (targetPos < 0 || targetPos >= seq.size) {
+                // 直接 return：收尾交给 finally 里的 endTransaction，
+                // 这里再调一次会抛 IllegalStateException（同一事务结束两遍）
+                return null
+            }
+            val target = seq[targetPos]
+            // 删掉目标备选行 + 把当前版变成新的备选行（时间用原时间，序号不乱）
+            w.execSQL("DELETE FROM answer_variants WHERE id=?", arrayOf(target.id))
+            w.execSQL(
+                """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
+                   VALUES(?,?,?,?,?,?)""",
+                arrayOf<Any>(sessionId, userMsgId, curContent, curReasoning, curModel, curCreatedAt)
+            )
+            // 目标版内容写回 messages 行：模型下一轮读到的就是这一版。
+            // created_at 也必须换回目标版的时间——版本位置是按创建时间算出来的，
+            // 只换内容不换时间的话，「第几版 / 共几版」会一直停在切之前那个位置。
+            if (messageId > 0) {
+                w.update(
+                    "messages",
+                    ContentValues().apply {
+                        put("content", target.content)
+                        put("reasoning", target.reasoning)
+                        put("model", target.model)
+                        put("created_at", target.createdAt)
+                    },
+                    "id=?", arrayOf(messageId.toString())
+                )
+            }
+            w.setTransactionSuccessful()
+            return target
+        } finally {
+            w.endTransaction()
+        }
     }
 
     /**
@@ -1015,7 +1444,30 @@ class SessionRepo(context: Context) {
         if (ordinal < 0) return 0
         val anchor = userMessageAnchorId(sessionId, ordinal)
         if (anchor < 0) return 0
-        return db.writableDatabase.delete("messages", "session_id=? AND id>=?", arrayOf(sessionId.toString(), anchor.toString()))
+        val n = db.writableDatabase.delete(
+            "messages", "session_id=? AND id>=?", arrayOf(sessionId.toString(), anchor.toString())
+        )
+        pruneOrphanVariants(sessionId)
+        return n
+    }
+
+    /**
+     * 清掉「提问已经不在了」的备选回答行。
+     *
+     * 删消息（单条删除 / 重新编辑 / 撤回）之后，那条提问的多版记录还留在 answer_variants 里：
+     * 那是挂在主键上的孤儿数据。虽然主键只增不减、不会复用到别的提问上（不会串台），
+     * 但表会一直涨，而且行数多了 variantTimes 每次都要多扫一遍。
+     * 一条 SQL 解决，调用点不必各自记得该删哪几条。
+     */
+    private fun pruneOrphanVariants(sessionId: Long) {
+        runCatching {
+            db.writableDatabase.execSQL(
+                """DELETE FROM answer_variants
+                   WHERE session_id=? AND user_msg_id NOT IN
+                     (SELECT id FROM messages WHERE session_id=?)""",
+                arrayOf(sessionId, sessionId)
+            )
+        }
     }
 
     /**
@@ -1028,8 +1480,18 @@ class SessionRepo(context: Context) {
      *
      * 早先这两处各内联一份游标循环，口径一不一致就出这种极难排查的错，现已合并到一处。
      */
-    private fun userMessageAnchorId(sessionId: Long, ordinal: Int): Long {
-        if (ordinal < 0) return -1
+    private fun userMessageAnchorId(sessionId: Long, ordinal: Int): Long =
+        userMessageIdAt(sessionId, ordinal).takeIf { it > 0 } ?: -1
+
+    /**
+     * 按 0 起算的序号取用户消息主键；取不到返回 0。
+     *
+     * 公开版：界面里刚发出去的那条用户气泡 dbId 是 0（只有 reload 从库里读才带主键），
+     * 而重答/切版本都要用主键定位，所以调用方在 dbId=0 时用它回查一次。
+     * 序号口径与 [userMessageAnchorId] 完全一致（同样排除两类注入消息）。
+     */
+    fun userMessageIdAt(sessionId: Long, ordinal: Int): Long {
+        if (ordinal < 0) return 0L
         db.readableDatabase.rawQuery(
             """SELECT id FROM messages
                WHERE session_id=? AND UPPER(role)='USER'
@@ -1044,7 +1506,7 @@ class SessionRepo(context: Context) {
                 i++
             }
         }
-        return -1
+        return 0L
     }
 
     /**
@@ -1059,11 +1521,14 @@ class SessionRepo(context: Context) {
      */
     fun deleteMessageById(sessionId: Long, id: Long): Int {
         if (id <= 0) return 0
-        return db.writableDatabase.delete(
+        val n = db.writableDatabase.delete(
             "messages",
             "session_id=? AND id=?",
             arrayOf(sessionId.toString(), id.toString())
         )
+        // 删掉的若是一条提问，它的备选回答也跟着失效（孤儿行），顺手清掉
+        pruneOrphanVariants(sessionId)
+        return n
     }
 
     fun replaceMessages(sessionId: Long, messages: List<ChatMessage>) {
@@ -1315,13 +1780,17 @@ class SessionRepo(context: Context) {
      * 这个是「另起一条路」（原会话完整保留）。用户想比较两种问法时，只能靠后者。
      *
      * @param upToUserOrdinal 0 起算的用户消息序号；负数表示复制全部历史
+     * @param includeAnchor true = 连这条用户消息一起复制（新会话里这条提问还在，
+     *        可以直接改问法重发）；false = 只复制它之前的历史（旧行为）
      * @return 新会话 id；定位失败时返回 -1
      */
-    fun forkSession(sessionId: Long, upToUserOrdinal: Int): Long {
+    fun forkSession(sessionId: Long, upToUserOrdinal: Int, includeAnchor: Boolean = false): Long {
         var anchorId = Long.MAX_VALUE
         if (upToUserOrdinal >= 0) {
             anchorId = userMessageAnchorId(sessionId, upToUserOrdinal)
             if (anchorId < 0) return -1
+            // includeAnchor：把这条用户消息本身也复制过去 → 锚点取它之后的第一条 id
+            if (includeAnchor) anchorId = anchorId + 1
         }
 
         val oldTitle = listSessions().firstOrNull { it.id == sessionId }?.title ?: "会话"
@@ -1333,38 +1802,80 @@ class SessionRepo(context: Context) {
         try {
             // 列清单与 loadMessages 共用一份常量，避免两处顺序漂移导致复制出错位数据
             val cols = MESSAGE_BODY_COLUMNS
+            // 旧消息 id → 新消息 id 映射，只为把「多版回答」也搬过去（见下面的 answer_variants 段）
+            val idMap = HashMap<Long, Long>()
             // 复用写连接读：事务内的读写走同一连接，口径一致
             // （原先用 readableDatabase，是另一个连接，事务快照与读取可能不同步）
             w.rawQuery(
-                "SELECT $cols FROM messages WHERE session_id=? AND id<? ORDER BY id ASC",
+                "SELECT id, $cols FROM messages WHERE session_id=? AND id<? ORDER BY id ASC",
                 arrayOf(sessionId.toString(), anchorId.toString())
             ).use { c ->
                 while (c.moveToNext()) {
+                    // 0=id，1..17=MESSAGE_BODY_COLUMNS（与 loadMessagesAfter 同一口径）
+                    val oldId = c.getLong(0)
                     val cv = ContentValues().apply {
                         put("session_id", newId)
-                        put("role", c.getString(0))
-                        put("content", c.getString(1))
-                        put("reasoning", c.getString(2))
-                        put("tool_calls", c.getString(3))
-                        put("tool_call_id", c.getString(4))
-                        put("tool_name", c.getString(5))
-                        put("images", c.getString(6))
+                        put("role", c.getString(1))
+                        put("content", c.getString(2))
+                        put("reasoning", c.getString(3))
+                        put("tool_calls", c.getString(4))
+                        put("tool_call_id", c.getString(5))
+                        put("tool_name", c.getString(6))
+                        put("images", c.getString(7))
                         // 附件列别漏：漏了会让分支会话里的图片/文件全部失效
-                        put("files", c.getString(7))
-                        put("ok", c.getInt(8))
-                        put("ms", c.getLong(9))
-                        put("reasoning_ms", c.getLong(10))
-                        put("created_at", System.currentTimeMillis())
+                        put("files", c.getString(8))
+                        put("ok", c.getInt(9))
+                        put("ms", c.getLong(10))
+                        put("reasoning_ms", c.getLong(11))
+                        // v16 追加的两列：模型名与原始时间。时间沿用原值而不是 now()，
+                        // 否则分支里整段历史的时间都变成「分叉那一刻」，时间线全是同一分钟。
+                        put("model", c.getString(12))
+                        // v18 追加的用量列：分支会话里每条回复的 token / 速度也要跟着搬
+                        put("prompt_tokens", c.getInt(14))
+                        put("completion_tokens", c.getInt(15))
+                        put("cached_tokens", c.getInt(16))
+                        put("gen_ms", c.getLong(17))
+                        put("created_at", c.getLong(13))
                     }
-                    w.insert("messages", null, cv)
+                    val newRowId = w.insert("messages", null, cv)
+                    if (newRowId > 0) idMap[oldId] = newRowId
                 }
             }
-            // 分支沿用原会话的模型绑定，否则换个问法就可能悄悄换了模型
+            /*
+             * 多版回答也要一起搬过去。
+             *
+             * 不搬的后果：在原会话里能看到「‹ 1/2 ›」版本条，分叉出来那一条却没有，
+             * 用户从分叉会话切不回去 —— 两个入口做的是同一件事（对比不同答法），
+             * 行为必须一致。备选版挂在提问消息主键上，所以按 idMap 换成新会话的提问主键。
+             */
+            if (idMap.isNotEmpty()) {
+                w.rawQuery(
+                    "SELECT user_msg_id, content, reasoning, model, created_at FROM answer_variants WHERE session_id=?",
+                    arrayOf(sessionId.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val newUserMsgId = idMap[c.getLong(0)] ?: continue
+                        w.execSQL(
+                            """INSERT INTO answer_variants(session_id, user_msg_id, content, reasoning, model, created_at)
+                               VALUES(?,?,?,?,?,?)""",
+                            arrayOf<Any>(
+                                newId, newUserMsgId, c.getString(1) ?: "", c.getString(2) ?: "",
+                                c.getString(3) ?: "", c.getLong(4),
+                            )
+                        )
+                    }
+                }
+            }
+            // 分支沿用原会话的模型绑定与角色绑定，否则换个问法就可能悄悄换了模型/人格
             val prof = sessionModel(sessionId)
-            if (prof.isNotBlank()) {
+            val roleId = sessionCharacter(sessionId)
+            if (prof.isNotBlank() || roleId.isNotBlank()) {
                 w.update(
                     "sessions",
-                    ContentValues().apply { put("model_profile", prof) },
+                    ContentValues().apply {
+                        if (prof.isNotBlank()) put("model_profile", prof)
+                        if (roleId.isNotBlank()) put("character_id", roleId)
+                    },
                     "id=?",
                     arrayOf(newId.toString())
                 )

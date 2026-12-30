@@ -5,7 +5,9 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,18 +22,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +39,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -59,6 +57,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+
+/**
+ * live 通道的轮询间隔。
+ *
+ * 必须明显小于一帧周期（PAGE 档 8fps = 125ms），否则消费端吃不满 daemon 推的帧。
+ * 40ms → 一帧最多晚 40ms 被看到（平均 20ms）。
+ * 代价是每秒 25 次「读 28 字节索引文件」：seq 没变时 liveFrame 直接返回 null，
+ * 不会碰几 MB 的帧缓冲，可以忽略。
+ */
+private const val LIVE_POLL_MS = 40L
 
 /**
  * 虚拟屏页：给用户自己开/关第二块屏幕、往里丢应用、在那块屏幕上点。
@@ -269,21 +277,18 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     /**
      * 预览刷新。
      *
-     * 有 live 通道就走 live（daemon 按 fps 推帧、App 直接读文件），6fps 轮询即可；
-     * live 不可用时退回原来的「每 1.2 秒抓一帧」，保证任何情况下都有画面。
+     * 有 live 通道就走 live（daemon 按 fps 推帧、App 直接读文件）；
+     * live 不可用时退回「每 1.2 秒抓一帧」，保证任何情况下都有画面。
      *
-     * 为什么是 6fps 而不是原先的 10fps：
-     * daemon 的推帧是**同步写闪存**的，本机屏 1440x3168、scale=3 时一帧
-     * 480x1056x4 = 2.0MB。10fps 就是持续 20MB/s 的写入，预览开久了既费电又伤 UFS。
-     * 降到 6fps 后约 12MB/s，肉眼几乎看不出差别（手机界面本身的动画普遍也就 6~8 帧
-     * 的观感需求），但写放大直接砍掉四成。
-     *
-     * scale 保持 3 不动：再降档（scale=4 → 360x792）写入能到 6.7MB/s，但预览框
-     * 高 420dp、在 640dpi 上约 1120px，360 宽的图放大后界面文字会糊得没法用。
-     * 降帧只损失流畅度，降分辨率损失可读性——预览页要看清控件，所以只能降帧。
+     * 档位由 [VdLiveGate.Consumer] 决定，这个页面是 PAGE 档（8fps @ scale=2，
+     * 720x1584）：实测 daemon CPU ~17%，与改前 6fps@scale3 的 ~16% 基本持平，
+     * 换来帧率 +33%、像素 2.25 倍（用户：「开销得保持，流畅度也得保持，清晰度别太差」）。
+     * 静止屏不产帧（OWN_CONTENT_ONLY 下 SurfaceFlinger 不合成）、离开页面即关，
+     * 所以这笔开销只在「画面真在变」时发生。
      *
      * 关键点：live 开启/关闭必须在切屏、切自动刷新、离开页面时都配对执行，
      * 否则 daemon 会一直按帧率往闪存写裸帧，既耗电又伤存储。
+     * 这些配对都由 [VdLiveGate] 的登记表管（acquire/release 成对）。
      */
     LaunchedEffect(info?.displayId, auto) {
         val d = info ?: return@LaunchedEffect
@@ -293,14 +298,27 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             // 走全局闸门：与对话页小窗共用引用计数，避免「小窗放大跳过来」时
             // 旧页关命令后到、把新页刚开的推帧关掉（表现成新页一直等待画面）。
             held = withContext(Dispatchers.IO) {
-                runCatching { VdLiveGate.acquire(rt) }.getOrDefault(false)
+                runCatching { VdLiveGate.acquire(rt, VdLiveGate.Consumer.PAGE) }.getOrDefault(false)
             }
             if (held) {
                 liveSeq = -1L  // 换屏后帧序号重置
                 grab()         // 首帧兜底
+                /*
+                 * 轮询间隔必须**明显小于**一帧周期，不能按「拿到帧才快、没帧就慢」来分档。
+                 *
+                 * PAGE 档 8fps = 125ms 一帧。之前写成 got→60ms / !got→140ms：
+                 *   t=0 拿到帧→睡60 → t=60 没新帧→睡140 → t=200 才读到 125ms 那帧
+                 * 结果消费端被锁在 5fps，daemon 明明推了 8 帧只吃到 5 帧。
+                 * （那段注释里「120ms → 6~7fps」也是同一个坑。）
+                 *
+                 * 现在固定 40ms 查一次：一帧最多晚 40ms 被看到（平均 20ms），
+                 * 8fps 能完整吃掉。代价是每秒 25 次「读 28 字节索引文件」——
+                 * seq 没变时 liveFrame 直接返回 null，不会去碰几 MB 的帧缓冲，
+                 * 所以这笔开销可以忽略（App 进程实测 CPU 2~4%）。
+                 */
                 while (auto) {
-                    val got = grabLive()
-                    delay(if (got) 120L else 180L)
+                    grabLive()
+                    delay(LIVE_POLL_MS)
                 }
             } else {
                 // live 不可用（老 daemon / 文件未就绪）：退回命令轮询
@@ -310,7 +328,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 }
             }
         } finally {
-            if (held) VdLiveGate.release(rt)
+            if (held) VdLiveGate.release(rt, VdLiveGate.Consumer.PAGE)
         }
     }
     // 关推帧统一由 VdLiveGate.release 在 finally 里做；这里不再裸线程 setLive(0)，
@@ -423,16 +441,14 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         JHeader(
             title = "虚拟屏",
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
-                }
-            },
+            subtitle = "独立第二屏 · 不打断主屏",
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleColor = TextMain,
+            leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
                 if (info != null) {
-                    IconButton(onClick = { scope.launch { grab() } }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "刷新画面", tint = TextSub)
-                    }
+                    JIconButton(Icons.Filled.Refresh, "刷新画面") { scope.launch { grab() } }
                 }
             },
         )
@@ -440,11 +456,10 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
             item {
-                JCard {
-                    JCardTitle(if (info == null) "开启虚拟屏" else "虚拟屏运行中")
+                JFlatSection(title = if (info == null) "开启虚拟屏" else "虚拟屏运行中") {
                     JHint(
                         if (info == null) {
                             "开启后系统会多出一块看不见的屏幕。应用在那块屏上跑，" +
@@ -490,17 +505,13 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
 
             if (info != null) {
                 item {
-                    JCard(pad = 10.dp) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            JCardTitle("画面", trailing = {
-                                JChip(
-                                    if (auto) "自动刷新" else "已暂停",
-                                    if (auto) AccentDeep else TextSub,
-                                    if (auto) AccentSoft else CardAlt,
-                                    onClick = { auto = !auto },
-                                )
-                            })
-                        }
+                    JFlatSection(title = "画面", trailing = {
+                        JPill(
+                            if (auto) "自动刷新" else "已暂停",
+                            auto,
+                            { auto = !auto },
+                        )
+                    }) {
                         val shown = bmp
                         /*
                          * 手势用 pointerInput(Unit) + rememberUpdatedState 取最新值。
@@ -516,43 +527,124 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                          */
                         val curBmp = rememberUpdatedState(shown)
                         val curDisplay = rememberUpdatedState(info?.displayId)
+                        val curInfo = rememberUpdatedState(info)
                         val curW = rememberUpdatedState(boxW)
                         val curH = rememberUpdatedState(boxH)
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 180.dp, max = 420.dp)
-                                .background(Color(0xFF14161A), RoundedCornerShape(10.dp))
+                                .background(Color(0xFF14161A), RoundedCornerShape(18.dp))
                                 .onSizeChanged { boxW = it.width; boxH = it.height }
                                 .pointerInput(Unit) {
-                                    detectTapGestures { off ->
-                                        val img = curBmp.value ?: return@detectTapGestures
-                                        val did = curDisplay.value ?: return@detectTapGestures
+                                    /*
+                                     * 手势：点 → tap；按住拖 → swipe。
+                                     *
+                                     * 原来只有 detectTapGestures：手指一动就判成「不是 tap」，
+                                     * 整次手势直接丢掉 —— 所以在预览里滑不动聊天记录。
+                                     * （用户实测：虚拟屏里往下滑没反应，只有点能用。）
+                                     * 这里改成自己接 awaitEachGesture：按下后盯位移，
+                                     * 超过 touchSlop 算拖动（抬手发 swipe），没超过算点（发 tap）。
+                                     *
+                                     * 坐标换算与点击那版同一套：触点 = 框内坐标 →
+                                     * 除以缩放比得图片坐标 → 乘 (屏宽/图宽) 得真实像素。
+                                     * 必须乘回去 —— 1438 之前漏了这步，落点偏到左上角。
+                                     */
+                                    val slop = viewConfiguration.touchSlop
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        val did = curDisplay.value
+                                        val img = curBmp.value
                                         val bw = curW.value
                                         val bh = curH.value
-                                        if (bw <= 0 || bh <= 0) return@detectTapGestures
-                                        // ContentScale.Fit：先算图片在框里的实际绘制区域，再折算成屏幕坐标
-                                        val s = minOf(bw.toFloat() / img.width, bh.toFloat() / img.height)
-                                        val dw = img.width * s
-                                        val dh = img.height * s
-                                        val ox = (bw - dw) / 2f
-                                        val oy = (bh - dh) / 2f
-                                        val px = (off.x - ox) / s
-                                        val py = (off.y - oy) / s
-                                        if (px < 0 || py < 0 || px > img.width || py > img.height) {
-                                            return@detectTapGestures
+                                        if (did == null || img == null || bw <= 0 || bh <= 0) {
+                                            // 还没有画面：这次手势不消费，等它自然收尾
+                                            waitForUpOrCancellation()
+                                            return@awaitEachGesture
                                         }
-                                        val tx = px.toInt()
-                                        val ty = py.toInt()
-                                        scope.launch {
-                                            withContext(Dispatchers.IO) {
-                                                rt.shell(
-                                                    "input -d $did tap $tx $ty",
-                                                    true, 30, null,
-                                                )
+                                        val s = minOf(bw.toFloat() / img.width, bh.toFloat() / img.height)
+                                        val ox = (bw - img.width * s) / 2f
+                                        val oy = (bh - img.height * s) / 2f
+                                        val info0 = curInfo.value
+                                        val realW = info0?.width?.takeIf { it > 0 } ?: img.width
+                                        val realH = info0?.height?.takeIf { it > 0 } ?: img.height
+                                        /**
+                                         * 框内坐标 → 屏上真实像素。
+                                         *
+                                         * [clamp] 区分两种用法：**点击**落在黑边（letterbox）里就该丢弃
+                                         * （返回 null，不然会点到画外）；**拖动**的终点经常滑出图外，
+                                         * 那时要钳到屏内继续滑，不能因为「超出图片」就整条手势不发。
+                                         */
+                                        fun toScreen(o: Offset, clamp: Boolean): Pair<Int, Int>? {
+                                            val px = (o.x - ox) / s
+                                            val py = (o.y - oy) / s
+                                            if (!clamp && (px < 0 || py < 0 || px > img.width || py > img.height)) {
+                                                return null
                                             }
-                                            delay(500)
-                                            grab()
+                                            return (px * realW / img.width).toInt().coerceIn(0, realW - 1) to
+                                                (py * realH / img.height).toInt().coerceIn(0, realH - 1)
+                                        }
+                                        val startPos = down.position
+                                        var lastPos = startPos
+                                        var dragged = false
+                                        var cancelled = false
+                                        var upTime = down.uptimeMillis
+                                        /*
+                                         * 必须把每一次移动 consume 掉，否则外层 LazyColumn
+                                         * 会抢走这条 drag 去滚整个虚拟屏页面 ——
+                                         * 表现就是「在预览上往下滑，虚屏里的聊天记录没动，
+                                         * 页面自己滚了一下」。预览区内的手势归预览。
+                                         */
+                                        down.consume()
+                                        while (true) {
+                                            val ev = awaitPointerEvent()
+                                            val ch = ev.changes.firstOrNull { it.id == down.id }
+                                            /*
+                                             * 指针从 changes 里消失 = 这次手势被系统取消了
+                                             * （屏幕边缘返回手势截走、来电/通知盖上来等）。
+                                             * 必须标 cancelled 并**什么都不发**：
+                                             * 原来这里直接 break，dragged 还是 false，
+                                             * 于是走到 else 分支发了一次 tap ——
+                                             * 用户只是从边缘划了一下，虚屏里却莫名点了一下。
+                                             */
+                                            if (ch == null) {
+                                                cancelled = true
+                                                break
+                                            }
+                                            lastPos = ch.position
+                                            upTime = ch.uptimeMillis
+                                            if (!ch.pressed) break
+                                            ch.consume()
+                                            if (!dragged && (lastPos - startPos).getDistance() > slop) {
+                                                dragged = true
+                                            }
+                                        }
+                                        if (cancelled) return@awaitEachGesture
+                                        if (dragged) {
+                                            val a = toScreen(startPos, clamp = true) ?: return@awaitEachGesture
+                                            val b = toScreen(lastPos, clamp = true) ?: return@awaitEachGesture
+                                            if (a == b) return@awaitEachGesture
+                                            // 时长用真实手势耗时，夹到 80..800ms：
+                                            // 太短系统当成 fling 会滑飞，太长像卡住
+                                            val dur = (upTime - down.uptimeMillis).coerceIn(80L, 800L)
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    rt.shell(
+                                                        "input -d $did swipe ${a.first} ${a.second} " +
+                                                            "${b.first} ${b.second} $dur",
+                                                        true, 30, null,
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            val p = toScreen(startPos, clamp = false) ?: return@awaitEachGesture
+                                            scope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    rt.shell("input -d $did tap ${p.first} ${p.second}", true, 30, null)
+                                                }
+                                                // 不在这里 sleep+grab：live 通道自己会推新帧，
+                                                // 这里再抓一次只会跟推帧抢 ImageReader（表现为掉帧）。
+                                            }
                                         }
                                     }
                                 },
@@ -586,17 +678,19 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                     Text(
                                         "虚拟屏已就绪",
                                         color = Color(0xFFECEEF1),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         "往这块屏启动应用后，画面会显示在这里",
                                         color = Color(0xFF9AA1AA),
-                                        fontSize = 13.sp,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                     Spacer(Modifier.height(10.dp))
-                                    JChip("点右上角刷新可重试", AccentDeep, AccentSoft)
+                                    JStatusChip("点右上角刷新可重试", JChipKind.Ok)
                                 }
                             }
                         }
@@ -608,8 +702,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 }
 
                 item {
-                    JCard(bg = CardAlt) {
-                        JChip("能力说明", AccentDeep, AccentSoft)
+                    JFlatSection(title = "能力说明") {
                         JHint(
                             "这块屏能截图、能读控件树、能按文字或控件 id 精确点击，" +
                                 "主屏的焦点、触控、键盘都不会受影响。"
@@ -621,8 +714,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 // 隔离：禁通知 + 拒音频焦点。
                 // 必须写明「按应用，不按屏幕」——这是 Android 的限制，不是实现偷懒。
                 item {
-                    JCard {
-                        JCardTitle("隔离这个应用")
+                    JFlatSection(title = "隔离这个应用") {
                         var isoOn by remember { mutableStateOf(false) }
                         var isoMsg by remember { mutableStateOf("") }
                         var isoPkg by remember { mutableStateOf("") }
@@ -635,16 +727,12 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                 "不会打断你正在放的歌。"
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
+                            JInput(
                                 value = isoPkg,
-                                onValueChange = { isoPkg = it.trim() },
+                                onChange = { isoPkg = it.trim() },
                                 singleLine = true,
-                                placeholder = { Text("包名，如 com.tencent.mm", fontSize = 13.sp, color = TextDim) },
+                                placeholder = "包名，如 com.tencent.mm",
                                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Accent,
-                                    unfocusedBorderColor = Line,
-                                ),
                                 modifier = Modifier.weight(1f),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -691,8 +779,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 // 比例无级调节：按真机比例起步，拖动即可改变这块屏的分辨率。
                 // 走 VirtualDisplay.resize，屏上的应用不会被关掉（这点比销毁重建强）。
                 item {
-                    JCard {
-                        JCardTitle("画面比例")
+                    JFlatSection(title = "画面比例") {
                         JHint("拖动即改分辨率，比例跟着变；屏上正在跑的应用不会被打断。")
                         var scale by remember(info!!.width) { mutableStateOf(info!!.width.toFloat()) }
                         val real = remember { realScreen() }
@@ -723,8 +810,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                 }
             } else {
                 item {
-                    JCard(bg = CardAlt) {
-                        JChip("提醒", TextSub, Card)
+                    JFlatSection(title = "提醒") {
                         JHint(
                             "关闭虚拟屏时会先把那块屏上的任务清掉再销毁。" +
                                 "否则系统会把那些任务搬到主屏，你正在用的界面会被突然顶掉。"
@@ -737,21 +823,18 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
 
     if (pickerOpen) {
         var query by remember { mutableStateOf("") }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { pickerOpen = false },
-            title = { Text("选一个应用丢进虚拟屏", fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            containerColor = Card,
+            title = { Text("选一个应用丢进虚拟屏", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column {
-                    OutlinedTextField(
+                    JInput(
                         value = query,
-                        onValueChange = { query = it },
+                        onChange = { query = it },
                         singleLine = true,
-                        placeholder = { Text("搜应用名或包名", fontSize = 13.sp, color = TextDim) },
+                        placeholder = "搜应用名或包名",
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Accent,
-                            unfocusedBorderColor = Line,
-                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -766,26 +849,27 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         // 每一项都必须是可点的整行：之前只画了文字没挂 clickable，
                         // 点上去毫无反应，等于这个弹窗只能看不能用。
-                        items(hit) { (label, pkg) ->
+                        itemsIndexed(hit) { i, (label, pkg) ->
+                            if (i > 0) JDivider(Modifier.padding(start = 2.dp))
                             Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .clickable { launchPkg(pkg) }
-                                    .padding(vertical = 10.dp),
+                                    .padding(vertical = 12.dp),
                             ) {
                                 Text(
                                     label,
                                     color = TextMain,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Normal,
                                 )
-                                JMonoHint(pkg, singleLine = true)
+                                JMonoHint(pkg, modifier = Modifier.padding(top = 3.dp))
                             }
                         }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { pickerOpen = false }) { Text("取消") } },
+            confirmButton = { JDialogTextButton(onClick = { pickerOpen = false }) { Text("取消") } },
         )
     }
 }

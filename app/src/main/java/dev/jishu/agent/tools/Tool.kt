@@ -22,6 +22,16 @@ interface Tool {
 
     /** 同一工具不同参数风险不同（例如 sh 带 root=true 就该升级审批）。 */
     fun riskFor(args: JSONObject): Risk = spec.risk
+
+    /**
+     * 工具返回的文本是否算成功。
+     *
+     * 默认 true：绝大多数工具失败时抛异常，由 ToolRegistry 统一记成失败；
+     * 但 sh / build_apk / sysctl 这类需要把完整输出（退出码、日志）交回模型的工具，
+     * 失败时只写在文本里而不抛异常——它们必须覆盖这里，否则失败会被当成成功，
+     * 导致 FAIL_HINT 不追加、同参连败闸门与监督器的 STUCK / BUILD_FAIL 全部失灵。
+     */
+    fun successOf(output: String): Boolean = true
 }
 
 // ---------- JSON Schema 小 DSL ----------
@@ -142,7 +152,8 @@ class ToolRegistry(tools: List<Tool>) {
         } catch (e: Exception) {
             return spill(callId, name, rt, false, "错误：工具执行异常 ${e.javaClass.simpleName}: ${e.message}")
         }
-        return spill(callId, name, rt, true, out)
+        val ok = safe("tool.success:$name", true) { tool.successOf(out) }
+        return spill(callId, name, rt, ok, out)
     }
 
     /**

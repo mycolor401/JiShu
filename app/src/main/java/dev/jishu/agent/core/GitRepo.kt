@@ -162,6 +162,10 @@ class GitRepo(private val nativeLibDir: String) {
     fun logSince(rt: ToolRuntime, mainRepo: String, branch: String): ShellOutcome =
         run(rt, mainRepo, "log --oneline main.." + ProotEnv.sq(branch), 60)
 
+    /** 分支相对 main 的逐行改动（unified diff，关闭颜色转义，供 DiffView 解析）。 */
+    fun diff(rt: ToolRuntime, mainRepo: String, branch: String): ShellOutcome =
+        run(rt, mainRepo, "diff --no-color main..." + ProotEnv.sq(branch), 120)
+
     /** 当前冲突文件列表(diff --name-only --diff-filter=U)，无冲突时 stdout 为空。 */
     fun conflictFiles(rt: ToolRuntime, mainRepo: String): ShellOutcome =
         run(rt, mainRepo, "diff --name-only --diff-filter=U", 30)

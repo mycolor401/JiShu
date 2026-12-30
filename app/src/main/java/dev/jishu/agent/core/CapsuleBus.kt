@@ -86,6 +86,14 @@ object CapsuleBus {
     @Volatile
     private var state = State()
 
+    /**
+     * 读-改-写互斥锁：并行工具在不同线程同时 push/finish/update，
+     * 不加锁会互相覆盖（丢步骤），甚至在 end() 之后把已结束的胶囊写活。
+     * 所有状态变更入口都走它；监听回调只 post 到主线程、不在锁内执行，不会死锁。
+     * synchronized 可重入，ensureStep 内部调 pushStep 没问题。
+     */
+    private val lock = Any()
+
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<Listener>()
 
     @Volatile
@@ -119,7 +127,7 @@ object CapsuleBus {
      *
      * @param steps 初始步骤（通常是一条「思考中」）；不传就是空列表，等 [pushStep] 往上加
      */
-    fun begin(title: String, detail: String = "", steps: List<Step> = emptyList()) {
+    fun begin(title: String, detail: String = "", steps: List<Step> = emptyList()): Unit = synchronized(lock) {
         publish(
             State(
                 title = title,
@@ -137,7 +145,7 @@ object CapsuleBus {
      *
      * @param progress 0..1 的确定性进度；传 -1 表示不确定（转圈）
      */
-    fun update(title: String? = null, detail: String? = null, progress: Float? = null) {
+    fun update(title: String? = null, detail: String? = null, progress: Float? = null): Unit = synchronized(lock) {
         val cur = state
         if (!cur.busy) return
         publish(
@@ -157,7 +165,7 @@ object CapsuleBus {
      * 专给「思考中」这类可重复出现的阶段用：AgentEvent.Progress 在每一轮的循环头
      * 都会推一次，直接 pushStep 会在卡片上堆出一排「思考中」。
      */
-    fun ensureStep(name: String, detail: String = "") {
+    fun ensureStep(name: String, detail: String = ""): Unit = synchronized(lock) {
         val cur = state
         if (!cur.busy) return
         val last = cur.steps.lastOrNull()
@@ -166,7 +174,7 @@ object CapsuleBus {
     }
 
     /** 追加一条「进行中」步骤（如某个工具开始执行）。 */
-    fun pushStep(name: String, detail: String = "") {
+    fun pushStep(name: String, detail: String = ""): Unit = synchronized(lock) {
         val cur = state
         if (!cur.busy) return
         val step = Step(
@@ -190,7 +198,7 @@ object CapsuleBus {
      * 漏收尾由 [publish] 里的 closeRunningSteps 统一兜，那里是回合边界，
      * 语义明确，不会错标名字。
      */
-    fun finishStep(name: String, ok: Boolean = true, detail: String? = null) {
+    fun finishStep(name: String, ok: Boolean = true, detail: String? = null): Unit = synchronized(lock) {
         val cur = state
         if (!cur.busy || cur.steps.isEmpty()) return
         val idx = cur.steps.indexOfLast { it.state == Step.RUNNING && it.name == name }
@@ -223,7 +231,7 @@ object CapsuleBus {
      *
      * @return true 表示找到并改了；false 表示没有这条步骤（调用方自行决定是否 pushStep）
      */
-    fun updateStepDetail(name: String, detail: String): Boolean {
+    fun updateStepDetail(name: String, detail: String): Boolean = synchronized(lock) {
         val cur = state
         if (!cur.busy || cur.steps.isEmpty()) return false
         val idx = cur.steps.indexOfLast { it.state == Step.RUNNING && it.name == name }
@@ -242,7 +250,7 @@ object CapsuleBus {
      * 只给**串行**阶段流用（生图/生视频的 提交 → 等待 → 下载）。
      * 并行批次（多个工具同时跑）不能用它——那会把别人的进行中一并误标为完成。
      */
-    fun advanceStep(name: String, detail: String = "") {
+    fun advanceStep(name: String, detail: String = ""): Unit = synchronized(lock) {
         val cur = state
         if (!cur.busy) return
         val now = System.currentTimeMillis()
@@ -263,7 +271,7 @@ object CapsuleBus {
     }
 
     /** 计数器：token 估算值与已执行工具数。任一为 null 表示不更新该项。 */
-    fun setCounters(tokens: Int? = null, tools: Int? = null) {
+    fun setCounters(tokens: Int? = null, tools: Int? = null): Unit = synchronized(lock) {
         val cur = state
         if (!cur.busy) return
         if (tokens == cur.tokens && tools == cur.tools) return
@@ -271,7 +279,7 @@ object CapsuleBus {
     }
 
     /** 一轮任务结束：立刻通知渲染侧收胶囊 / 复位通知。 */
-    fun end() {
+    fun end(): Unit = synchronized(lock) {
         publish(State())
     }
 
@@ -302,6 +310,7 @@ object CapsuleBus {
 
     fun isForeground(): Boolean = foreground
 
+    /** 只在 [lock] 内调用（各变更入口已加锁）。 */
     private fun publish(s: State) {
         // 回合结束前把挂着的 RUNNING 步骤收掉：卡片上永远不该停在一个永远不会变绿的圈
         val out = if (s.busy) s else s.copy(steps = closeRunningSteps(state))

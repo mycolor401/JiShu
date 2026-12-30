@@ -12,10 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,13 +87,19 @@ fun UpdateAnnounceDialog(state: AppState) {
     // 若直接以它做可见性条件，弹窗会在用户点「知道了」的瞬间消失（看不出点没点动）。
     var visible by remember {
         mutableStateOf(
-            Changelog.shouldAnnounceCode(code, state.prefs.lastSeenCode) &&
-                (auto != null || Changelog.forVersion(verName) != null)
+            Changelog.shouldAnnounceCode(code, state.prefs.lastSeenCode) && auto != null
         )
     }
     if (!visible) return
-    // 优先用构建期公告（更贴近这次真实改动）；没有才回退手写的 releases 列表
-    val note = auto?.toReleaseNote(verName) ?: Changelog.forVersion(verName) ?: return
+    /*
+     * 只认构建期公告，不再回退手写 releases 列表。
+     * 之前的回退是个真 bug：versionCode 每次出包自增，而手写列表停在 1.2.8——
+     * 任何一个没写 changelog-draft 的新包都会把 1.2.8 的旧公告重新弹出来，
+     * 用户看到的就是「更新了个寂寞，公告还是上上版的评测报告」。
+     * 本次构建没有公告（auto == null）就不弹，宁缺毋滥。
+     * 设置页的手动「查看更新公告」入口仍保留回退（那是用户主动要看，给旧的也比空白强）。
+     */
+    val note = auto?.toReleaseNote(verName) ?: return
     ChangelogDialog(
         note = note,
         onDismiss = {
@@ -134,12 +138,12 @@ fun ChangelogGroups(
     ) {
         groups.forEach { g ->
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Surface(shape = RoundedCornerShape(8.dp), color = AccentSoft) {
+                Surface(shape = RoundedCornerShape(8.dp), color = Line) {
                     Text(
                         g.name,
-                        color = AccentDeep,
+                        color = TextSub,
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                     )
                 }
@@ -169,7 +173,7 @@ fun ChangelogDialog(
     onDismiss: () -> Unit,
     onOpenRepo: (() -> Unit)? = null,
 ) {
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -179,14 +183,19 @@ fun ChangelogDialog(
                     Text(
                         "更新公告",
                         color = TextMain,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Normal,
                     )
+                    // 版本号取自变更记录的 tag，可能很长：占剩余宽并单行省略，
+                    // 与 UpdateUi 的新版弹窗保持一致，避免把标题挤成竖排。
                     Text(
                         "  v${note.version}",
-                        color = AccentDeep,
+                        color = TextSub,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 Text(
@@ -205,13 +214,13 @@ fun ChangelogDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            JDialogTextButton(onClick = onDismiss) {
                 Text("知道了", color = AccentDeep, fontSize = 13.sp)
             }
         },
         dismissButton = if (onOpenRepo != null) {
             {
-                TextButton(onClick = onOpenRepo) {
+                JDialogTextButton(onClick = onOpenRepo) {
                     Text("去仓库看看", color = TextSub, fontSize = 13.sp)
                 }
             }

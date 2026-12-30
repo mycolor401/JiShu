@@ -87,7 +87,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != overlayDisplayId) return
-            main.post { if (root?.parent != null && refreshScreen() && shouldShow()) relayoutNow() }
+            // 隐藏时也要刷新几何：旋转/折叠多半发生在胶囊不在屏上时，
+            // 只在可见时刷新，下次 show() 会拿旧 screen 尺寸/挖孔排版。
+            main.post {
+                val changed = refreshScreen()
+                if (changed && root?.parent != null && shouldShow()) relayoutNow()
+            }
         }
     }
 
@@ -96,6 +101,14 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var pillIcon: TextView? = null
     private var pillText: TextView? = null
     private var pillTime: TextView? = null
+
+    /**
+     * 贴岛时把左翼补到与右翼（计时）等宽的空白（放在图标之后、隔离区之前）。
+     *
+     * 右翼是固定字宽的计时，左翼只剩一个 16dp 图标；不等宽的话隔离区会被推偏、
+     * 胶囊看着不以挖孔为中心。补成对称翼之后胶囊中心 = 孔心。
+     */
+    private var pillLeftPad: View? = null
 
     /** 圆点形态：只有一颗球，里面一个字符 */
     private var dotBox: LinearLayout? = null
@@ -200,8 +213,20 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private var lastTime = ""
     private var lastSteps: List<CapsuleBus.Step> = emptyList()
 
+    /**
+     * 秒表是否已经排进消息队列。
+     *
+     * **必须记这个标志**：旧代码在每次 onState 里都 `removeCallbacks(ticker)` +
+     * `postDelayed(ticker, 1000)`——流式输出时状态事件每 40ms 来一次（setCounters），
+     * 于是这个 1 秒的定时器永远被重排、永远轮不到执行，右侧时间就「不实时」了
+     * （停在最后一次 show() 写下的那个数字）。
+     * 改成「已排就不再重排」，只有 ticker 自己跑完才重新排下一次。
+     */
+    private var tickScheduled = false
+
     private val ticker = object : Runnable {
         override fun run() {
+            tickScheduled = false
             val s = lastState
             if (!s.active) return
             // 每秒只动「时间」这一个 TextView：早先这里调的是 show()，
@@ -216,8 +241,8 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 }
                 FORM_PILL -> {
                     pillTime?.text = txt
-                    // 秒表从 9s 变 10s 会让翼宽变，贴岛态要重新量一次；
-                    // 只在没有动画、没在拖、没在隐藏时做，避免和形变互相踩。
+                    lastTime = txt
+                    // 计时宽度是固定预留的，跳秒不会改几何；这里只在真变了时补一次量。
                     if (morph == null && root?.parent != null && !dragging && !hiding) {
                         val c = ctx
                         if (c != null) {
@@ -229,8 +254,29 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 // 圆点形态不显示时间：32dp 里塞秒表会挤成一团，它就是个「还在跑」的信号
                 else -> Unit
             }
-            main.postDelayed(this, 1000)
+            scheduleTick()
         }
+    }
+
+    /**
+     * 排下一次跳秒。
+     *
+     * 对齐到整秒边界（差 1000 - (已过毫秒 % 1000)）而不是无脑 1000ms：
+     * 否则刷新时刻会一点点漂，遇到状态事件密集时还会出现「同一秒跳两次」的抖动。
+     */
+    private fun scheduleTick() {
+        if (tickScheduled) return
+        val s = lastState
+        if (!s.active) return
+        val ms = (System.currentTimeMillis() - s.startedAt).coerceAtLeast(0)
+        val delay = (1000 - (ms % 1000)).coerceIn(50, 1000)
+        tickScheduled = true
+        main.postDelayed(ticker, delay)
+    }
+
+    private fun cancelTick() {
+        tickScheduled = false
+        main.removeCallbacks(ticker)
     }
 
     /** 进程启动时调一次：注册监听 + 起 WindowManager 引用。重复调用安全。 */
@@ -282,11 +328,11 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 // 应用在前台时胶囊本该完全不可见，但状态事件仍会持续来（每轮进度、每个工具），
                 // 早先这里每次都跑一遍完整 show()，等于在前台白干一堆无用的 UI 计算。
                 if (root?.parent != null) hide()
-                main.removeCallbacks(ticker)
+                cancelTick()
                 return@post
             }
 
-            // 内容没变（例如同一工具的重复 update）就只走一次轻量刷新
+            // 内容没变（例如同一工具的重复 update）就只走一次轻量刷新。
             val unchanged = prev.title == s.title &&
                 prev.detail == s.detail &&
                 prev.progress == s.progress &&
@@ -297,15 +343,13 @@ object CapsuleOverlay : CapsuleBus.Listener {
                 // 计数（token / 工具数）单独变化时不值得整卡重排，
                 // 只重算底栏那一行文字就够了。
                 if (prev.tokens != s.tokens || prev.tools != s.tools) refreshStat(s)
-                // 仍要保证计时器活着，但不必重建任何文案
-                main.removeCallbacks(ticker)
-                main.postDelayed(ticker, 1000)
+                // 计时器已在排就不重排（重排会把整秒定时器无限推后，时间就不走了）
+                scheduleTick()
                 return@post
             }
 
             show(s)
-            main.removeCallbacks(ticker)
-            main.postDelayed(ticker, 1000)
+            scheduleTick()
         }
     }
 
@@ -337,6 +381,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val c = ctx ?: return
         if (wm == null) return
         if (!canDraw()) return
+        // 重新上屏前对齐一次几何，兜住隐藏期间漏掉的旋转/折叠事件；
+        // 已在屏上时不刷（状态回调很密，refreshScreen 要读 metrics）。
+        if (root?.parent == null) refreshScreen()
 
         val v = root ?: build(c).also { root = it }
 
@@ -361,6 +408,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
             cardIcon?.text = glyph
             // 圆点里也放同一个字形：用户缩放形态时看到的是同一件事，只是大小不同
             dotIcon?.text = glyph
+            // 收起态胶囊的图标也随工具变（跑命令 ⌘ / 生图 图 / 编译 建 …）：
+            // 之前只有卡片和圆点换字形，胶囊永远停在「枢」，等于把最有用的一格浪费了。
+            pillIcon?.text = glyph
         }
         val detailText = detailOf(s)
         if (detailText != lastDetail) {
@@ -427,7 +477,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
             }
             .start()
         stopPulse()
-        main.removeCallbacks(ticker)
+        // 走 cancelTick：它会把 tickScheduled 一起复位，否则隐藏后再显示会误以为
+        // 「定时器还排着」而不再重排，时间就永远停住。
+        cancelTick()
     }
 
     /**
@@ -514,6 +566,15 @@ object CapsuleOverlay : CapsuleBus.Listener {
         pillRow?.visibility = if (form == FORM_PILL) View.VISIBLE else View.GONE
         cardBox?.visibility = if (form == FORM_CARD) View.VISIBLE else View.GONE
         dotBox?.visibility = if (form == FORM_DOT) View.VISIBLE else View.GONE
+        /*
+         * 胶囊形态不再显示任务标题（用户明确要求：黑胶囊只留「左图标 + 右时间」）。
+         *
+         * 原来「图标 + 跑命令… + 26m3s」三段挤在状态栏中间，字数一多就撞系统图标，
+         * 还得靠 configurePill 里那套「左翼右翼各自量宽、超宽先压标题」兜底。
+         * 标题在卡片形态里是完整显示的，胶囊缩到最小时没必要再重复一份截断版。
+         * 这里统一 GONE，由 configurePill 按「只有图标 + 计时」重算几何。
+         */
+        pillText?.visibility = View.GONE
         // 圆点在贴岛态缩到 26dp，字体与内边距必须一起缩，否则字被裁掉。
         if (form == FORM_DOT) {
             val d = dotDiameter(c)
@@ -604,6 +665,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
         // 视图的 context 与目标 WindowManager 必须同源：换宿主就整棵树重建，
         // 把一个 A 上下文 inflate 的 View 塞进 B 上下文的 WM 属于越界行为。
         root = null
+        // stepRows 指向旧树的行：不清的话 build() 往后追加新行，
+        // renderSteps 按下标写进已脱离窗口的旧行，新卡片步骤流永远空白。
+        stepRows.clear()
         boxGeometry = null
         lastTitle = ""
         lastDetail = ""
@@ -691,16 +755,23 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val docked = isDockedPill()
         pillGeometryTitle = lastState.title
 
+        /*
+         * 胶囊形态**不显示标题**（用户明确要求：黑胶囊只留「左图标 + 右时间」）。
+         *
+         * 「第N轮」小字也一起撤掉了（用户选的是「收短」方案 B）：那三个字占了
+         * 左翼 23.6dp，是整颗胶囊里最粗的一块可省重量。轮次在展开卡片里仍然写着。
+         */
+        title.visibility = View.GONE
+        title.layoutParams = LinearLayout.LayoutParams(0, 0)
+
         if (!docked) {
-            title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            title.setPadding(dp(c, 7), 0, 0, 0)
             icon.layoutParams = LinearLayout.LayoutParams(dp(c, 22), dp(c, 22))
-            title.layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             time.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             time.gravity = Gravity.CENTER_VERTICAL
             time.setPadding(dp(c, 6), 0, dp(c, 2), 0)
+            pillLeftPad?.visibility = View.GONE
+            pillLeftPad?.layoutParams = LinearLayout.LayoutParams(0, 1)
             pillGap?.visibility = View.GONE
             pillGap?.layoutParams = LinearLayout.LayoutParams(0, 1)
             row.layoutParams = LinearLayout.LayoutParams(
@@ -710,45 +781,42 @@ object CapsuleOverlay : CapsuleBus.Listener {
         }
 
         val hole = screen.centeredHole() ?: return
-        /*
-         * 贴岛宽度算法（上一版这里把胶囊撑得太长，根因是「对称翼」）。
-         *
-         * 上一版：wing = max(左内容, 右内容)，两侧各用 wing。
-         * 取 max 等于把较宽那侧的宽度复制到较窄那侧，多出来的宽度恒等于
-         * 「左右内容宽度差」——纯粹白拉长一颗胶囊，没有任何信息价值。
-         *
-         * 现在左右各用**自己的真实宽度**，中间隔离区 = 孔宽 + 一点余量。
-         * 相对对称写法省下的量可以精确写出来，不是估算：
-         *   对称：outer×2 + 2×max(L,R) + gap
-         *   现在：outer×2 + L + R + gap
-         *   差值：2×max(L,R) − (L+R) = |L−R|
-         * 这个恒等式在 CapsuleGeometryTest 里有断言。
-         * 再用 anchorInBox 把隔离区中点对准孔心，所以左右不等宽也不会压到镜头。
-         */
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        title.setPadding(dp(c, 3), 0, 0, 0)
-        icon.layoutParams = LinearLayout.LayoutParams(dp(c, 16), dp(c, 16))
+        val iconSize = dp(c, 16)
+        icon.layoutParams = LinearLayout.LayoutParams(iconSize, iconSize)
 
-        val gap = hole.width + dp(c, 6)
-        val outer = dp(c, 5)
-        val iconBox = dp(c, 16) + dp(c, 3)
         // 计时按固定字宽留白：真按当前文字量，「9s → 10s」会让整颗胶囊右移一下。
         val timeW = time.paint.measureText("88m88s").toInt().coerceAtLeast(dp(c, 18)) + dp(c, 2)
-        val maxTotal = (screen.width * .58f).toInt()
-        var titleW = title.paint.measureText(title.text.toString()).toInt().coerceAtLeast(dp(c, 12))
-        // 超宽就先压标题，压到下限仍超就让它自己省略号，绝不整体溢出到系统图标上。
-        val budget = (maxTotal - outer * 2 - gap - timeW - iconBox).coerceAtLeast(dp(c, 12))
-        if (titleW > budget) titleW = budget
-
-        title.layoutParams = LinearLayout.LayoutParams(titleW, LinearLayout.LayoutParams.WRAP_CONTENT)
         time.layoutParams = LinearLayout.LayoutParams(timeW, LinearLayout.LayoutParams.WRAP_CONTENT)
         time.gravity = Gravity.END or Gravity.CENTER_VERTICAL
         time.setPadding(0, 0, dp(c, 2), 0)
+
+        /*
+         * **对称翼**：左右两翼补成等宽，挖孔就落在正中（胶囊中心 = 孔心）。
+         *
+         * 左翼 = 图标 + 左补白，右翼 = 计时；两边都补到 max(iconSize, timeW)。
+         * 现在左翼只有 16dp 图标，右翼是 30dp 上下的计时，所以左补白补的是
+         * 那段差额——它不吃长度（长度由「较大的那一翼」决定），只是把图标顶到左缘。
+         *
+         * 收短的三处改动（方案 B，1407）：
+         *  1. 撤掉「第N轮」小字 → 左翼自然宽从 39.6dp 降到 16dp（净省约 11dp）
+         *  2. 隔离区余量 6 → 3（系统给的 cutout 保守矩形本就比镜头大一圈）
+         *  3. 外距 5 → 4；计时字号 11sp → 10sp
+         * 合计 114.2dp → 约 92dp，短了约 19%。
+         */
+        val gap = hole.width + dp(c, 3)
+        val outer = dp(c, 4)
+        // 排布算式交给纯函数（CapsuleGeometry.dockedPill）：翼宽、总长、隔离区中点三处
+        // 只算一次，单测能直接断言「收短了多少」而不是靠眼看截图。
+        val layout = CapsuleGeometry.dockedPill(iconSize, timeW, gap, outer)
+        val leftPad = (layout.wing - iconSize).coerceAtLeast(0)
+        pillLeftPad?.visibility = if (leftPad > 0) View.VISIBLE else View.GONE
+        pillLeftPad?.layoutParams = LinearLayout.LayoutParams(leftPad, 1)
         pillGap?.visibility = View.VISIBLE
         pillGap?.layoutParams = LinearLayout.LayoutParams(gap, 1)
         row.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(c, 22))
         root?.setPadding(outer, dp(c, 4), outer, dp(c, 4))
-        dockedAnchor = outer + iconBox + titleW + gap / 2
+        // 隔离区中点（相对盒子左边）；与 CapsuleGeometry.target 的 anchorInBox 对齐
+        dockedAnchor = layout.anchor
     }
 
     /** 用一次精确 measure 拿到目标几何，不让 WRAP_CONTENT 窗口参与动画插值。 */
@@ -944,6 +1012,10 @@ object CapsuleOverlay : CapsuleBus.Listener {
         applyBox(measureTarget(c))
     }
 
+    /** 已挂的 touch region 监听与其 observer：重挂窗口时先摘旧的，只增不减会叠一串重复计算 */
+    private var touchRegionObserver: android.view.ViewTreeObserver? = null
+    private var touchRegionListener: Any? = null
+
     /**
      * 把触摸区域收紧到圆角轮廓，并把挖孔矩形挖穿（让手指在镜头处落回系统）。
      *
@@ -954,6 +1026,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private fun installTouchRegion(v: View) {
         runCatching {
             val observer = v.viewTreeObserver
+            if (observer === touchRegionObserver && touchRegionListener != null) return@runCatching
             val listenerType = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
             val infoType = Class.forName("android.view.ViewTreeObserver\$InternalInsetsInfo")
             val regionField = infoType.getField("touchableRegion")
@@ -994,7 +1067,18 @@ object CapsuleOverlay : CapsuleBus.Listener {
                     else -> null
                 }
             }
+            // 换了 observer（重挂窗口/换宿主）先把旧监听摘掉，再挂新的
+            val oldObserver = touchRegionObserver
+            val oldListener = touchRegionListener
+            if (oldObserver != null && oldListener != null) {
+                runCatching {
+                    oldObserver.javaClass.getMethod("removeOnComputeInternalInsetsListener", listenerType)
+                        .invoke(oldObserver, oldListener)
+                }
+            }
             observer.javaClass.getMethod("addOnComputeInternalInsetsListener", listenerType).invoke(observer, listener)
+            touchRegionObserver = observer
+            touchRegionListener = listener
         }.onFailure { Safe.warn("capsule.input.region.fallback", it) }
     }
 
@@ -1152,6 +1236,16 @@ object CapsuleOverlay : CapsuleBus.Listener {
             )
         }
         pillRow!!.addView(pillText)
+
+        /*
+         * 左翼补白：把左翼（图标）补到与右翼（计时）等宽，
+         * 隔离区才落在正中。放在图标之后、隔离区之前。
+         */
+        pillLeftPad = View(c).apply {
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(0, 1)
+        }
+        pillRow!!.addView(pillLeftPad)
         // 贴岛时中间这块宽度 = 挖孔宽度 + 余量，把镜头彻底让出来（左翼|空|右翼）。
         pillGap = View(c).apply {
             visibility = View.GONE
@@ -1161,7 +1255,8 @@ object CapsuleOverlay : CapsuleBus.Listener {
 
         pillTime = TextView(c).apply {
             setTextColor(COLOR_ACCENT)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            // 11sp → 10sp：计时是右翼唯一的宽度来源，字号小一档整颗胶囊就短一档（方案 B）
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setPadding(dp(c, 6), 0, dp(c, 2), 0)
             text = "0s"
         }
@@ -1301,6 +1396,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(c, 10), 0, 0)
         }
+        stepRows.clear()
         for (i in 0 until MAX_VISIBLE_STEPS) {
             val row = buildStepRow(c)
             stepRows.add(row)
@@ -1587,11 +1683,16 @@ object CapsuleOverlay : CapsuleBus.Listener {
      * （理由见文件末尾「为什么不再呼吸」）。
      */
     private fun renderProgress(s: CapsuleBus.State) {
-        // 进度交给 PanelDrawable 自己画：它知道自己的 bounds，不需要外部算宽度，
-        // 也没有「读 root.width 拿到上一帧值」的时序问题。
-        // 展开态它自己会跳过不画（卡片里已有步骤流和百分比，再画一根条是重复信息）。
-        // 圆点也不画：32dp 的圆里横贯一条进度线会把它切成两半，看着像坏图。
-        panelDrawable?.setProgress(if (form == FORM_DOT) -1f else s.progress)
+        /*
+         * 胶囊形态不再画底部进度线（用户明确要求去掉那条横线）。
+         *
+         * 原来它是画在 PanelDrawable 上的：32dp 高的黑胶囊底边内缩 10dp 一条 2dp 色条，
+         * 在贴岛态几乎贴着系统状态栏的圆弧走，和胶囊自己的圆角搅在一起；
+         * 而且「进度」在这颗黑胶囊里没有任何刻度参照，看着像一条装饰线。
+         * 进度信息在卡片形态里有步骤流与百分比，足够。
+         * 这里统一传 -1（PanelDrawable 约定 -1 表示不画）。
+         */
+        panelDrawable?.setProgress(-1f)
     }
 
     /** 底栏统计：「3/5 步 · 8.3k tok」。没数据就不显示，别占位。 */
@@ -1652,14 +1753,23 @@ object CapsuleOverlay : CapsuleBus.Listener {
         return if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
     }
 
-    /** 收起态图标跟着在做的事变，一眼能看出是在跑命令还是生图。 */
+    /**
+     * 图标跟着在做的事变，一眼能看出是在跑命令还是生图。
+     *
+     * 现在收起态的胶囊也吃这个字形（以前只有卡片和圆点换），所以
+     * 「读写文件 / 上网 / 记进度」这些高频工具也得有对应字，
+     * 否则跑它们时胶囊图标还是「枢」，等于没变。
+     */
     private fun iconOf(title: String): String = when {
         title.contains("生图") -> "图"
         title.contains("生视频") -> "影"
         title.contains("命令") -> "⌘"
         title.contains("编译") -> "建"
         title.contains("界面") -> "点"
+        title.contains("读写") -> "读"
+        title.contains("上网") -> "网"
         title.contains("专家") -> "派"
+        title.contains("进度") -> "记"
         else -> "枢"
     }
 

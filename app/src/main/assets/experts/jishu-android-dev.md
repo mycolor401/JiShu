@@ -102,7 +102,8 @@ ls /opt/android-sdk /opt/gradle      # SDK 与 Gradle 都在 /opt 下，不在 $
   ```sh
   /data/user/0/dev.jishu.agent/files/run_build.sh :app:testReleaseUnitTest
   ```
-- 结果在 `app/build/test-results/testReleaseUnitTest/*.xml`，可统计 tests/failures/errors。
+- 结果在 `/root/build-cache/app/test-results/testReleaseUnitTest/*.xml`（1429 起 `app/build`
+  已重定向到容器内，/sdcard 是 FUSE 写它慢；`JISHU_BUILD_DIR` 可覆盖），可统计 tests/failures/errors。
 - **本项目约定（硬约束）**：`assembleDebug` / `assembleRelease` 已被配置成**先跑单测**，
   测试不过直接中断构建。所以出包前不必单独跑一遍，但改了纯逻辑要先自己确认用例覆盖到了。
 - 测试失败先看是不是断言写错、环境没打桩，再怀疑产品代码。

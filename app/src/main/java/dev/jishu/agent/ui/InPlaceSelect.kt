@@ -23,6 +23,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -55,9 +56,10 @@ fun InPlaceSelect(
     val body = remember(text) {
         text.replace("**", "").replace("`", "").replace("~~", "")
     }
-    val bgColor = if (user) 0xFF00A870.toInt() else 0xFFFFFFFF.toInt()
-    val fgColor = if (user) 0xFFFFFFFF.toInt() else 0xFF16181D.toInt()
-    val highlight = if (user) 0x66FFFFFF.toInt() else 0x330096FF
+    // 与对话页气泡同一套中性色：白底 + 主文字，不再硬编码旧版绿气泡
+    val bgColor = Card.toArgb()
+    val fgColor = TextMain.toArgb()
+    val highlight = 0x330096FF
     val padH = with(d) { 15.dp.toPx() }.roundToInt()
     val padV = with(d) { (if (user) 11.dp else 13.dp).toPx() }.roundToInt()
 
@@ -157,7 +159,7 @@ fun InPlaceSelect(
 private fun ToolItem(label: String, onClick: () -> Unit) {
     Text(
         label,
-        color = Color.White,
+        color = TextMain,
         fontSize = 13.sp,
         modifier = Modifier
             .clickable(onClick = onClick)

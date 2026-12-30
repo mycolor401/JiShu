@@ -97,6 +97,10 @@ object Perms {
     fun calendarOn(ctx: Context): Boolean =
         ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
 
+    /** 麦克风（语音输入）：dangerous 权限，只能走运行时弹窗 */
+    fun micOn(ctx: Context): Boolean =
+        ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
     /** 应用使用统计：appops 型，设置页里单独授权 */
     fun usageOn(ctx: Context): Boolean = runCatching {
         val am = ctx.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
@@ -202,6 +206,14 @@ object Perms {
                 required = false,
                 priority = 9,
             ),
+            PermState(
+                key = "mic",
+                title = "麦克风（语音输入）",
+                desc = "对话页语音输入录音；不开时只能用键盘打字（API 转写与系统识别都需要）",
+                granted = micOn(ctx),
+                required = false,
+                priority = 10,
+            ),
         ).sortedWith(
             compareByDescending<PermState> { it.required }
                 .thenBy { it.granted }
@@ -221,7 +233,17 @@ object Perms {
         }.getOrDefault(false)
     }
 
+    /** 麦克风是 dangerous 权限：与日历同一套运行时申请路径（Compose 页也可用 ActivityResult 直接申请）。 */
+    fun requestMic(ctx: Context): Boolean {
+        val act = ctx as? android.app.Activity ?: return false
+        return runCatching {
+            act.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            true
+        }.getOrDefault(false)
+    }
+
     const val REQ_CALENDAR = 0x0C0A
+    const val REQ_MIC = 0x0C0B
 
     /** Settings.ACTION_ACCESSIBILITY_DETAILS_SETTINGS 的字面量（部分 android.jar 里没有该常量）。 */
     const val ACTION_A11Y_DETAILS = "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
@@ -259,6 +281,7 @@ object Perms {
                     .setData(Uri.parse("package:${ctx.packageName}"))
             else appDetails(ctx)
             "calendar" -> appDetails(ctx)
+            "mic" -> appDetails(ctx)
             "usage" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
             else -> appDetails(ctx)
         }
@@ -310,6 +333,11 @@ object Perms {
                 shell("su -c \"appops set $pkg GET_USAGE_STATS allow\"")
                 verify("GET_USAGE_STATS", "应用使用统计") { usageOn(ctx) }
                 "已授予应用使用统计"
+            }
+            "mic" -> {
+                shell("su -c \"pm grant $pkg android.permission.RECORD_AUDIO\"")
+                verify("RECORD_AUDIO", "麦克风") { micOn(ctx) }
+                "已授予麦克风权限"
             }
             else -> throw IllegalArgumentException("未知权限项：$key")
         }

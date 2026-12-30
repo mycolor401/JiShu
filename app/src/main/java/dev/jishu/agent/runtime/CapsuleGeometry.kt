@@ -25,6 +25,29 @@ internal object CapsuleGeometry {
         }
     }
 
+    /**
+     * 贴岛胶囊的横向排布（对称翼）。
+     *
+     * 为什么把这几个数抽出来算：胶囊长度是「图标 + 翼 + 隔离区 + 翼 + 外距」拼出来的，
+     * 用户每一轮都在问「为什么这么长/怎么改短」，而这三个值散在 View 代码里没法测。
+     * 抽成纯函数之后：
+     *  - [wing] 取左右两翼里宽的那个，两翼补齐到等宽 → 隔离区正中 = 胶囊中心；
+     *  - [anchor] 就是「隔离区中点距盒子左边多少像素」，直接喂给
+     *    [target] 的 anchorInBox，让隔离区中点对准孔心；
+     *  - 想收短只能动 [Pill.totalWidth] 的三个输入（iconSize / rightWing / gap / outer），
+     *    每改一档都能立刻在单测里看到省了多少。
+     */
+    data class Pill(val wing: Int, val totalWidth: Int, val anchor: Int)
+
+    fun dockedPill(iconSize: Int, rightWing: Int, gap: Int, outer: Int): Pill {
+        val wing = maxOf(iconSize, rightWing)
+        return Pill(
+            wing = wing,
+            totalWidth = outer * 2 + wing * 2 + gap,
+            anchor = outer + wing + gap / 2,
+        )
+    }
+
     fun target(screen: Screen, form: Int, requestedWidth: Int, requestedHeight: Int,
                density: Float, freeX: Int? = null, freeY: Int? = null,
                anchorInBox: Int? = null): Box {
@@ -41,9 +64,10 @@ internal object CapsuleGeometry {
         val x = when {
             free -> freeX!!
             form == 0 && hole != null -> hole.right + dp(6)
-            // 胶囊左右翼宽度天然不等（左边有图标+标题，右边只有计时），
-            // 所以不能按「盒子中心对齐孔心」摆：那样中间隔离区会偏，文字压到镜头上。
-            // anchorInBox 是「隔离区中点」在盒子内的 x，用它对齐孔心才是对的。
+            // 胶囊按「隔离区中点」对齐孔心：anchorInBox 是那段留空在盒子内的 x。
+            // 左右翼现在补成等宽（见 CapsuleOverlay.configurePill），此时 anchorInBox
+            // 恰等于 w/2，结果与「盒子中心对孔心」一致；留着这个参数是为了将来翼宽
+            // 若再变化（比如再加标题）仍能只改一处。
             form == 1 && hole != null -> hole.centerX - (anchorInBox ?: (w / 2))
             else -> (sw - w) / 2
         }.coerceIn(0, (sw - w).coerceAtLeast(0))

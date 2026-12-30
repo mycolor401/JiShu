@@ -97,4 +97,15 @@ class QuickCommandTest {
 
         assertEquals(2, out.size)
     }
+
+    @Test
+    fun deepResearchBuiltinExists() {
+        val list = QuickCommand.defaults()
+        val deep = list.firstOrNull { it.label == QuickCommand.DEEP_RESEARCH_LABEL }
+        assertTrue(deep != null)
+        assertEquals(QuickCommand.DEEP_RESEARCH_PROMPT, deep?.content)
+        assertTrue(deep?.enabled == true)
+        // id 必须稳定，避免每次读取都新增一条
+        assertEquals(QuickCommand.deepResearch().id, deep?.id)
+    }
 }

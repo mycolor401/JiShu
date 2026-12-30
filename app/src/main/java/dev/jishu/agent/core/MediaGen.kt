@@ -158,6 +158,19 @@ object MediaGen {
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
     /**
+     * 这类接口的响应上限（24MB）。
+     *
+     * 不能沿用 BodyLimit 的 4MB 默认值：OpenAI 兼容端点（尤其 gpt-image-1）默认回
+     * `b64_json`，一张 1024×1024 PNG 的 base64 就有 3–5MB，超过 4MB 会被截断 →
+     * JSONObject 解析失败 → 报「返回不是 JSON」，生图直接坏掉。
+     * 24MB 仍是有界的（一张图最大也就这个量级），但不再误伤正常响应。
+     */
+    private const val MAX_RESP_BYTES = 24 * 1024 * 1024
+
+    /** 下载产物（图/视频字节）的上限。视频是最胖的产物，128MB 足够。 */
+    private const val MAX_MEDIA_BYTES = 128 * 1024 * 1024
+
+    /**
      * 生成请求可能挂几分钟（视频），callTimeout 必须为 0，
      * 否则 OkHttp 会按「整次调用」计时把正常的长任务掐断。
      */
@@ -588,7 +601,9 @@ object MediaGen {
             .post(body.toString().toRequestBody(JSON))
         headers.forEach { (k, v) -> b.addHeader(k, v) }
         http.newCall(b.build()).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
+            // 有上限地读（见 BodyLimit）：对方给多大就吃多大那种写法会 OOM。
+            // 上限用 24MB 不是 4MB —— 这条响应里可能装着 b64_json 图片（见 MAX_RESP_BYTES）
+            val text = BodyLimit.readResponse(resp, MAX_RESP_BYTES).text
             if (!resp.isSuccessful) {
                 throw MediaError("HTTP ${resp.code}：${text.take(240).ifBlank { "(空响应)" }}")
             }
@@ -598,13 +613,33 @@ object MediaGen {
         }
     }
 
+    /**
+     * 下载生成的图片/视频字节。
+     *
+     * 原来直接 `body.bytes()` —— 响应多大就吃多大，一个恶意端点（或一段
+     * 「让模型去生成一个指向超大文件的 URL」的提示注入）能直接把堆撑爆。
+     * 这里按流读并加上限：视频是最胖的产物，给到 128MB 足够，
+     * 超出即报错而不是继续吞内存。
+     */
     private suspend fun download(url: String): ByteArray = withContext(Dispatchers.IO) {
         if (url.isBlank()) throw MediaError("下载地址为空")
         val req = Request.Builder().url(url).get().build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw MediaError("下载失败 HTTP ${resp.code}")
             val body = resp.body ?: throw MediaError("下载响应为空")
-            body.bytes()
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (out.size() + n > MAX_MEDIA_BYTES) {
+                        throw MediaError("下载内容超过 ${MAX_MEDIA_BYTES / 1024 / 1024}MB 上限，已中止")
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+            out.toByteArray()
         }
     }
 
@@ -652,7 +687,7 @@ object MediaGen {
                 .build()
             val o = withContext(Dispatchers.IO) {
                 http.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
+                    val text = BodyLimit.readResponse(resp).text
                     if (!resp.isSuccessful) throw MediaError("查询任务失败 HTTP ${resp.code}：${text.take(160)}")
                     runCatching { JSONObject(text) }.getOrElse { JSONObject() }
                 }

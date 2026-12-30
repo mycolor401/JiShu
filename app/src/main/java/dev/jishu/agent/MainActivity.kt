@@ -51,6 +51,9 @@ class MainActivity : ComponentActivity() {
 
         // 可能是从别的 App「分享」进来的（首次启动即由分享触发）
         consumeShareIntent(intent)
+        // 通知渠道（需要你 / 任务完成）与通知点击深链
+        dev.jishu.agent.core.AgentNotifier.ensureChannels(applicationContext)
+        consumeOpenIntent(intent)
 
         // 调试自检（仅 Debug 构建；files/selftest.json 存在时才跑）
         SelfTest.maybeRun(state, intent?.getStringExtra("selftest"))
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeShareIntent(intent)
+        consumeOpenIntent(intent)
         SelfTest.maybeRun(state, intent.getStringExtra("selftest"))
     }
 
@@ -116,9 +120,24 @@ class MainActivity : ComponentActivity() {
         state.acceptShare(text.trim(), uris)
     }
 
+    /**
+     * 接住通知点击的深链参数：sessionId → 打开对应会话；teamId → 团队看板。
+     *
+     * 消费后立刻清掉 extra，避免 Activity 重建（旋屏/回调）时重复跳转。
+     */
+    private fun consumeOpenIntent(intent: Intent?) {
+        intent ?: return
+        val sid = intent.getLongExtra(dev.jishu.agent.core.AgentNotifier.EXTRA_OPEN_SESSION, 0L)
+        val team = intent.getStringExtra(dev.jishu.agent.core.AgentNotifier.EXTRA_OPEN_TEAM).orEmpty()
+        if (sid <= 0L && team.isBlank()) return
+        intent.removeExtra(dev.jishu.agent.core.AgentNotifier.EXTRA_OPEN_SESSION)
+        intent.removeExtra(dev.jishu.agent.core.AgentNotifier.EXTRA_OPEN_TEAM)
+        state.openFromNotification(sid, team)
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
-        permissions: Array<out String>,
+        permissions: Array<String>,
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)

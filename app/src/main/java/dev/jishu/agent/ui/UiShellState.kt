@@ -1,29 +1,44 @@
 package dev.jishu.agent.ui
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.jishu.agent.core.Prefs
+import dev.jishu.agent.gui.A11yBootstrap
+import dev.jishu.agent.gui.A11yService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 界面壳状态（AppState 拆分第 8 块）：展开分区、切页请求、提示条、各类开关。
+ * 界面壳状态（AppState 拆分第 8 块）：切页请求、提示条、各类开关。
  *
  * 这批字段的共同点：**它们只影响「界面现在长什么样」，不影响业务判断**。
  * 之前散在 AppState 各处，读它们的 Composable 会被业务状态的变化牵连重组；
  * 集中到一个对象后，改业务状态不再让展开面板失效。
  *
- * 不含分页的开合状态（envOpen*）：那 6 个开关语义上属于设置页的 Linux 分区，
- * 但它们的写点只在 SettingsScreen 内部，留作后续单独处理更安全。
+ * （设置分区展开态 settingsOpen/envOpen* 已随设置改二级页批 1/4 删除：
+ * 分区即页面，展开态由导航栈表达。）
  */
-class UiShellState {
+class UiShellState(
+    private val ctx: Context,
+    private val prefs: Prefs,
+    private val scope: CoroutineScope,
+) {
 
-    /** 设置页当前展开的分区 id（空=全收起） */
-    var settingsOpen by mutableStateOf("")
+    /**
+     * 跨页面跳转意图（取代旧的 tabRequest 数字约定）：App.kt 消费后置回 null。
+     * Home 为唯一一级页，其余页面一律压栈；具体栈形见 AppNavigator.apply。
+     */
+    var navIntent by mutableStateOf<NavIntent?>(null)
 
-    /** 能力页当前展开的分区 id */
-    var toolsExpanded by mutableStateOf<String?>(null)
+    /** 任务审查子页（tab 9）当前查看的团队任务 id */
+    var reviewTaskId by mutableStateOf("")
 
-    /** 切页请求：-1 表示无请求。分享进来时要跳到对话页。 */
-    var tabRequest by mutableStateOf(-1)
+    /** 文档全屏阅读浮层请求（null = 未打开） */
+    var docRequest by mutableStateOf<dev.jishu.agent.core.DocRequest?>(null)
 
     /** 全局提示条文字（会自动消失，不适合承载必须常驻的信息） */
     var notice by mutableStateOf("")
@@ -129,5 +144,59 @@ class UiShellState {
     /** 递增配置版本，模型或思考等级改动后调用 */
     fun bumpConfigVersion() {
         configVersion += 1
+    }
+
+    // ---- 无障碍状态探测/自愈（拆分第二轮第 14 步自 AppState 搬入） ----
+    private var a11yProbing = false
+
+    /**
+     * 重查无障碍状态。
+     *
+     * 查到「未连接」不能就此下结论：从系统设置页返回、覆盖安装后，系统的已启用列表是立即更新的，
+     * 但本进程的 onServiceConnected 要晚几十到几百毫秒。这个窗口里界面显示「待连接」，
+     * 读起来就是「没开」——这是「有时候显示无障碍没开」的第二个成因（第一个见 A11yService.state）。
+     * 所以连探三次、每次隔 300ms，任一次连上立刻翻状态。
+     */
+    fun refreshA11y() {
+        val st = A11yService.state(ctx)
+        a11yEnabled = st != A11yService.State.OFF
+        a11yReady = st == A11yService.State.CONNECTED
+        if (a11yReady || a11yProbing) return
+        a11yProbing = true
+        scope.launch {
+            try {
+                repeat(3) {
+                    kotlinx.coroutines.delay(300)
+                    if (A11yService.ready(ctx)) {
+                        a11yReady = true
+                        a11yEnabled = true
+                        return@launch
+                    }
+                }
+                // 探测期间用户可能去设置页关掉了：以最终系统状态为准，不留过期的 true
+                val fin = A11yService.state(ctx)
+                a11yEnabled = fin != A11yService.State.OFF
+                a11yReady = fin == A11yService.State.CONNECTED
+            } finally {
+                a11yProbing = false
+            }
+        }
+    }
+
+    /**
+     * 启动自愈：覆盖安装后系统会摘掉无障碍服务，有 root 就静默补写回来。
+     * 放后台线程，等 3 秒确认结果；失败不吵用户（能力页仍然可以看到未开启状态）。
+     */
+    fun healA11yOnStart() {
+        if (!prefs.autoHealA11y) return
+        scope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                runCatching { A11yBootstrap.healIfNeeded() }.getOrNull()
+            }
+            if (msg != null) {
+                refreshA11y()
+                notice = msg
+            }
+        }
     }
 }

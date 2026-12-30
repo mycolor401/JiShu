@@ -1,59 +1,10 @@
-# ---- 构建产物 ----
+keystore.properties
+keystore/
+.gradle/
+.kotlin/
 build/
 app/build/
-.gradle/
-.gradle-tmp/
-.kotlin/
-local.properties
-captures/
 *.apk
-*.aab
-*.ap_
-# 注意：.dex 默认排除，但 assets 里有一个是源码产物、必须入库（见文件末尾豁免）
-*.dex
-
-# ---- 签名材料：绝不允许入库 ----
-keystore/
-keystore.properties
-*.jks
-*.keystore
-*.p12
-*.pfx
-
-# ---- 运行时密钥 / 用户数据 ----
-github.token
-*.token
-secrets.properties
-memory.json
-memory.json.bak.*
-
-# ---- 编辑器与系统垃圾 ----
-.idea/
-*.iml
-.vscode/
-.DS_Store
-Thumbs.db
-*.swp
-*~
-
-# ---- 手工备份：历史遗留，统一交给 git 管理 ----
-*.bak
-*.bak-*
-*.bak2
-*.bak3
-*.orig
-*.rej
+.gradle-tmp/
 version.properties.bak
 app/src/main/assets/skills.bak/
-
-# ---- 临时/草稿 ----
-.tmp_*
-*.log
-# 更新公告草稿：assemble 成功时读它生成 assets/changelog.txt，读完即删。
-# 属于一次性输入，不该进版本库（留着会让下一个包重复带上同一条公告）。
-docs/changelog-draft.md
-
-# ---- 例外：这些是源码产物，必须入库 ----
-# 虚拟屏 daemon 的 dex。Gradle 不编译它，由 tools/build_vd_daemon.sh 从
-# tools/vd_daemon/*.java 生成，APK 运行时直接加载。
-!app/src/main/assets/vd_daemon.dex

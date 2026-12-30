@@ -3,30 +3,13 @@ package dev.jishu.agent.ui
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.animateContentSize
-import android.content.Intent
-import android.content.Context
-import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
-import android.net.Uri
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,8 +18,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -44,126 +25,70 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.CallSplit
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import android.graphics.Rect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.Attachment
-import java.util.Locale
-import dev.jishu.agent.core.Attachments
 import dev.jishu.agent.core.Images
-import dev.jishu.agent.core.Risk
-import dev.jishu.agent.core.QuickCommand
 import dev.jishu.agent.core.Role
-import dev.jishu.agent.core.StepState
-import dev.jishu.agent.core.TaskItem
-import dev.jishu.agent.core.TaskLogic
 import dev.jishu.agent.core.clipForRender
 import dev.jishu.agent.core.formatCharCount
 import dev.jishu.agent.core.formatElapsed
 import dev.jishu.agent.core.formatThoughtMs
+import dev.jishu.agent.core.formatTokens
 import dev.jishu.agent.core.formatToolMs
-import kotlinx.coroutines.Dispatchers
+import dev.jishu.agent.core.estimateTokens
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.BrokenImage
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.key
-import android.graphics.Bitmap
 
 /** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
 
@@ -179,10 +104,11 @@ internal fun MessageList(
     modifier: Modifier = Modifier,
     focusMgr: FocusManager,
     clipboard: ClipboardManager,
-    onSetCopyTarget: (CopyTarget?) -> Unit,
     onPickQuick: (String) -> Unit,
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
     onOpenFile: ((Attachment) -> Unit)? = null,
+    /** 玻璃叠层时顶栏+任务面板浮在列表上方，这里补实测高度做顶部留白；普通布局为 0 */
+    topExtraPad: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     // 最后一条助手消息的下标，供「末条显示重答按钮/打字光标」判断。
     //
@@ -190,22 +116,61 @@ internal fun MessageList(
     // 对整条列表线性扫描，而它被调了两次、又被每个 Step 组各调两次——流式输出时
     // 每 60ms 一次重组，列表 N 条就是 O(N²)。这里提到列表外只算一次，列表增长时
     // 单帧成本从平方降到线性。
+    // 正在进行的轮次：列表里最后一个 Turn 组 + 回合确实在跑。它的内容按「流式形态」渲染
+    // （思考块保持尾部预览、过程暂不折叠、不画操作图标与时间戳），让「流式气泡 → 落库消息」
+    // 的交接在高度上零变化；整轮结束（busy=false）时统一收尾折叠。
+    // 判据必须是「最后一个组就是本轮的 Turn 组」：新一轮刚发出、助手还没落第一条消息时，
+    // 列表末尾是这个提问的 One 组——此时不能把上一轮当成在跑（否则上一轮的思考块会突然展开）。
+    val busyNow = state.turn.busy
+    val runningGroupIdx = if (busyNow && groups.lastOrNull() is MsgGroup.Turn) groups.lastIndex else -1
     val lastAssistantIdx = remember(groups) {
         var last = -1
         // 跳过本地提示行：否则「已手动停止」会被当成最后一条助手回复，
         // 「重答」按钮就挂到那条灰字上了。
+        // 还要跳过「只有思考、没有正文」的中间轮助手消息（现在它们会进 messages）：
+        // 那种消息不画气泡也不画图标条，把 lastAssistantIdx 给它等于把「重答」按钮弄丢。
         for (i in state.session.messages.indices) {
             val m = state.session.messages[i]
-            if (m.role == Role.ASSISTANT && m.note.isBlank()) last = i
+            if (m.role == Role.ASSISTANT && m.note.isBlank() && m.text.isNotBlank()) last = i
         }
         last
     }
 
+    // 「定位还没落定」：跳底/恢复阅读位置的请求在排队，而真消息已经进组合了。
+    // 这段时间里 LazyColumn 的首个可见项还是 index 0（scrollToBottom 要等下一帧
+    // 的测量结果才算得准），直接把列表画出来，用户看到的就是「闪一下第一行再跳底」。
+    // 所以这段时间先 alpha=0 藏住、盖一层骨架；等定位协程滚完清掉请求标记才显形。
+    val hiding = !state.loading && state.session.messages.isNotEmpty() &&
+        (state.shell.jumpToBottomSessionId == state.session.sessionId ||
+            state.shell.restoreScrollSessionId == state.session.sessionId)
+
+    // 兜底：hiding 依赖 ChatScreen 那两个定位协程把请求标记清掉才会解除。
+    // 万一那边没清到（等待超时被取消、时序变故），列表会一直 alpha=0 —— 那就是
+    // 「界面一片空白」这种比闪一下严重得多的故障。这里 1.5 秒后强制解开，
+    // 只当保险用：正常路径清标记只要十几帧（<300ms），远到不了这个超时。
+    LaunchedEffect(hiding) {
+        if (!hiding) return@LaunchedEffect
+        delay(1500)
+        if (state.shell.jumpToBottomSessionId == state.session.sessionId) {
+            state.shell.jumpToBottomSessionId = -1L
+        }
+        if (state.shell.restoreScrollSessionId == state.session.sessionId) {
+            state.shell.clearRestoreScroll()
+        }
+    }
+
     Box(modifier.fillMaxWidth()) {
+    // 对话排版三项缩放（设置→外观：字号 / 行距 / 代码字号）一次提供给整段消息流：
+    // fontScale 只乘字号不动 dp，行距与代码字号走 CompositionLocal 给 MdText 读。
+    ChatFontScale(
+        scale = state.themeConfig.chatFontScale,
+        lineScale = state.themeConfig.lineHeightScale,
+        codeScale = state.themeConfig.codeFontScale,
+    ) {
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().graphicsLayer { alpha = if (hiding) 0f else 1f },
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp + topExtraPad, bottom = 14.dp),
         verticalArrangement = Arrangement.spacedBy(MsgSpace.between),
     ) {
         // loading 期间不显示空会话引导：消息还在后台加载，EmptyState 露一下就被顶掉，
@@ -224,11 +189,13 @@ internal fun MessageList(
                 item(key = "skeleton", contentType = "skeleton") { ChatSkeleton() }
             } else {
                 item {
-                    EmptyState(
-                        onPick = onPickQuick,
-                        configured = state.prefs.isConfigured(),
-                        onOpenSettings = { state.shell.tabRequest = 3 },
-                    )
+                    Box(Modifier.fillParentMaxHeight()) {
+                        EmptyState(
+                            onPick = onPickQuick,
+                            configured = state.prefs.isConfigured(),
+                            onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
+                        )
+                    }
                 }
             }
         }
@@ -245,18 +212,18 @@ internal fun MessageList(
                 is MsgGroup.Turn -> "turn"
                 else -> "one"
             }
-        }) { _, g ->
+        }) { gIdx, g ->
             when (g) {
                 is MsgGroup.Turn -> {
                     TurnBlock(
                         g = g,
                         state = state,
                         lastAssistantIdx = lastAssistantIdx,
+                        running = gIdx == runningGroupIdx,
                         focusMgr = focusMgr,
                         clipboard = clipboard,
                         onPreviewImages = onPreviewImages,
                         onOpenFile = onOpenFile,
-                        onSetCopyTarget = onSetCopyTarget,
                     )
                     return@itemsIndexed
                 }
@@ -267,10 +234,6 @@ internal fun MessageList(
                         index = g.index,
                         streaming = false,
                         isLastAssistant = g.index == lastAssistantIdx,
-                        onLongPress = { at, r ->
-                            if (g.assistant.text.isNotBlank())
-                                onSetCopyTarget(CopyTarget(g.index, g.assistant.text, at, r, user = false))
-                        },
                         onCopy = { txt ->
                             if (txt.isNotBlank()) {
                                 clipboard.setText(AnnotatedString(txt))
@@ -303,13 +266,6 @@ internal fun MessageList(
                 m,
                 index = i,
                 cfg = state.themeConfig,
-                // 长按：直接进入选择文字。刻意不收键盘——打字时想复制一段，
-                // 键盘一收整屏重排，用户还得等键盘缩回去再选，手就被打断了。
-                onLongPress = { at, r ->
-                    if (m.text.isNotBlank()) {
-                        onSetCopyTarget(CopyTarget(i, m.text, at, r, user = m.role == Role.USER))
-                    }
-                },
                 onCopy = { txt ->
                     if (txt.isNotBlank()) {
                         clipboard.setText(AnnotatedString(txt))
@@ -362,13 +318,23 @@ internal fun MessageList(
         // 而不是只在提示条里让用户自己去想该说什么。
         // 轮次上限、长度截断都走同一个入口：续跑不新增用户消息，历史里不会多出一条「继续」
         val last = state.session.messages.lastOrNull()
+        // 判据必须带上 reasoning：中间轮/被截断的那轮常常只有思考没有正文，
+        // 自从「纯思考助手消息也进 messages」之后，last 很可能就是那条空正文的消息——
+        // 只看 text 会让「继续」按钮在撞轮次上限/断线时凭空消失。
         if (!state.turn.busy && (state.turn.turnLimitHit || state.turn.lastTruncated || state.turn.streamBroken) &&
-            last != null && last.role == Role.ASSISTANT && last.text.isNotBlank()
+            last != null && last.role == Role.ASSISTANT && last.note.isBlank() &&
+            (last.text.isNotBlank() || last.reasoning.isNotBlank())
         ) {
             // 断线（streamBroken）也走同一入口：continueWriting → engine.resume 真接上干活，
             // 不进输入框、不新增用户消息。
             item { ContinueRow(onContinue = { state.continueWriting() }) }
         }
+    }
+    // 定位未落定期间盖一层骨架：列表已 alpha=0 藏住，这层占位让画面不是一片空白，
+    // 观感是「骨架 → 直接出现在最近对话底部」，中间那帧 index 0 的内容看不见。
+    if (hiding) {
+        Box(Modifier.fillMaxWidth()) { ChatSkeleton() }
+    }
     }
     }
 }
@@ -444,33 +410,48 @@ private fun LiveStreamSlot(state: AppState) {
      * 剩下的「执行中…」什么都没有，纯粹占掉一行高度，还让气泡区往下跳。
      */
     if (text.isEmpty() && reasoning.isEmpty()) return
-    MessageRow(
-        UiMessage(
-            Role.ASSISTANT,
-            text.ifEmpty { "（推理中…）" },
-            reasoning = reasoning,
-        ),
-        streaming = true,
-        cfg = theme,
-    )
+    Column(Modifier.fillMaxWidth()) {
+        MessageRow(
+            // 思考块已经写着「思考中…」时不再补一行「（推理中…）」：
+            // 落库后的纯思考消息没有这行文字，留着它交接瞬间会多一行高度、把屏幕顶一下。
+            UiMessage(
+                Role.ASSISTANT,
+                text,
+                reasoning = reasoning,
+            ),
+            streaming = true,
+            cfg = theme,
+        )
+        // 正在生成的这条：实时速度与已产出估算 token（真值要等流结束的 usage）
+        StreamMeta(state)
+    }
 }
 
+/**
+ * 流式气泡下的实时生成统计：速度 + 已产出估算 token。
+ *
+ * 单独成一个重组域：只读 turn.genSpeed / genOutTokens（40ms 刷新一次），
+ * 失效范围就停在这个小 Text 上，不带着整条流式消息一起重组。
+ * 数字此时都是估算（服务端 usage 要到流结束才回），所以带 ≈。
+ */
 @Composable
-internal fun StreamingRow(state: AppState) {
-    val text = state.turn.streamingText
-    val reasoning = state.turn.streamingReasoning
-    // 还没吐出正文（纯推理中 / 刚发起请求）时不画等待条：
-    // 那条「执行中… · 已用 Xs」的信息已全部并入顶栏副标题（见 ChatHeader），
-    // 这里再画一遍等于同一句话说两遍。真正的空态由消息列表自己保持一致。
-    if (text.isEmpty() && reasoning.isEmpty()) return
-    MessageRow(
-        UiMessage(
-            Role.ASSISTANT,
-            text.ifEmpty { "（推理中…）" },
-            reasoning = reasoning,
-        ),
-        streaming = true,
-        cfg = state.themeConfig,
+private fun StreamMeta(state: AppState) {
+    val tok = state.turn.genOutTokens
+    val spd = state.turn.genSpeed
+    if (tok <= 0 && spd <= 0) return
+    Text(
+        buildString {
+            if (tok > 0) append("↓≈").append(formatTokens(tok.toLong()))
+            if (spd > 0) {
+                if (isNotEmpty()) append(" · ")
+                append(spd).append(" tok/s")
+            }
+        },
+        color = TextDim.copy(alpha = 0.85f),
+        fontSize = 9.sp,
+        // 与消息底部行同口径：左对齐、与图标同起点（右对齐时和图标斜对角，难看）
+        textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 10.dp),
     )
 }
 
@@ -487,15 +468,25 @@ internal fun thinkLabel(v: String): String = when (v) {
 internal fun MessageRow(
     m: UiMessage,
     streaming: Boolean = false,
+    /**
+     * 正在进行的这一轮里的消息：思考块保持「尾部窗口」预览，与流式气泡同高，
+     * 交接（流式条目 → 落库消息）在视觉上零变化；同时不画操作图标条与时间戳——
+     * 流式气泡本来就没有它们，交接时冒出来多出一截高度，正是屏幕上下晃的来源。
+     */
+    liveTail: Boolean = false,
     index: Int = -1,
     cfg: ThemeConfig = ThemeConfig(),
-    selected: Boolean = false,
-    onLongPress: ((IntOffset, androidx.compose.ui.geometry.Rect) -> Unit)? = null,
-    onSelBounds: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     onCopy: ((String) -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    /** 从这条消息分叉出新会话（原会话完整保留） */
+    onFork: (() -> Unit)? = null,
+    /** 这一轮有几版回答时的位置：(当前第几版 0 起, 总版数)；null = 只有一版，不画切换条 */
+    variantPos: Pair<Int, Int>? = null,
+    /** 切到上一版 / 下一版回答（null = 到头了，按钮置灰） */
+    onPrevVariant: (() -> Unit)? = null,
+    onNextVariant: (() -> Unit)? = null,
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
     onOpenFile: ((Attachment) -> Unit)? = null,
 ) {
@@ -607,36 +598,34 @@ internal fun MessageRow(
             if (m.text.isNotBlank()) {
                 // 用户气泡也能长按自由选中复制：绿底上用半透明白色高亮，避免默认蓝色看不清
                 CopyLongPressBox(
-                    keyword = m.text,
-                    selected = selected,
-                    borderColor = Accent,
-                    shape = BubbleShape,
-                    onLongPress = { at, r -> onLongPress?.invoke(at, r) },
-                    onBounds = { r -> onSelBounds?.invoke(r) },
-                    // 绿底气泡：选区高亮用半透明白，默认蓝在绿底上看不清
-                    onLight = true,
+                    // 浅色气泡：选区高亮走默认主题色
+                    onLight = false,
                 ) {
                     var userExpanded by remember(m.text) { mutableStateOf(false) }
                     val userLong = m.text.length > 600
+                    // 长按命中判定：这段文字登记到当前 CopyLongPressBox 的文本表里
+                    val bubbleHit = rememberTextHitTarget()
                     Column(
                         Modifier
-                            .widthIn(max = 290.dp)
-                            .background(Accent, BubbleShape)
-                            .padding(horizontal = 15.dp, vertical = 11.dp),
+                            .widthIn(max = 300.dp)
+                            .background(Card, BubbleShape)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                     ) {
                         Text(
                             m.text,
-                            color = Color.White,
+                            color = TextMain,
                             fontSize = 15.sp,
                             lineHeight = (23 * cfg.lineHeightScale).sp,
                             letterSpacing = 0.2.sp,
                             maxLines = if (userLong && !userExpanded) 12 else Int.MAX_VALUE,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.textHitTarget(bubbleHit),
+                            onTextLayout = { bubbleHit?.layout = it },
                         )
                         if (userLong) {
                             Text(
                                 if (userExpanded) "收起" else "展开全文（${m.text.length} 字）",
-                                color = Color.White.copy(alpha = 0.82f),
+                                color = AccentDeep,
                                 fontSize = 11.sp,
                                 modifier = Modifier
                                     .padding(top = 6.dp)
@@ -645,12 +634,18 @@ internal fun MessageRow(
                         }
                     }
                 }
-                MsgIcons(
-                    onCopy = onCopy?.let { c -> { c(m.text) } },
-                    onEdit = onEdit,
-                    onRetry = null,
-                    onDelete = onDelete,
-                )
+                // 底部一行：图标左、时间右，基线对齐；放不下时时间折到第二行左对齐（MsgFooterRow）
+                MsgFooterRow(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+                    MsgIcons(
+                        onCopy = onCopy?.let { c -> { c(m.text) } },
+                        onEdit = onEdit,
+                        onRetry = null,
+                        onDelete = onDelete,
+                        onFork = onFork,
+                        modifier = Modifier,
+                    )
+                    MsgStamp(m.createdAt, "")
+                }
             }
         }
 
@@ -661,6 +656,7 @@ internal fun MessageRow(
                     translated = LocalReasoningTranslator.current?.zhOf(m.reasoning),
                     translating = LocalReasoningTranslator.current?.translating(m.reasoning) == true,
                     onTranslate = LocalReasoningTranslator.current?.let { t -> { t.translate(m.reasoning) } },
+                    live = liveTail,
                 )
             }
             // ColorOS 助手气泡：纯白、无描边，靠对称大圆角和留白跟页面分开。
@@ -668,26 +664,14 @@ internal fun MessageRow(
             // 无条件画会留下一个空白白块（实测截图里整屏都是空气泡）。
             if (m.text.isNotBlank()) {
             CopyLongPressBox(
-                keyword = m.text,
-                selected = selected,
-                borderColor = Accent,
-                shape = BubbleShape,
-                onLongPress = { at, r -> onLongPress?.invoke(at, r) },
-                onBounds = { r -> onSelBounds?.invoke(r) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = if (m.reasoning.isNotBlank()) 8.dp else 0.dp),
             ) {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    radius = LocalJiShuColors.current.bubbleRadius,
-                    tint = Card,
-                    content = {
-                        Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
-                            MdText(m.text, cursor = streaming)
-                        }
-                    },
-                )
+                // 国际 Agent 风格：助手正文直接排在页面上，不再套白卡
+                Column(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp)) {
+                    MdText(m.text, cursor = streaming)
+                }
             }
             }
             // 产物卡片只在流式结束后画，不能在 streaming 时画。
@@ -700,13 +684,53 @@ internal fun MessageRow(
             // 解析本身也不便宜：每 40ms 对全文跑一遍正则 + 对每个候选做一次 isFile/长度，
             // 全是主线程磁盘 IO。等流结束再画，一次就够。
             if (!streaming) FileCards(m.text)
-            // 正文为空时也不画操作条：没有东西可复制，图标只是噪音
-            if (m.text.isNotBlank()) {
-                MsgIcons(
-                    onCopy = onCopy?.let { c -> { c(m.text) } },
-                    onEdit = null,
-                    onRetry = onRetry,
-                )
+            // 多版回答切换条（借鉴 dsh-Go）：只有这一轮有多版时才出现。
+            // 放在操作条上方一行，和气泡连着看是「这条答案的版本」，不抢正文。
+            variantPos?.let { (pos, total) ->
+                if (total > 1) {
+                    VariantStrip(
+                        pos = pos,
+                        total = total,
+                        onPrev = onPrevVariant,
+                        onNext = onNextVariant,
+                    )
+                }
+            }
+            // 操作图标与「时间 · 用量」同一行：图标左、统计右，基线对齐。
+            // 统计已缩写（↑/↓），一行放得下；放不下时 MsgFooterRow 把统计折到
+            // 第二行左对齐与图标同起点，永不省略。拆两行右对齐的旧版图标左上
+            // 统计右下斜对角，用户嫌错位。
+            // 正文为空时也不画操作条：没有东西可复制，图标只是噪音。
+            // liveTail（当前轮里、还没收尾）也先不画图标：流式气泡没有它，交接时冒出来会顶高。
+            // createdAt<=0（流式中）不渲染统计：流式阶段的实时统计由 StreamMeta 负责。
+            // 统计在 liveTail 下照样画：与流式气泡底下的 StreamMeta 同高，交接时抵消不跳动。
+            val showActions = m.text.isNotBlank() && !liveTail
+            if (showActions || m.createdAt > 0L) {
+                MsgFooterRow(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+                    if (showActions) {
+                        val actions = LocalChatActions.current
+                        MsgIcons(
+                            onCopy = onCopy?.let { c -> { c(m.text) } },
+                            onEdit = null,
+                            onRetry = onRetry,
+                            onSpeak = if (streaming) null else actions?.let { a -> { a.onSpeak(m.text) } },
+                            speakActive = !streaming && actions != null && actions.speakingText == m.text.trim(),
+                            onFullscreen = actions
+                                ?.takeIf { index >= 0 && !streaming && dev.jishu.agent.core.AnnotationFormat.shouldOfferFullscreen(m.text) }
+                                ?.let { a -> { a.onOpenDoc(m.text, index) } },
+                            modifier = Modifier,
+                        )
+                    }
+                    if (m.createdAt > 0L) {
+                        val usage = remember(
+                            m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
+                        ) { msgUsageText(m) }
+                        MsgStamp(
+                            m.createdAt, m.model,
+                            usageShort = usage.first, usageFull = usage.second,
+                        )
+                    }
+                }
             }
         }
 
@@ -810,7 +834,10 @@ internal fun PendingBubble(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "↳ 插话 · 下一步生效",
+                // 排队的那条要等这一轮完全跑完才发，和「插话·下一步生效」必须能一眼分开，
+                // 否则用户会以为它已经被模型看到了
+                if (p.mode == dev.jishu.agent.core.SendMode.QUEUE) "↳ 排队 · 本轮结束后发送"
+                else "↳ 插话 · 下一步生效",
                 color = TextDim,
                 fontSize = 11.sp,
             )
@@ -841,6 +868,47 @@ internal fun PendingBubble(
 }
 
 /**
+ * 消息底部行：图标左、统计（MsgStamp）右，同一行垂直居中对齐。
+ *
+ * 为什么不用 Row+Spacer：统计放不下时 Row 只会把它在右半区内折行，
+ * 第二行还是贴右——用户要的是折到第二行左对齐、与图标同起点。
+ * 自定义 Layout 先量两个子项的固有宽：放得下同行（统计贴右），
+ * 放不下统计整块落到图标下方左对齐。只有一个子项时贴左单行
+ * （liveTail 只有统计、或老数据只有图标）。
+ */
+@Composable
+internal fun MsgFooterRow(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier.padding(top = 4.dp)) { measurables, constraints ->
+        val maxW = constraints.maxWidth
+        val gap = 12.dp.roundToPx()
+        // 子项按固有宽量（上限整行宽）：统计超长时在这里就折行量出真实高度
+        val placeables = measurables.map { it.measure(Constraints(maxWidth = maxW)) }
+        if (placeables.size < 2) {
+            val p = placeables.firstOrNull()
+            layout(maxW, p?.height ?: 0) { p?.placeRelative(0, 0) }
+        } else {
+            val icons = placeables[0]
+            val stamp = placeables[1]
+            if (icons.width + gap + stamp.width <= maxW) {
+                val h = maxOf(icons.height, stamp.height)
+                layout(maxW, h) {
+                    icons.placeRelative(0, (h - icons.height) / 2)
+                    stamp.placeRelative(maxW - stamp.width, (h - stamp.height) / 2)
+                }
+            } else {
+                layout(maxW, icons.height + stamp.height) {
+                    icons.placeRelative(0, 0)
+                    stamp.placeRelative(0, icons.height)
+                }
+            }
+        }
+    }
+}
+
+/**
  * 气泡下方的小图标操作条：复制 / 重新编辑 / 重答。
  * 只放图标不铺文字，鼠标/手指点一下就执行，比长按浮层更容易被发现，也不会每条消息拖一行灰字。
  */
@@ -850,8 +918,18 @@ internal fun MsgIcons(
     onEdit: (() -> Unit)?,
     onRetry: (() -> Unit)?,
     onDelete: (() -> Unit)? = null,
+    /** 从这条消息分叉出新会话（原会话完整保留，另起一条路对比问法） */
+    onFork: (() -> Unit)? = null,
+    /** 朗读 / 停止朗读（null = 不显示喇叭） */
+    onSpeak: (() -> Unit)? = null,
+    speakActive: Boolean = false,
+    /** 全屏阅读 + 批注（长回复才提供） */
+    onFullscreen: (() -> Unit)? = null,
+    /** 默认带上 4dp 顶部留白（独立成行时）；底部行内与统计同行时传 Modifier 去掉，免得基线错位 */
+    modifier: Modifier = Modifier.padding(top = 4.dp),
 ) {
-    if (onCopy == null && onEdit == null && onRetry == null && onDelete == null) return
+    if (onCopy == null && onEdit == null && onRetry == null && onDelete == null && onFork == null &&
+        onSpeak == null && onFullscreen == null) return
     // 低频操作收进「更多」，默认只露最常用的两个：
     // 原来每条消息恒定铺 4 个图标，一屏 3 条就是 12 个，实测截图里整页都是小图标，
     // 而且删除用的红色警告三角看起来像个报错。现在默认只显示 复制（+ 末条的重答），
@@ -859,14 +937,24 @@ internal fun MsgIcons(
     var more by remember { mutableStateOf(false) }
     Row(
         // 上 4dp / 下由列表自身 12dp 间距承担：原来 2dp 时图标几乎贴着气泡下沿
-        Modifier.padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(1.dp),
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onCopy != null) MsgIcon(Icons.Outlined.ContentCopy, "复制", onCopy)
         if (onRetry != null) MsgIcon(Icons.Outlined.Refresh, "重答", onRetry)
+        if (onSpeak != null) {
+            MsgIcon(
+                if (speakActive) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                if (speakActive) "停止朗读" else "朗读",
+                onSpeak,
+                active = speakActive,
+            )
+        }
         val secondary = listOfNotNull(
             onEdit?.let { Icons.Outlined.Edit to ("重新编辑" to it) },
+            onFork?.let { Icons.Outlined.CallSplit to ("分支" to it) },
+            onFullscreen?.let { Icons.Outlined.OpenInFull to ("全屏阅读" to it) },
             onDelete?.let { Icons.Outlined.Delete to ("删除" to it) },
         )
         if (secondary.isNotEmpty()) {
@@ -879,11 +967,159 @@ internal fun MsgIcons(
     }
 }
 
+/**
+ * 消息时间戳（借鉴 dsh-Go：轻点任意一条消息展开它的发送时间，AI 回复同步显示模型名）。
+ *
+ * 收起态一行淡灰短时间（"今天 14:05"），点一下展开成完整日期+秒+模型名。
+ * 默认收起是刻意的：每条气泡下都挂一串完整日期很吵，用户平时并不关心；
+ * 需要核对「当时几点、用的哪个模型」时才点开——这个动作本身也很轻。
+ *
+ * createdAt=0（流式中/老数据）不占行。
+ */
 @Composable
-internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
+internal fun MsgStamp(
+    createdAt: Long,
+    model: String,
+    /** 收起态附在时间后面的用量摘要（如「↑28.0k · ↓601 · 105 tok/s」）；空 = 不显示 */
+    usageShort: String = "",
+    /** 展开态附在完整日期+模型名后面的用量明细（多带缓存命中数） */
+    usageFull: String = "",
+    modifier: Modifier = Modifier,
+) {
+    if (createdAt <= 0L) return
+    var open by remember { mutableStateOf(false) }
+    val now = remember(createdAt) { System.currentTimeMillis() }
+    val short = remember(createdAt, now, usageShort) {
+        // 当天省掉「今天」前缀：统计行越短越干净
+        dev.jishu.agent.core.formatMsgTime(createdAt, now).removePrefix("今天 ") +
+            if (usageShort.isNotBlank()) " · $usageShort" else ""
+    }
+    val full = remember(createdAt, model, usageFull) {
+        dev.jishu.agent.core.formatMsgTimeFull(createdAt, model) +
+            if (usageFull.isNotBlank()) " · $usageFull" else ""
+    }
+    Box(
+        modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { open = !open }
+            .padding(horizontal = 2.dp, vertical = 2.dp),
+    ) {
+        Text(
+            if (open) full else short,
+            color = TextDim.copy(alpha = 0.75f),
+            fontSize = 9.sp,
+            lineHeight = 12.sp,
+            // 收起态不省略（超宽折行，MsgFooterRow 决定它在行右还是折到第二行左）；
+            // 展开态带明细同样折行。shrink-wrap 贴左，宽度由内容决定。
+            maxLines = 3,
+            overflow = TextOverflow.Visible,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+        )
+    }
+}
+
+/**
+ * 一条助手回复的用量摘要：(收起态, 展开态)。
+ *
+ * 口径：
+ *  - 出 = completionTokens（服务端真值）或 正文+思考 的字数估算（加 ≈ 前缀）；
+ *  - 速度 = 出 × 1000 / genMs（首个增量 → 流结束的窗口），genMs 不足 300ms 不报——
+ *    太短的一段除出来动辄几千 tok/s，没有参考价值；
+ *  - 入 = promptTokens（整段上下文），缓存命中数只放在展开态里。
+ */
+internal fun msgUsageText(m: UiMessage): Pair<String, String> {
+    val real = m.completionTokens > 0
+    val outTok = if (real) m.completionTokens else estimateTokens(m.text) + estimateTokens(m.reasoning)
+    val speed = if (m.genMs >= 300L && outTok > 0) {
+        Math.round(outTok * 1000.0 / m.genMs).toInt().coerceAtLeast(1)
+    } else 0
+    val short = buildString {
+        if (m.promptTokens > 0) {
+            append("↑").append(formatTokens(m.promptTokens.toLong()))
+            if (outTok > 0 || speed > 0) append(" · ")
+        }
+        if (outTok > 0) {
+            append("↓")
+            if (!real) append("≈")
+            append(formatTokens(outTok.toLong()))
+            if (speed > 0) append(" · ")
+        }
+        if (speed > 0) append(speed).append(" tok/s")
+    }
+    val full = buildString {
+        if (m.promptTokens > 0) {
+            append("输入 ").append(formatTokens(m.promptTokens.toLong())).append(" tok")
+            if (m.cachedTokens > 0) {
+                append("（缓存命中 ").append(formatTokens(m.cachedTokens.toLong())).append("）")
+            }
+        }
+        if (outTok > 0) {
+            if (isNotEmpty()) append(" · ")
+            append("输出 ")
+            if (!real) append("≈")
+            append(formatTokens(outTok.toLong())).append(" tok")
+        }
+        if (speed > 0) {
+            if (isNotEmpty()) append(" · ")
+            append(speed).append(" tok/s")
+        }
+    }
+    return short to full
+}
+
+/**
+ * 多版回答切换条（借鉴 dsh-Go：「上一版回答 / 下一版回答」）。
+ *
+ * 只在「这一轮有多版」时出现（[variantPos] 非 null 且 total > 1）。
+ * 到头的方向按钮置灰不可点：明确告诉用户「已经没有更早的版本了」，
+ * 而不是点了没反应让人以为坏了。
+ */
+@Composable
+internal fun VariantStrip(
+    pos: Int,
+    total: Int,
+    onPrev: (() -> Unit)?,
+    onNext: (() -> Unit)?,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+    ) {
+        VariantArrow(left = true, enabled = onPrev != null, onClick = onPrev)
+        Text(
+            "${pos + 1} / $total",
+            color = TextDim,
+            fontSize = 11.sp,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
+        VariantArrow(left = false, enabled = onNext != null, onClick = onNext)
+    }
+}
+
+@Composable
+private fun VariantArrow(left: Boolean, enabled: Boolean, onClick: (() -> Unit)?) {
     Box(
         Modifier
             .size(26.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled) { onClick?.invoke() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (left) "‹" else "›",
+            color = if (enabled) Accent else TextDim.copy(alpha = 0.45f),
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
+    Box(
+        Modifier
+            .size(24.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -891,8 +1127,8 @@ internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
         Icon(
             icon,
             contentDescription = label,
-            // 统一灰色：删除是低频操作，用红色警告色会让整页看起来像在报错
-            tint = TextDim.copy(alpha = 0.8f),
+            // 统一灰色：删除是低频操作，用红色警告色会让整页看起来像在报错；朗读中用主色提示
+            tint = if (active) Accent else TextDim.copy(alpha = 0.8f),
             modifier = Modifier.size(15.dp),
         )
     }
@@ -908,9 +1144,22 @@ internal fun ReasoningBlock(
     translating: Boolean = false,
     /** 点「译成中文」时回调；为 null 则不显示翻译入口 */
     onTranslate: (() -> Unit)? = null,
+    /**
+     * 当前进行中轮次里的「落库后、整轮未结束」状态：思考已完成但保持尾部 4 行预览。
+     * 和 streaming=true 的区别只在标题文案（「思考过程 · N 字 · 想了 X 秒」而不是「思考中…」），
+     * 高度与排版完全一致，所以流式块换成落库消息的那一帧不会跳。
+     */
+    live: Boolean = false,
 ) {
+    // 三态（借鉴 Eta 的思考展示）：
+    //  - 折叠：非流式默认（用户主动展开才占版面）
+    //  - 尾部窗口：流式中自动露最近 4 行 + 顶部渐隐，能看出「正在想」
+    //  - 全展开：用户点开后一直展开，不再自动切换
     // 默认折叠：思考内容只在用户主动要看时才占版面，和主回答抢注意力没必要
     var expanded by remember { mutableStateOf(false) }
+    // 用户手动点过就尊重用户选择：流式结束不强收、流式开始不强开
+    var userToggled by remember { mutableStateOf(false) }
+    val tailMode = (streaming || live) && !userToggled && !expanded
     // 译文/原文切换：译过之后默认显示中文，但原文不能藏——
     // 代码路径、专有名词可能被意译走样，要能对照
     var showOriginal by remember { mutableStateOf(false) }
@@ -920,7 +1169,10 @@ internal fun ReasoningBlock(
         color = CardAlt,
         shape = RoundedCornerShape(12.dp),
         // 思考块可点整块展开：涟漪要裁进圆角，否则四角露出灰色方角
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+            expanded = !expanded
+            userToggled = true
+        },
     ) {
         Column(
             // 竖向内边距 8dp → 4dp：折叠态那条灰框原来约 34dp 高，
@@ -991,6 +1243,40 @@ internal fun ReasoningBlock(
                                 .padding(top = 5.dp),
                         )
                     }
+                }
+            } else if (tailMode) {
+                // 尾部窗口（借鉴 Eta）：流式中自动露最近 4 行 + 顶部渐隐。
+                // 起止用 StartEllipsis：从尾部开始截，露的永远是「最新想的」那几行。
+                // 不放进 SelectionContainer：流式中内容每 40ms 在变，选区会反复被冲掉。
+                Box(Modifier.padding(top = 5.dp)) {
+                    // 只喂尾部 2000 字排版：maxLines=4 只露 4 行，但整段思考几万字时
+                    // Text 每 40ms 仍按全量 measure。截尾观感不变（StartEllipsis 本就露尾部）；
+                    // 截断点可能劈开代理对，领头的低代理直接丢掉免得渲染成乱码。
+                    val tail = shown.takeLast(2000).let {
+                        if (it.isNotEmpty() && it[0].isLowSurrogate()) it.drop(1) else it
+                    }
+                    Text(
+                        tail,
+                        color = TextDim,
+                        fontSize = 11.5.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 4,
+                        overflow = TextOverflow.StartEllipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    // 顶部渐隐：让「上面还有内容」一眼可见。用 CardAlt 同色渐变盖住顶部 14dp。
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(14.dp)
+                            .align(Alignment.TopStart)
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to CardAlt,
+                                    1f to CardAlt.copy(alpha = 0f),
+                                )
+                            )
+                    )
                 }
             }
         }
@@ -1397,8 +1683,24 @@ internal sealed interface MsgGroup {
         /** 结论：这一轮最后一条有正文的助手消息 */
         val answer: UiMessage?,
         val answerIndex: Int,
+        /**
+         * 这条用户提问是会话里第几条用户消息（0 起）。
+         *
+         * 界面按它查多版位置（`AppState.switchAnswerVariant` 也按它定位这一轮）——
+         * 界面下标不能用：消息流里混着不落库的本地提示行，下标和库里的口径对不上。
+         */
+        val userOrdinal: Int = 0,
     ) : MsgGroup {
-        override val key: Long get() = user?.key ?: answer?.key ?: 0L
+        /**
+         * LazyColumn 的 key。**必须唯一**，重复会直接抛
+         * IllegalArgumentException("Key ... was already used")。
+         *
+         * 原来只回退到 `answer?.key ?: 0L`。自从「纯思考助手消息也进 messages」之后，
+         * 「继续」这类没有 USER 的轮次如果全程只有思考（撞轮次上限/断线），
+         * user 与 answer 都是 null → 两条这样的轮次都会拿 0L → 渲染时崩溃。
+         * 再回退到 process 首条的 key（body 非空，它一定在）即可保证唯一。
+         */
+        override val key: Long get() = user?.key ?: answer?.key ?: process.firstOrNull()?.key ?: 0L
     }
 }
 
@@ -1414,6 +1716,8 @@ internal sealed interface MsgGroup {
 internal fun groupMessages(msgs: List<UiMessage>): List<MsgGroup> {
     if (msgs.isEmpty()) return emptyList()
     val out = ArrayList<MsgGroup>()
+    // 用户消息序号（0 起）：多版回答按它定位，界面下标不能用（混着提示行）
+    var userOrdinal = -1
     var i = 0
     while (i < msgs.size) {
         val m = msgs[i]
@@ -1431,6 +1735,9 @@ internal fun groupMessages(msgs: List<UiMessage>): List<MsgGroup> {
         }
 
         val user = if (m.role == Role.USER) m else null
+        // 用户消息序号递增：只数 USER 角色（注入的看图消息在 toUiMessage 时已被丢掉，
+        // 所以数和 userMessageAnchorId 的口径一致）
+        if (user != null) userOrdinal++
         val userIndex = i
         // 本轮范围：[start, end)
         val start = if (user != null) i + 1 else i
@@ -1464,6 +1771,7 @@ internal fun groupMessages(msgs: List<UiMessage>): List<MsgGroup> {
                 tools = tools,
                 answer = answer,
                 answerIndex = answerIdx,
+                userOrdinal = if (user != null) userOrdinal else -1,
             )
         )
         i = end
@@ -1633,6 +1941,8 @@ internal fun TurnBlock(
     g: MsgGroup.Turn,
     state: AppState,
     lastAssistantIdx: Int,
+    /** 这一轮还在跑（列表里最后一个 Turn 组 + 回合 busy） */
+    running: Boolean = false,
     focusMgr: FocusManager,
     // 复制必须真的写剪贴板。之前这个块的 onCopy 只写了「已复制 N 字」的提示，
     // 消息一从 One 重编成 Turn，复制图标就变成只弹提示、剪贴板不动——
@@ -1642,10 +1952,6 @@ internal fun TurnBlock(
     // 漏传这两个回调的表现是「发出去时能点，助手一回复就点不动了」。
     onPreviewImages: ((List<String>, Int) -> Unit)? = null,
     onOpenFile: ((Attachment) -> Unit)? = null,
-    // 长按复制靠这个回调把「复制哪条、锚点在哪」抛给页面层弹浮条。
-    // 漏传的表现是：长按只有震动，没有复制条（震动在 CopyLongPressBox 里，
-    // 浮条在页面层，中间断了一环就只剩前者）。
-    onSetCopyTarget: (CopyTarget?) -> Unit,
 ) {
     // 三处复制按钮共用。提示语写在真实写入之后，不再出现「说复制了但没复制」。
     val copy: (String) -> Unit = { txt ->
@@ -1662,69 +1968,68 @@ internal fun TurnBlock(
                 m = u,
                 index = g.userIndex,
                 cfg = state.themeConfig,
-                onLongPress = { at, r ->
-                    if (u.text.isNotBlank()) {
-                        onSetCopyTarget(CopyTarget(g.userIndex, u.text, at, r, user = true))
-                    }
-                },
                 onCopy = copy,
                 onPreviewImages = onPreviewImages,
                 onOpenFile = onOpenFile,
                 onEdit = if (!state.turn.busy) ({ state.recallUser(g.userIndex) }) else null,
                 onDelete = { state.deleteMessage(g.userIndex) },
+                onFork = if (!state.turn.busy) ({ state.forkFromMessage(g.userIndex) }) else null,
             )
         }
 
-        // ---- 过程：逐条按对话形式排 ----
-        // 设计要点：中间进展文本（「明白，我去找源码目录」）本身就是模型在说话，
-        // 应该跟最终回答一样显示成气泡；工具调用则是执行细节，收成一行「跑了 N 个工具」。
-        // 之前把所有东西塞进一张「过程报告」卡里，读起来像在看日志，不像在对话。
-        var i = 0
+        // ---- 过程：无正文的步折叠成卡，带正文的步一律平铺 ----
+        // 助手每迭代一次（一条消息 + 它调的一批工具）= 一步。
+        //
+        // 旧规则是「折前 N 步、只把最后一步平铺」，结果用户看到的正是那一屏：
+        // 中间几轮**模型说的话**（「下载慢这事我实测定位…」）全被吞进折叠卡，
+        // 不点开就只剩工具行。现在改成：带正文的步永远平铺，只把「纯思考 + 工具」
+        // 的连续段折进卡里（且段内留最后一步平铺，正在发生的仍然看得见）。
         val proc = g.process
-        while (i < proc.size) {
-            val item = proc[i]
-            when {
-                item.role == Role.TOOL -> {
-                    // 收集连续工具，合成一行
-                    var j = i
-                    val run = ArrayList<UiMessage>()
-                    while (j < proc.size && proc[j].role == Role.TOOL) {
-                        run.add(proc[j]); j++
-                    }
-                    ToolStrip(run, onPreviewImages = onPreviewImages)
-                    i = j
-                }
-                item.role == Role.ASSISTANT -> {
-                    // 注意：MessageRow 内部**已经**会渲染 reasoning 条，
-                    // 这里不能再单独调一次 ReasoningBlock——那样每条中间进展的思考会显示两遍。
-                    if (item.text.isNotBlank() || item.reasoning.isNotBlank()) {
-                        MessageRow(
-                            m = item,
-                            index = -1,
-                            cfg = state.themeConfig,
-                            // 中间进展也要能长按复制：内容同样是模型说的话。
-                            // index 传 -1（这类消息不在可编辑列表里），复制本身不需要下标。
-                            onLongPress = { at, r ->
-                                if (item.text.isNotBlank()) {
-                                    onSetCopyTarget(CopyTarget(-1, item.text, at, r, user = false))
-                                }
-                            },
-                            onCopy = copy,
-                            onPreviewImages = onPreviewImages,
-                            onOpenFile = onOpenFile,
-                        )
-                    }
-                    i++
-                }
-                else -> i++
+        // remember(proc)：过程列表没变时不必每帧重算切分（组合期重算本身是小开销，
+        // 但这段在 TurnBlock 里、流式期间会跟着列表整体重组，能省就省）。
+        val steps = remember(proc) { dev.jishu.agent.core.stepRanges(proc.map { it.role }) }
+        val segments = remember(proc, running) {
+            val hasText = steps.map { r ->
+                r.any { proc[it].role == Role.ASSISTANT && proc[it].text.isNotBlank() }
+            }
+            // 运行中不折叠：折叠会把上一步平铺的思考收进卡片（高度骤降），下一步的流式思考
+            // 又把它长回来——每步一次「旧思考消失、新思考出现」的上下晃动就是这么来的。
+            // 折叠统一放到整轮结束后一次完成（那时 running 变 false）。
+            dev.jishu.agent.core.planProcess(
+                steps, hasText,
+                minFold = if (running) Int.MAX_VALUE else 3,
+            )
+        }
+        segments.forEach { seg ->
+            when (seg) {
+                is dev.jishu.agent.core.ProcSegment.Folded -> TurnReportCard(
+                    process = proc.subList(seg.start, seg.end),
+                    running = false,
+                    steps = seg.steps,
+                    onPreviewImages = onPreviewImages,
+                )
+                is dev.jishu.agent.core.ProcSegment.Flat -> ProcFlatRange(
+                    proc = proc,
+                    from = seg.start,
+                    to = seg.end,
+                    state = state,
+                    copy = copy,
+                    liveTail = running,
+                    onPreviewImages = onPreviewImages,
+                    onOpenFile = onOpenFile,
+                )
             }
         }
 
         // ---- 结论 ----
+        // 多版回答的位置：只有这一轮有备选版时才有值（variantPos 表里只放多版的）
+        val vPos = if (g.userOrdinal >= 0) state.session.variantPos[g.userOrdinal] else null
         g.answer?.let { a ->
             MessageRow(
                 m = a,
                 index = g.answerIndex,
+                // 运行中的结论保持「流式形态」（思考尾部预览、不画图标/时间戳），收尾统一恢复
+                liveTail = running,
                 // 这里**绝不能**传 streaming = true。
                 //
                 // 曾经写成 state.turn.busy && g.answerIndex == lastAssistantIdx，
@@ -1737,18 +2042,72 @@ internal fun TurnBlock(
                 // 用户看到的就是「这一步早想完了还写着思考中，得等下一步完成才变」。
                 streaming = false,
                 cfg = state.themeConfig,
-                onLongPress = { at, r ->
-                    if (a.text.isNotBlank()) {
-                        onSetCopyTarget(CopyTarget(g.answerIndex, a.text, at, r, user = false))
-                    }
-                },
                 onCopy = copy,
                 onPreviewImages = onPreviewImages,
                 onOpenFile = onOpenFile,
                 onRetry = if (!state.turn.busy && g.answerIndex == lastAssistantIdx)
                     ({ state.regenerate() }) else null,
                 onDelete = { state.deleteMessage(g.answerIndex) },
+                // 多版回答切换（借鉴 dsh-Go）：只有这一轮有多版时才画条
+                variantPos = vPos,
+                onPrevVariant = if (vPos != null && !state.turn.busy &&
+                    dev.jishu.agent.core.AnswerVariants.canStep(vPos.first, vPos.second, -1)
+                ) ({ state.switchAnswerVariant(g.userOrdinal, -1) }) else null,
+                onNextVariant = if (vPos != null && !state.turn.busy &&
+                    dev.jishu.agent.core.AnswerVariants.canStep(vPos.first, vPos.second, +1)
+                ) ({ state.switchAnswerVariant(g.userOrdinal, +1) }) else null,
             )
+        }
+    }
+}
+
+/**
+ * 过程区里「平铺」的一段（一步，或不足折叠门槛的几步）。
+ *
+ * 与折叠卡的区别：正文直接展开在消息流里，用户不用点。所以这里按原始顺序
+ * 逐个渲染——连续的工具合成一行 [ToolStrip]，助手消息走 [MessageRow]
+ * （它内部已经会渲染思考块，这里绝不能再单独调 ReasoningBlock，
+ * 否则同一步的思考会显示两遍）。
+ */
+@Composable
+private fun ProcFlatRange(
+    proc: List<UiMessage>,
+    from: Int,
+    to: Int,
+    state: AppState,
+    copy: (String) -> Unit,
+    liveTail: Boolean = false,
+    onPreviewImages: ((List<String>, Int) -> Unit)?,
+    onOpenFile: ((Attachment) -> Unit)?,
+) {
+    var i = from
+    while (i < to) {
+        val item = proc[i]
+        when {
+            item.role == Role.TOOL -> {
+                var j = i
+                val run = ArrayList<UiMessage>()
+                while (j < to && proc[j].role == Role.TOOL) {
+                    run.add(proc[j]); j++
+                }
+                ToolStrip(run, onPreviewImages = onPreviewImages)
+                i = j
+            }
+            item.role == Role.ASSISTANT -> {
+                if (item.text.isNotBlank() || item.reasoning.isNotBlank()) {
+                    MessageRow(
+                        m = item,
+                        index = -1,
+                        liveTail = liveTail,
+                        cfg = state.themeConfig,
+                        onCopy = copy,
+                        onPreviewImages = onPreviewImages,
+                        onOpenFile = onOpenFile,
+                    )
+                }
+                i++
+            }
+            else -> i++
         }
     }
 }
@@ -1769,6 +2128,28 @@ internal fun ToolStrip(
     val failCount = items.count { !it.toolOk }
     val totalMs = items.sumOf { it.ms }
     val spent = if (totalMs > 0) dev.jishu.agent.core.formatSpentMs(totalMs) else ""
+    // 折叠态一行结论（借鉴 Eta）：失败给原因、成功给输出里最有信息量的一行。
+    // 原来是「跑了 N 个工具 · 1.7s」——等于什么都没说，用户必须点开才知道干了啥。
+    val conclusion = remember(items) {
+        val last = items.lastOrNull() ?: return@remember ""
+        val slowest = items.maxByOrNull { it.ms }
+        val pick = if (items.any { !it.toolOk }) items.lastOrNull { !it.toolOk } ?: last
+                   else slowest ?: last
+        val body = dev.jishu.agent.core.toolConclusion(pick.toolOk, pick.text)
+        if (body.isEmpty()) "" else "${pick.toolName ?: "工具"}：$body"
+    }
+    // 慢工具计时（>3s）才显示：一闪而过的秒数是噪声
+    val slowNote = remember(items) {
+        val slowest = items.maxByOrNull { it.ms } ?: return@remember ""
+        if (dev.jishu.agent.core.isSlowTool(slowest.ms))
+            "${slowest.toolName ?: "工具"} ${dev.jishu.agent.core.formatSpentMs(slowest.ms)}"
+        else ""
+    }
+    // 连续同工具合并（借鉴 Eta）：展开后不再是十几张一模一样的卡，
+    // 而是「grep × 4」一个可点开的节点。只有连续同名才合，中间夹了别的就断组。
+    val groups = remember(items) {
+        dev.jishu.agent.core.groupConsecutiveTools(items.map { it.toolName })
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(
             // 竖向内边距 3dp → 1dp：这行「跑了 N 个工具 · 1.7s」和上下两个块
@@ -1786,8 +2167,11 @@ internal fun ToolStrip(
             Text(
                 buildString {
                     append("跑了 ${items.size} 个工具")
+                    // 有合并时把组数也报出来：让用户知道下面看到的是节点不是散卡
+                    if (groups.size < items.size) append("（${groups.size} 组）")
                     if (spent.isNotEmpty()) append(" · $spent")
                     if (failCount > 0) append(" · $failCount 失败")
+                    if (!open && slowNote.isNotEmpty()) append(" · 最慢 $slowNote")
                 },
                 color = TextDim,
                 fontSize = 11.sp,
@@ -1800,12 +2184,29 @@ internal fun ToolStrip(
                 fontWeight = FontWeight.Medium,
             )
         }
+        // 折叠态的第二行：一行结论。展开时不给（展开后每个 ToolBlock 自己带摘要）
+        if (!open && conclusion.isNotEmpty()) {
+            Text(
+                conclusion,
+                color = TextDim,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 13.dp, end = 2.dp, bottom = 1.dp),
+            )
+        }
         if (open) {
             Column(
                 Modifier.padding(top = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(MsgSpace.inside),
             ) {
-                items.forEach { ToolBlock(it, showArtifact = false) }
+                groups.forEach { g ->
+                    if (g.count == 1) {
+                        ToolBlock(items[g.start], showArtifact = false)
+                    } else {
+                        ToolGroupNode(g.name, items.subList(g.start, g.end))
+                    }
+                }
             }
         }
         // 产物（生图/生视频）必须露在折叠区外面：
@@ -1816,17 +2217,131 @@ internal fun ToolStrip(
     }
 }
 
+/**
+ * 连续同工具合并节点（借鉴 Eta：连续调用同一工具合成一个节点）。
+ *
+ * 一轮里模型常常连调 4~5 次同一工具（grep 换关键词、read 翻几个文件）——
+ * 展开后铺十几张一模一样的卡，扫读成本高。这里折成一个「grep × 4」节点，
+ * 点开才逐个 [ToolBlock]。count==1 时不走这里（调用处直接用 ToolBlock）。
+ */
+@Composable
+internal fun ToolGroupNode(
+    name: String,
+    items: List<UiMessage>,
+) {
+    var open by remember { mutableStateOf(false) }
+    val failCount = items.count { !it.toolOk }
+    val totalMs = items.sumOf { it.ms }
+    val spent = if (totalMs > 0) dev.jishu.agent.core.formatSpentMs(totalMs) else ""
+    val tone = if (failCount > 0) Danger else Accent
+    Column(Modifier.fillMaxWidth()) {
+        Surface(
+            color = CardAlt,
+            shape = RoundedCornerShape(10.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                .clickable { open = !open },
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(7.dp).clip(CircleShape).background(tone))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    name,
+                    color = TextMain,
+                    fontSize = 13.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Text(
+                    "× ${items.size}",
+                    color = tone,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+                if (spent.isNotEmpty()) {
+                    Text(
+                        "· $spent",
+                        color = TextDim,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+                if (failCount > 0) {
+                    Text(
+                        "· $failCount 失败",
+                        color = Danger,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    if (open) "收起" else "展开",
+                    color = AccentDeep,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        if (open) {
+            Column(
+                Modifier.padding(top = 5.dp, start = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(MsgSpace.inside),
+            ) {
+                items.forEach { ToolBlock(it, showArtifact = false) }
+            }
+        }
+    }
+}
+
+/**
+ * 过程区里「只有思考 + 工具、没有正文」的那几步的折叠卡。
+ *
+ * 什么时候出现：连续的「无正文步」达到 3 步以上时，折掉前面几步、最后一步仍平铺在下面
+ * （正在发生的仍看得见）。带正文的助手消息永远平铺，不会进这张卡——
+ * 排布规则在 core/ChatLogic.planProcess 里（纯函数，可单测）。
+ *
+ * @param process 被折叠的那些消息（按时间序，含思考消息与工具结果）
+ * @param running 这一轮是否还在跑（标题文案用）
+ * @param steps   折叠了多少步（步 = 一条助手消息 + 它调的一批工具）
+ */
 @Composable
 internal fun TurnReportCard(
     process: List<UiMessage>,
     running: Boolean,
+    steps: Int = 0,
+    onPreviewImages: ((List<String>, Int) -> Unit)? = null,
 ) {
     var open by remember { mutableStateOf(false) }
     val tools = process.filter { it.role == Role.TOOL }
     val thinkCount = process.count { it.role == Role.ASSISTANT && it.reasoning.isNotBlank() }
     val failCount = tools.count { !it.toolOk }
-    val totalMs = tools.sumOf { it.ms }
-    val spent = if (totalMs > 0) dev.jishu.agent.core.formatSpentMs(totalMs) else ""
+    // 耗时 = 工具 + 思考。旧版只算工具，于是卡片写「0.9s」而点开每一步都十几秒，
+    // 4 次思考的四十多秒整个消失，数字对不上（用户截图里那张卡就是这样）。
+    val toolMs = tools.sumOf { it.ms }
+    val thinkMs = process.filter { it.role == Role.ASSISTANT }.sumOf { it.reasoningMs }
+    val title = dev.jishu.agent.core.processSummaryTitle(
+        steps = steps,
+        thinkCount = thinkCount,
+        toolCount = tools.size,
+        failCount = failCount,
+        spentMs = toolMs + thinkMs,
+        running = running,
+    )
 
     Surface(
         color = CardAlt,
@@ -1845,13 +2360,7 @@ internal fun TurnReportCard(
                         .background(if (failCount > 0) Danger else Accent)
                 )
                 Text(
-                    buildString {
-                        append(if (running) "工作中" else "过程报告")
-                        if (thinkCount > 0) append(" · 思考 $thinkCount 次")
-                        if (tools.isNotEmpty()) append(" · 工具 ${tools.size} 个")
-                        if (spent.isNotEmpty()) append(" · $spent")
-                        if (failCount > 0) append(" · $failCount 个失败")
-                    },
+                    title,
                     color = TextMain,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -1873,7 +2382,7 @@ internal fun TurnReportCard(
                 ) {
                     process.forEach { item ->
                         when (item.role) {
-                            Role.TOOL -> ToolBlock(item)
+                            Role.TOOL -> ToolBlock(item, onPreviewImages = onPreviewImages, showArtifact = false)
                             Role.ASSISTANT -> {
                                 if (item.reasoning.isNotBlank()) {
                                     ReasoningBlock(
@@ -1897,6 +2406,11 @@ internal fun TurnReportCard(
                     }
                 }
             }
+            // 产物（生图/生视频）必须露在展开区外面，理由与 ToolStrip 完全一致：
+            // 收起态下 ToolBlock 压根不会被 compose，里面画的图也跟着不存在；
+            // 展开时又传了 showArtifact=false，所以这里若不补一遍，被折叠的步里
+            // 生成的图就彻底看不见了（用户反馈过的「生成了但消息里不显示」）。
+            process.forEach { MediaArtifact(it.text, onClick = onPreviewImages) }
         }
     }
 }

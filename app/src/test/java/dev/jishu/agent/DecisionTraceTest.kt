@@ -41,11 +41,71 @@ class DecisionTraceTest {
 
     @Test
     fun approval_whitelistExempts() {
-        val always = DecisionTrace.approval("sh", Risk.HIGH, 0, alwaysAllowed = true, sessionAllowed = false)
+        // 工具级白名单只对「能给工具级授权」的工具生效：高危 shell 已被 1432 收紧
+        // （allowToolLevelGrant 为 false），所以拿 build_apk 验证这条路径。
+        val always = DecisionTrace.approval("build_apk", Risk.HIGH, 0, alwaysAllowed = true, sessionAllowed = false)
         assertEquals("allow", always.verdict)
         assertEquals("ALWAYS_WHITELIST", always.reason)
-        val session = DecisionTrace.approval("sh", Risk.HIGH, 0, alwaysAllowed = false, sessionAllowed = true)
+        val session = DecisionTrace.approval("build_apk", Risk.HIGH, 0, alwaysAllowed = false, sessionAllowed = true)
         assertEquals("SESSION_ALLOWED", session.reason)
+    }
+
+    @Test
+    fun approval_highRiskShToolWhitelistIsBlocked() {
+        // 历史遗留的 sh#HIGH 白名单：日志必须跟真实行为一致（要弹窗），
+        // 不能还写成 allow —— 否则复盘时分不清是「白名单没配」还是「白名单对高危 shell 无效」。
+        val always = DecisionTrace.approval("sh", Risk.HIGH, 0, alwaysAllowed = true, sessionAllowed = false)
+        assertEquals("ask", always.verdict)
+        assertEquals("HIGH_TOOL_GRANT_BLOCKED", always.reason)
+        val session = DecisionTrace.approval("sh", Risk.HIGH, 0, alwaysAllowed = false, sessionAllowed = true)
+        assertEquals("ask", session.verdict)
+        assertEquals("HIGH_TOOL_GRANT_BLOCKED", session.reason)
+    }
+
+    @Test
+    fun approval_fullCommandWhitelistExempts() {
+        // 整条命令白名单（1433 复合命令的授权粒度）：
+        val f = DecisionTrace.approval(
+            "sh", Risk.HIGH, 0,
+            alwaysAllowed = false, sessionAllowed = false,
+            fullAllowed = true,
+        )
+        assertEquals("allow", f.verdict)
+        assertEquals("FULL_CMD_WHITELIST", f.reason)
+        val fs = DecisionTrace.approval(
+            "sh", Risk.HIGH, 0,
+            alwaysAllowed = false, sessionAllowed = false,
+            fullSessionAllowed = true,
+        )
+        assertEquals("FULL_CMD_SESSION_ALLOWED", fs.reason)
+    }
+
+    @Test
+    fun approval_prefixWhitelistExempts() {
+        // 命令前缀白名单：理由 token 要能和「整工具放行」区分开，
+        // 否则事后看日志分不清是放开了整个 sh 还是只放开了一条命令。
+        val p = DecisionTrace.approval(
+            "sh", Risk.HIGH, 0,
+            alwaysAllowed = false, sessionAllowed = false,
+            prefixAllowed = true,
+        )
+        assertEquals("allow", p.verdict)
+        assertEquals("PREFIX_WHITELIST", p.reason)
+
+        val ps = DecisionTrace.approval(
+            "sh", Risk.HIGH, 0,
+            alwaysAllowed = false, sessionAllowed = false,
+            prefixSessionAllowed = true,
+        )
+        assertEquals("PREFIX_SESSION_ALLOWED", ps.reason)
+
+        // 都没命中时仍是要确认
+        val ask = DecisionTrace.approval(
+            "sh", Risk.HIGH, 0,
+            alwaysAllowed = false, sessionAllowed = false,
+        )
+        assertEquals("ask", ask.verdict)
+        assertEquals("HIGH_NOT_WHITELISTED", ask.reason)
     }
 
     /**

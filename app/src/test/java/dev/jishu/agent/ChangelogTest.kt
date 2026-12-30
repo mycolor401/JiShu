@@ -19,7 +19,7 @@ class ChangelogTest {
     @Test
     fun latest_isFirstAndNonEmpty() {
         val n = Changelog.latest()
-        assertEquals("1.2.8", n.version)
+        assertEquals("1.3.0", n.version)
         assertTrue(n.headline.isNotBlank())
         assertTrue(n.groups.isNotEmpty())
         assertTrue(n.groups.all { it.name.isNotBlank() && it.items.isNotEmpty() })
@@ -27,6 +27,7 @@ class ChangelogTest {
 
     @Test
     fun forVersion_toleratesVPrefix() {
+        assertEquals("1.3.0", Changelog.forVersion("1.3.0")?.version)
         assertEquals("1.2.8", Changelog.forVersion("1.2.8")?.version)
         assertEquals("1.2.8", Changelog.forVersion("v1.2.8")?.version)
         assertEquals("1.2.8", Changelog.forVersion("V1.2.8")?.version)
@@ -37,7 +38,7 @@ class ChangelogTest {
     @Test
     fun shouldAnnounce_firstInstall() {
         // 全新安装：lastSeen 为空，当前版本有公告 → 弹
-        assertTrue(Changelog.shouldAnnounce("1.2.8", ""))
+        assertTrue(Changelog.shouldAnnounce("1.3.0", ""))
     }
 
     @Test
@@ -55,7 +56,7 @@ class ChangelogTest {
     @Test
     fun shouldAnnounce_unknownVersion_doesNotPopBlankDialog() {
         // 新版本还没写公告 → 不弹，而不是弹一个空框
-        assertFalse(Changelog.shouldAnnounce("1.3.0", "1.2.8"))
+        assertFalse(Changelog.shouldAnnounce("9.9.9", "1.3.0"))
         assertFalse(Changelog.shouldAnnounce("", "1.2.8"))
     }
 

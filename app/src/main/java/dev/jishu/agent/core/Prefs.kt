@@ -317,6 +317,24 @@ class Prefs(private val ctx: Context) {
         sp.edit().putStringSet("think_off_unsupported", cur + key).apply()
     }
 
+    /**
+     * 不认 reasoning_content 回传的档案指纹。
+     *
+     * 带 tool_calls 的助手消息默认回传 reasoning_content（DeepSeek 思考模式的
+     * 硬要求，不回传模型每轮工具后都要重新推理一遍）。个别严格校验请求体的
+     * 中转会因此 400；被拒一次就记下来，这个档案之后直接不回传，
+     * 与思考参数黑名单同一套「一次 400 换永久安静」。
+     */
+    val reasoningEchoUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("reasoning_echo_unsupported", emptySet()) ?: emptySet()
+
+    fun markReasoningEchoUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = reasoningEchoUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("reasoning_echo_unsupported", cur + key).apply()
+    }
+
     /* ---------------- MCP 服务器 ---------------- */
 
     var mcpServers: List<McpServerConfig>
@@ -455,9 +473,9 @@ class Prefs(private val ctx: Context) {
         get() = sp.getBoolean("build_tools_manual_ok", false)
         set(v) = sp.edit().putBoolean("build_tools_manual_ok", v).apply()
 
-    /** 当前选中的 Linux 环境 id(默认完整构建环境)。 */
+    /** 当前选中的 Linux 环境 id(默认 Debian 13 基础档)。 */
     var selectedEnvId: String
-        get() = sp.getString("selected_env_id", "build_full") ?: "build_full"
+        get() = sp.getString("selected_env_id", "debian_13") ?: "debian_13"
         set(v) = sp.edit().putString("selected_env_id", v).apply()
 
     /** 某个 Linux 环境的下载地址；build_full 兼容回退到旧 rootfsUrl。 */
@@ -472,6 +490,22 @@ class Prefs(private val ctx: Context) {
 
     fun setEnvUrl(id: String, v: String) = sp.edit().putString("env_url_$id", v.trim()).apply()
 
+    /**
+     * 某环境包的「已核验过」指纹（TOFU：首次下载后记下）。
+     *
+     * 为什么需要：内置 5 个环境的 sha256 全是空串（上游 rootfs 会随版本更新，
+     * 硬编值会让老用户在上游发新版当天集体下载失败）。于是完整校验从没跑过 ——
+     * F-02 里那句「核对 sha256」只是代码里的一句话。
+     * 这里补上首次信任：第一次下载记下指纹，以后每次都必须一致 ——
+     * 中间人换包、镜像被改、地址填错都会被抓到；上游发了新版则由用户清掉该环境的复核值再下。
+     */
+    fun envSha(id: String): String = sp.getString("env_sha_$id", "") ?: ""
+    fun setEnvSha(id: String, v: String) =
+        sp.edit().putString("env_sha_$id", v.trim()).apply()
+
+    /** 清掉某环境的已记指纹（上游发新版、用户想重下时用）。 */
+    fun clearEnvSha(id: String) = sp.edit().remove("env_sha_$id").apply()
+
     /** 某发行版选中的 apt 换源镜像 id(按 distro 名存，如 DEBIAN/UBUNTU/KALI)。 */
     fun aptMirrorId(distro: String): String = sp.getString("apt_mirror_$distro", "") ?: ""
     fun setAptMirrorId(distro: String, v: String) = sp.edit().putString("apt_mirror_$distro", v).apply()
@@ -481,13 +515,111 @@ class Prefs(private val ctx: Context) {
      * 从未写过（key 不存在）时给一组内置默认值；用户主动清空后就是真的空，不再回填。
      */
     var quickCommands: List<QuickCommand>
-        get() = if (!sp.contains("quick_cmds_json")) QuickCommand.defaults()
-        else QuickCommand.listFromJson(sp.getString("quick_cmds_json", "[]") ?: "[]")
-        set(v) = sp.edit().putString("quick_cmds_json", QuickCommand.listToJson(v)).apply()
+        get() {
+            if (!sp.contains("quick_cmds_json")) return QuickCommand.defaults()
+            val list = QuickCommand.listFromJson(sp.getString("quick_cmds_json", "[]") ?: "[]")
+            // 老用户升级补齐：内置「深度研究」是后加的，只补一次（用户删掉后不会再塞回来）
+            if (!sp.getBoolean("quick_deep_research_added", false)) {
+                val dr = QuickCommand.deepResearch()
+                val has = list.any { it.id == dr.id || it.label == dr.label }
+                if (has) {
+                    sp.edit().putBoolean("quick_deep_research_added", true).apply()
+                } else {
+                    val merged = list + dr
+                    sp.edit()
+                        .putString("quick_cmds_json", QuickCommand.listToJson(merged))
+                        .putBoolean("quick_deep_research_added", true)
+                        .apply()
+                    return merged
+                }
+            }
+            return list
+        }
+        set(v) {
+            // 写列表同时置位补齐标记：新用户首次操作若就是删除「深度研究」，
+            // 不置位的话下次读取会走迁移分支把它重新塞回来
+            sp.edit()
+                .putString("quick_cmds_json", QuickCommand.listToJson(v))
+                .putBoolean("quick_deep_research_added", true)
+                .apply()
+        }
 
     fun upsertQuickCommand(c: QuickCommand) {
         quickCommands = QuickCommand.upsertInto(quickCommands, c)
     }
+
+    /* ---------------- 常用功能收藏夹（右侧面板） ---------------- */
+
+    /**
+     * 右侧「常用功能」面板里的收藏夹：用户自己挑的有序列表。
+     * 从没写过时给一组默认项（开箱即用）；用户主动清空后就是真的空，不再回填。
+     */
+    var favoriteFeatures: List<FavoriteFeature>
+        get() {
+            if (!sp.contains("fav_features_json")) return FavoriteFeature.defaults()
+            val raw = FavoriteFeature.listFromJson(sp.getString("fav_features_json", "[]") ?: "[]")
+            // 迁移：早期默认收藏里带过「压缩上下文」，后来按要求撤掉了（三点菜单里本来就有）。
+            // 老设备存的还是那份 6 项，读出来顺手剔掉并落库，面板里才不会再冒出来。
+            val cleaned = raw.filterNot { it.id == "compress" }
+            if (cleaned.size != raw.size) {
+                sp.edit().putString("fav_features_json", FavoriteFeature.listToJson(cleaned)).apply()
+            }
+            return cleaned
+        }
+        set(v) {
+            sp.edit().putString("fav_features_json", FavoriteFeature.listToJson(v)).apply()
+        }
+
+    /** 加一项：已在收藏里就替换（保留原位置），否则追加到末尾。 */
+    fun upsertFavoriteFeature(f: FavoriteFeature) {
+        val list = favoriteFeatures.toMutableList()
+        val i = list.indexOfFirst { it.id == f.id }
+        if (i >= 0) list[i] = f else list.add(f)
+        favoriteFeatures = list
+    }
+
+    fun removeFavoriteFeature(id: String) {
+        favoriteFeatures = favoriteFeatures.filterNot { it.id == id }
+    }
+
+    /** 上下移动一项：delta = -1 上移，+1 下移。 */
+    fun moveFavoriteFeature(id: String, delta: Int) {
+        val list = favoriteFeatures.toMutableList()
+        val i = list.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val j = i + delta
+        if (j !in list.indices) return
+        val item = list.removeAt(i)
+        list.add(j, item)
+        favoriteFeatures = list
+    }
+
+    /* ---------------- 语音（P2）：语音输入与朗读 ---------------- */
+
+    /** 语音识别引擎：auto（默认，优先内置离线）/ offline（内置离线）/ system / api */
+    var voiceAsrEngine: String
+        get() = sp.getString("voice_asr_engine", "auto") ?: "auto"
+        set(v) = sp.edit().putString("voice_asr_engine", v).apply()
+
+    /** API 转写复用的模型档案 id；空 = 跟随当前档案 */
+    var voiceAsrProfileId: String
+        get() = sp.getString("voice_asr_profile_id", "") ?: ""
+        set(v) = sp.edit().putString("voice_asr_profile_id", v).apply()
+
+    /** API 转写模型名（OpenAI 兼容端点通常为 whisper-1） */
+    var voiceAsrModel: String
+        get() = sp.getString("voice_asr_model", "whisper-1") ?: "whisper-1"
+        set(v) = sp.edit().putString("voice_asr_model", v.trim()).apply()
+
+    /** 整轮结束后是否自动朗读回复（默认关） */
+    var voiceAutoSpeak: Boolean
+        get() = sp.getBoolean("voice_auto_speak", false)
+        set(v) = sp.edit().putBoolean("voice_auto_speak", v).apply()
+
+    /** 语音识别语言（系统识别用完整 language tag；API 转写取前两位） */
+    var voiceLanguage: String
+        get() = sp.getString("voice_language", "zh-CN") ?: "zh-CN"
+        set(v) = sp.edit().putString("voice_language", v).apply()
 
     fun deleteQuickCommand(id: String) {
         quickCommands = quickCommands.filterNot { it.id == id }
@@ -543,6 +675,16 @@ class Prefs(private val ctx: Context) {
         get() = sp.getFloat("theme_code_font_scale", 1f)
         set(v) = sp.edit().putFloat("theme_code_font_scale", v.coerceIn(0.8f, 1.5f)).apply()
 
+    /**
+     * 对话正文字号缩放（0.8~1.6）：只放大/缩小聊天消息的正文，不动其它界面。
+     *
+     * 为什么不复用 theme_font_scale：那个经 LocalDensity 全局缩放所有 sp，
+     * 连按钮、副标题、状态栏跟着一起变，想「正文舒服点、别的小字别变大」时有两难。
+     */
+    var themeChatFontScale: Float
+        get() = sp.getFloat("theme_chat_font_scale", 1f)
+        set(v) = sp.edit().putFloat("theme_chat_font_scale", v.coerceIn(0.8f, 1.6f)).apply()
+
     /** 玻璃高光强度（0~0.4） */
     var themeGlassAlpha: Float
         get() = sp.getFloat("theme_glass_alpha", 0.14f)
@@ -590,6 +732,14 @@ class Prefs(private val ctx: Context) {
     var autoDelegate: Boolean
         get() = sp.getBoolean("auto_delegate", false)
         set(v) = sp.edit().putBoolean("auto_delegate", v).apply()
+
+    /**
+     * 记忆宫殿·自动沉淀：回合结束后自动提炼稳定事实入长期记忆。默认关——
+     * 自动写记忆是「替用户做主」的动作，必须显式开启；角色会话与敏感内容永不自动记。
+     */
+    var autoMemoryExtract: Boolean
+        get() = sp.getBoolean("auto_memory_extract", false)
+        set(v) = sp.edit().putBoolean("auto_memory_extract", v).apply()
 
     /** 预置专业角色库是否已灌入(只灌一次，用户删光也不重复灌) */
     var presetSeeded: Boolean
@@ -721,6 +871,18 @@ class Prefs(private val ctx: Context) {
         get() = sp.getBoolean("root_default", false)
         set(v) = sp.edit().putBoolean("root_default", v).apply()
 
+    /**
+     * 允许网络工具访问本机 / 局域网地址（默认关）。
+     *
+     * 关着的时候 `web_fetch` / `http_request` / `web_search` 拒绝 127.*、10.*、
+     * 192.168.*、169.254.*、localhost、局域网短名等目标 —— 否则提示注入可以让模型
+     * 去抓本机的 DevTools / adb / 路由器管理页，那些服务默认信任本机请求。
+     * 自己确实要调本机接口时再打开。见 [UrlGuard]。
+     */
+    var allowLocalNet: Boolean
+        get() = sp.getBoolean("allow_local_net", false)
+        set(v) = sp.edit().putBoolean("allow_local_net", v).apply()
+
     /** proot 容器前缀命令，例如 "proot-distro login ubuntu --" ；空表示不用 */
     var prootPrefix: String
         get() = sp.getString("proot_prefix", "") ?: ""
@@ -751,6 +913,57 @@ class Prefs(private val ctx: Context) {
         schedules = schedules.filterNot { it.id == id }
     }
 
+    /** 场景自动化规则（JSON 落 SharedPreferences，与 schedules 同一套取舍） */
+    var autoRules: List<AutoRule>
+        get() = AutoRule.listFromJson(sp.getString("auto_rules_json", "[]") ?: "[]")
+        set(v) = sp.edit().putString("auto_rules_json", AutoRule.listToJson(v)).apply()
+
+    fun upsertRule(r: AutoRule) = synchronized(LOCK) {
+        val list = autoRules.toMutableList()
+        val i = list.indexOfFirst { it.id == r.id }
+        if (i >= 0) list[i] = r else list.add(r)
+        autoRules = list
+    }
+
+    /** 只更新 lastRun（与 markScheduleRun 同理：避免整份覆盖冲掉并发编辑） */
+    fun markRuleRun(id: String, at: Long = System.currentTimeMillis()) = synchronized(LOCK) {
+        autoRules = autoRules.map { if (it.id == id) it.copy(lastRun = at) else it }
+    }
+
+    fun deleteRule(id: String) = synchronized(LOCK) {
+        autoRules = autoRules.filterNot { it.id == id }
+    }
+
+    /** 顶栏玻璃：能力/设置/总览的半透明顶栏+渐变带。默认开（1419 起的既有视觉）。 */
+    var glassTopBar: Boolean
+        get() = sp.getBoolean("glass_top_bar", true)
+        set(v) = sp.edit().putBoolean("glass_top_bar", v).apply()
+
+    /** 对话页顶栏玻璃：消息从顶栏下滚过。默认关（对话页首屏最贵，叠层布局单独开关）。 */
+    var glassChatBar: Boolean
+        get() = sp.getBoolean("glass_chat_bar", false)
+        set(v) = sp.edit().putBoolean("glass_chat_bar", v).apply()
+
+    /** 底栏玻璃：导航栏加半透明白面板+顶部渐变。默认关（保持「图标浮在灰底上」的原设计）。 */
+    var glassBottomBar: Boolean
+        get() = sp.getBoolean("glass_bottom_bar", false)
+        set(v) = sp.edit().putBoolean("glass_bottom_bar", v).apply()
+
+    /** 栏板玻璃不透明度（0.5~1.0，1=不透明）。顶栏底栏共用一个强度。 */
+    var glassBarAlpha: Float
+        get() = clampGlassAlpha(sp.getFloat("glass_bar_alpha", 0.88f))
+        set(v) = sp.edit().putFloat("glass_bar_alpha", clampGlassAlpha(v)).apply()
+
+    /** 每日简报：定时生成并推通知。默认关（主动推送必须显式开启）。 */
+    var briefingEnabled: Boolean
+        get() = sp.getBoolean("briefing_enabled", false)
+        set(v) = sp.edit().putBoolean("briefing_enabled", v).apply()
+
+    /** 每日简报的推送时刻（HH:mm） */
+    var briefingTime: String
+        get() = sp.getString("briefing_time", "08:00") ?: "08:00"
+        set(v) = sp.edit().putString("briefing_time", v).apply()
+
     /**
      * 永久放行清单：「工具名#风险级别」。
      * 用户在审批弹窗点「总是允许」后写入，之后同类操作不再弹窗。
@@ -762,7 +975,34 @@ class Prefs(private val ctx: Context) {
 
     fun addAlwaysAllow(key: String) {
         if (key.isBlank()) return
-        alwaysAllow = alwaysAllow + key
+        var next = alwaysAllow + key
+        /*
+         * 逐字命令（#full:）这一档要限个量。
+         *
+         * 它按命令原文哈希建 key —— 每授权一次新命令就多一条，没有任何去重。
+         * 1432~1434 期间因为 ShellTool 把 root 一律判 HIGH，每条命令都弹窗、
+         * 每条授权都单独占一行，「已授权」列表实测涨到 17 条以上还在涨（截图），
+         * 用户的原话是「这个记录不得撑爆」。
+         *
+         * 除了把误判的风险分级改对（见 ShellTool.riskFor），这里再加一道硬上限：
+         * full: 类条目最多留 MAX_FULL 条，超了丢最早的非当前条目 —— 丢了只是要重新点一次，
+         * 不会放宽任何权限。
+         */
+        val fulls = next.filter { it.contains("#full:") }
+        if (fulls.size > MAX_FULL_GRANTS) {
+            val keep = fulls.toList().takeLast(MAX_FULL_GRANTS).toSet() + key
+            next = next.filter { !it.contains("#full:") || it in keep }.toSet()
+        }
+        alwaysAllow = next
+    }
+
+    /** 逐字命令授权的上限（超出丢最旧的，只是要重新确认一次）。 */
+    private val MAX_FULL_GRANTS = 40
+
+    /** 删掉单条授权（设置页「已授权」列表逐行可删）。 */
+    fun removeAlwaysAllow(key: String) {
+        if (key.isBlank()) return
+        alwaysAllow = alwaysAllow - key
     }
 
     fun clearAlwaysAllow() {
@@ -1018,6 +1258,40 @@ class Prefs(private val ctx: Context) {
         set(v) = sp.edit().putBoolean("capsule_enabled", v).apply()
 
     /**
+     * 自动返航：工具把界面带离机枢（启动别的 App、跳别的页面）后，
+     * 拿到结果就自动回到对话页；整轮结束还在外面也兜底回一次。
+     *
+     * 默认开。关掉后机枢离开就留在外面，只靠悬浮胶囊上的「回到机枢 ›」。
+     */
+    var autoReturnToChat: Boolean
+        get() = sp.getBoolean("auto_return_to_chat", true)
+        set(v) = sp.edit().putBoolean("auto_return_to_chat", v).apply()
+
+    /**
+     * 通知优先：机枢不在前台时，审批 / 提问只发系统通知，不自动把 App 拉回前台、
+     * 也不切当前会话（点通知再回来处理）。默认开。
+     * 关闭 = 完全保留旧行为：被工具带离后靠「干完活自动回到对话页」把界面拉回来。
+     */
+    var notifyFirst: Boolean
+        get() = sp.getBoolean("notify_first", true)
+        set(v) = sp.edit().putBoolean("notify_first", v).apply()
+
+    /** 「需要你处理」通知开关（审批 / 提问）。关掉后只更新中枢角标，不发系统通知。 */
+    var notifyNeedsYou: Boolean
+        get() = sp.getBoolean("notify_needs_you", true)
+        set(v) = sp.edit().putBoolean("notify_needs_you", v).apply()
+
+    /** 回合完成通知开关（后台运行 ≥ 10 秒的回合结束时提醒）。 */
+    var notifyDone: Boolean
+        get() = sp.getBoolean("notify_done", true)
+        set(v) = sp.edit().putBoolean("notify_done", v).apply()
+
+    /** 团队任务提醒开关（子 Agent 待审查 / 失败）。 */
+    var notifyTeam: Boolean
+        get() = sp.getBoolean("notify_team", true)
+        set(v) = sp.edit().putBoolean("notify_team", v).apply()
+
+    /**
      * 胶囊上次停在哪个形态：0 圆点 / 1 胶囊 / 2 卡片。
      *
      * 为什么持久化：用户把它拖到某个角落、缩成圆点，是「我就想让它待在那儿」的明确表达。
@@ -1045,4 +1319,20 @@ class Prefs(private val ctx: Context) {
     var vdPreviewY: Int
         get() = sp.getInt("vd_preview_y", 120)
         set(v) = sp.edit().putInt("vd_preview_y", v).apply()
+
+    /** 悬浮预览距左边的偏移（dp）。曾固定 4dp 贴左边缘，现在可随意拖。 */
+    var vdPreviewX: Int
+        get() = sp.getInt("vd_preview_x", 4)
+        set(v) = sp.edit().putInt("vd_preview_x", v).apply()
+
+    /**
+     * 悬浮预览的宽度（dp）。高度不用存：按虚拟屏宽高比（3168/1440）算出来。
+     *
+     * 存宽不存高有原因：两个方向各自可调的话，用户很容易把窗拉成一个和虚拟屏
+     * 不匹配的扁长/瘦高条，画面 letterbox 越来越宽、可点区域越来越小。
+     * 只给一个「宽」自由度，比例始终对得上，点击坐标换算也永远正确。
+     */
+    var vdPreviewW: Int
+        get() = sp.getInt("vd_preview_w", 64)
+        set(v) = sp.edit().putInt("vd_preview_w", v).apply()
 }

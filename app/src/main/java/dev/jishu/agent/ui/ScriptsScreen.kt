@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,14 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.script.Script
@@ -77,14 +67,14 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             subtitle = if (app.script.runningScript != null) {
                 "正在运行「${app.script.runningScript}」…"
             } else {
-                "${list.size} 个脚本 · 点运行即可重放整套界面流程"
+                "${list.size} 个脚本 · 把点击流程存下来，一点就重放"
             },
             subtitleColor = if (app.script.runningScript != null) AccentDeep else TextDim,
-            leading = {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
-                }
-            },
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
                 JButton("新建", small = true, kind = JBtn.Secondary) {
                     seedBody = TEMPLATE
@@ -132,18 +122,25 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             }
 
             item {
-                JCard(bg = CardAlt) {
-                    JChip("脚本语法", AccentDeep, AccentSoft)
-                    JMonoHint(
-                        "var who = \"张三\"\n" +
-                            "launch(\"com.tencent.mm\")\n" +
-                            "wait(1500)\n" +
-                            "if find_text(\"搜索\"):\n" +
-                            "  click_text(\"搜索\")\n" +
-                            "  input_text(\$who)\n" +
-                            "repeat 2:\n" +
-                            "  swipe(500, 1200, 500, 600)",
-                    )
+                JCard {
+                    JCardTitle("脚本语法")
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(CardAlt, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        JMonoHint(
+                            "var who = \"张三\"\n" +
+                                "launch(\"com.tencent.mm\")\n" +
+                                "wait(1500)\n" +
+                                "if find_text(\"搜索\"):\n" +
+                                "  click_text(\"搜索\")\n" +
+                                "  input_text(\$who)\n" +
+                                "repeat 2:\n" +
+                                "  swipe(500, 1200, 500, 600)",
+                        )
+                    }
                     JHint(
                         "动作：launch / wait / click_text / click_id / click_desc / click_xy / " +
                             "long_press / input_text / swipe / back / home / screenshot / log；" +
@@ -178,11 +175,11 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
     }
 
     deleting?.let { s ->
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("删除脚本？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) },
+            title = { Text("删除脚本？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Text(
                     "「${s.name}」会被删除，不能恢复。",
@@ -198,7 +195,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleting = null }) {
+                JDialogTextButton(onClick = { deleting = null }) {
                     Text("取消", color = TextDim, fontSize = 13.sp)
                 }
             },
@@ -224,7 +221,7 @@ private fun ScriptRow(
     val lines = remember(script.body) { script.body.lines().count { it.isNotBlank() } }
     val failed = script.lastStatus.startsWith("fail")
 
-    JCard(border = if (running) Accent else Line) {
+    JCard(gap = 8.dp) {
         Row(
             Modifier.fillMaxWidth().clickable { onToggle() },
             verticalAlignment = Alignment.CenterVertically,
@@ -233,24 +230,23 @@ private fun ScriptRow(
                 Text(
                     script.name,
                     color = TextMain,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
                 )
                 if (script.description.isNotBlank()) {
                     Text(
                         script.description,
                         color = TextDim,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(top = 2.dp),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
             }
             if (running) {
-                JChip("运行中", AccentDeep, AccentSoft)
+                JStatusChip("运行中", JChipKind.Ok)
             } else if (script.runCount > 0) {
-                JChip(if (failed) "上次失败" else "上次成功", if (failed) Warn else AccentDeep, if (failed) WarnSoft else AccentSoft)
+                JStatusChip(if (failed) "上次失败" else "上次成功", if (failed) JChipKind.Warn else JChipKind.Ok)
             }
         }
 
@@ -259,12 +255,11 @@ private fun ScriptRow(
             // 原来挤一行时，脚本一多（9 行·运行 4 次·10-19 11:27）就会被右侧按钮压成省略号，
             // 两行各自短，右边缘对齐反而更整齐。
             Column(Modifier.weight(1f)) {
-                JMonoHint("$lines 行 · 运行 ${script.runCount} 次", singleLine = true)
+                JMonoHint("$lines 行 · 运行 ${script.runCount} 次")
                 if (script.lastRunAt > 0) {
                     JMonoHint(
                         fmt.format(Date(script.lastRunAt)),
                         color = TextDim,
-                        singleLine = true,
                         modifier = Modifier.padding(top = 1.dp),
                     )
                 }
@@ -286,21 +281,21 @@ private fun ScriptRow(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .background(CardAlt, RoundedCornerShape(10.dp))
+                    .heightIn(max = 280.dp)
+                    .background(CardAlt, RoundedCornerShape(16.dp))
                     .verticalScroll(rememberScrollState())
-                    .padding(10.dp),
+                    .padding(12.dp),
             ) {
                 Text(
                     script.body,
                     color = TextMain,
-                    fontSize = 11.sp,
-                    lineHeight = 17.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 19.sp,
                     fontFamily = FontFamily.Monospace,
                 )
             }
             if (failed) {
-                Text(script.lastStatus, color = Warn, fontSize = 11.sp)
+                JMonoHint(script.lastStatus, color = Warn)
             }
         }
     }
@@ -314,31 +309,32 @@ private fun RunLogCard(app: AppState) {
     val ok = log.startsWith("✓")
     val bad = log.startsWith("✗")
 
-    JCard(
-        bg = if (bad) WarnSoft else CardAlt,
-        border = if (bad) Warn else Line,
-    ) {
+    JCard(gap = 8.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            JCardTitle(
+            Text(
                 if (app.script.runningScript != null) "运行日志（进行中）" else "上次运行结果",
-                trailing = {
-                    if (app.script.runningScript == null && log.isNotBlank()) {
-                        JButton("清空", small = true, kind = JBtn.Ghost) { app.clearScriptLog() }
-                    }
-                },
+                color = if (bad) Warn else TextMain,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
             )
+            if (app.script.runningScript == null && log.isNotBlank()) {
+                JButton("清空", small = true, kind = JBtn.Ghost) { app.clearScriptLog() }
+            }
         }
         Box(
             Modifier
                 .fillMaxWidth()
-                .heightIn(max = 240.dp)
-                .verticalScroll(rememberScrollState()),
+                .heightIn(max = 150.dp)
+                .background(CardAlt, RoundedCornerShape(12.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
             Text(
                 log.ifBlank { "（无输出）" },
                 color = if (bad) Warn else TextMain,
-                fontSize = 11.sp,
-                lineHeight = 17.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 19.sp,
                 fontFamily = FontFamily.Monospace,
             )
         }
@@ -372,7 +368,7 @@ private fun ScriptEditorDialog(
             ?: ""
     }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -380,50 +376,47 @@ private fun ScriptEditorDialog(
             Text(
                 if (initial == null) "新建脚本" else "编辑脚本",
                 color = TextMain,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Normal,
             )
         },
         text = {
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                JInput(
                     value = name,
-                    onValueChange = { name = it },
+                    onChange = { name = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("脚本名字，如「微信发消息」", color = TextDim, fontSize = 13.sp) },
+                    placeholder = "脚本名字，如「微信发消息」",
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors(),
                 )
-                OutlinedTextField(
+                JInput(
                     value = desc,
-                    onValueChange = { desc = it },
+                    onChange = { desc = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    placeholder = { Text("一句话说明（可留空）", color = TextDim, fontSize = 13.sp) },
-                    textStyle = TextStyle(color = TextMain, fontSize = 13.sp),
+                    placeholder = "一句话说明（可留空）",
+                    textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors(),
                 )
-                OutlinedTextField(
+                JInput(
                     value = body,
-                    onValueChange = { body = it; error = "" },
+                    onChange = { body = it; error = "" },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 220.dp),
-                    placeholder = { Text("click_text(\"发送\")", color = TextDim, fontSize = 13.sp) },
+                    editor = true,
+                    placeholder = "click_text(\"发送\")",
                     textStyle = TextStyle(
                         color = TextMain,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         fontFamily = FontFamily.Monospace,
                     ),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors(),
                 )
                 when {
-                    error.isNotBlank() -> Text(error, color = Warn, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    syntax.isNotBlank() -> Text(syntax, color = Warn, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-                    body.isNotBlank() -> Text("语法检查通过", color = AccentDeep, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                    error.isNotBlank() -> JMonoHint(error, color = Warn, modifier = Modifier.padding(top = 7.dp))
+                    syntax.isNotBlank() -> JMonoHint(syntax, color = Warn, modifier = Modifier.padding(top = 7.dp))
+                    body.isNotBlank() -> Box(Modifier.padding(top = 7.dp)) {
+                        JStatusChip("语法检查通过", JChipKind.Ok)
+                    }
                 }
             }
         },
@@ -437,19 +430,11 @@ private fun ScriptEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextDim, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextDim, fontSize = 13.sp) }
         },
     )
 }
 
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = AccentDeep,
-    unfocusedBorderColor = Line,
-    cursorColor = AccentDeep,
-    focusedContainerColor = CardAlt,
-    unfocusedContainerColor = CardAlt,
-)
 
 private val TEMPLATE = """
 # 打开设置看电池电量示例

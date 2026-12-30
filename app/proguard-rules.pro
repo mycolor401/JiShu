@@ -100,3 +100,14 @@
     public static int v(...);
     public static int d(...);
 }
+
+# ---- 离线语音识别（Vosk + JNA）----
+# Vosk 通过 JNA 动态代理接口调用 libvosk.so：接口方法名/类名在运行时按字符串解析，
+# R8 改名或裁剪后 release 包会在 LibVosk 初始化时抛 UnsatisfiedLinkError / 找不到符号。
+-keep class org.vosk.** { *; }
+-keep class com.sun.jna.** { *; }
+-keepclassmembers class * extends com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
+-dontwarn java.awt.**
+-dontwarn javax.swing.**
+-dontwarn com.sun.jna.**

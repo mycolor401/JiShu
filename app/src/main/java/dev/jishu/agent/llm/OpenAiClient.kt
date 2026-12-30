@@ -9,10 +9,11 @@ import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.ToolCall
 import dev.jishu.agent.core.ToolSpec
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
@@ -117,7 +118,8 @@ class OpenAiClient(private val prefs: Prefs) {
                 .get()
                 .build()
             http.newCall(req).execute().use { r ->
-                val text = r.body?.string().orEmpty()
+                // 有上限地读（见 BodyLimit）：这一条走的是配置里的 baseUrl，同样不该无限读
+                val text = dev.jishu.agent.core.BodyLimit.readResponse(r).text
                 if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}：${text.take(200)}")
                 val arr = JSONObject(text).optJSONArray("data") ?: JSONArray()
                 (0 until arr.length()).mapNotNull { i ->
@@ -141,11 +143,17 @@ class OpenAiClient(private val prefs: Prefs) {
         // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
         val prof = profile ?: prefs.activeProfile
         // 多协议分流：默认 OpenAI Chat Completions；Anthropic Messages 请求/响应格式不同，走独立路径。
+        // 出口统一加无限缓冲：三协议内部都是 callbackFlow + trySend，默认缓冲只有 64，
+        // 突发增量或主线程卡顿时 trySend 会静默丢弃——Delta 丢了正文缺字，
+        // Finished 丢了 tool_calls 被静默截断。buffer 必须排在 flowOn 之前：
+        // 这样抽水协程跑在 IO 线程上，主线程再卡也能把增量搬进无限队列；
+        // 排在 flowOn 之后抽水协程跟收集者在主线程，主线程卡住照样丢。
+        // 队列总量以一轮回答长度为界（Finished 本就含全文），不会无界膨胀。
         return when (prof.apiType) {
             "anthropic" -> streamAnthropic(prof, messages, tools, onDegrade)
             "responses" -> streamResponses(prof, messages, tools, onDegrade)
             else -> streamOpenAi(prof, messages, tools, onDegrade)
-        }
+        }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
     }
 
     /** OpenAI Chat Completions（默认协议，兼容绝大多数端点）。 */
@@ -155,6 +163,13 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
+        // 取消句柄必须在建连/读流之前就注册好：旧写法把 awaitClose 写在读流循环之后，
+        // 用户点「停止」时生产者还阻塞在 execute()/readUtf8Line() 里，awaitClose 根本没注册，
+        // 上游连接不断、服务端继续生成照常计费。invokeOnClose 在收集者取消时立刻掐 Call，
+        // 阻塞的 execute/读行随即抛 IOException 退出。AtomicReference 是因为写在 IO 线程、
+        // 读在点停止的线程，普通 var 没有可见性保证。
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        channel.invokeOnClose { activeCall.get()?.cancel() }
         // strict=true 时用「只保留纯文本」的历史重建请求体，仅在 400 自愈时使用。
         // 用 degradedHistory 而不是 sanitizeHistoryStrict：必须让模型知道工具结果被剥离了，
         // 否则它会以为工具没跑过而反复重做同一件事（见 degradedHistory 注释）。
@@ -167,13 +182,26 @@ class OpenAiClient(private val prefs: Prefs) {
         // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了，
         // 否则每次切到「关」都先撞一次 400。
         val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
+        // 要不要在请求体里开 stream_options.include_usage：默认开，被 400 拒过一次后
+        // 本次请求立刻关闭重发（见 rebuildThinking 里的 stream_options 分支）。
+        var wantStreamUsage = true
+        // 带 tool_calls 的助手消息要不要回传 reasoning_content：默认回传（DeepSeek
+        // 思考模式硬要求），被 400 点名拒过一次的档案记住后不再回传。
+        var echoReasoning =
+            Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.reasoningEchoUnsupportedProfiles
         fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
             val history = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                           else dev.jishu.agent.core.sanitizeHistory(messages)
             val body = JSONObject().apply {
                 put("model", prof.model)
                 put("stream", true)
-                put("messages", JSONArray().apply { history.forEach { put(it.toApiJson()) } })
+                // 流式默认不带 usage 计数；显式打开后，OpenAI / DeepSeek / 多数兼容网关会在
+                // [DONE] 前补一个只含 usage 的收尾块 —— 界面「每句消耗的 token / tok/s」
+                // 才有真值可用。个别严格校验请求体的中转会因此 400，下面有一次自动去掉重发。
+                if (wantStreamUsage) {
+                    put("stream_options", JSONObject().apply { put("include_usage", true) })
+                }
+                put("messages", JSONArray().apply { history.forEach { put(it.toApiJson(echoReasoning)) } })
                 if (tools.isNotEmpty()) {
                     put("tools", JSONArray().apply { tools.forEach { put(it.toApiJson()) } })
                     put("tool_choice", "auto")
@@ -199,14 +227,13 @@ class OpenAiClient(private val prefs: Prefs) {
                 .build()
         }
 
-        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连，
-        // 否则用户点「停止」后得等满 readTimeout(300s) 才真正退出。
-        var activeCall: okhttp3.Call? = null
         // 思考参数被端点拒过就记下来：历史降级那一步不该把它又加回去
         var thinkStripped = false
         val conn = executeWithRetry(
             req = buildReq(false),
-            onCall = { activeCall = it },
+            // 竞态兜底：取消若发生在 invokeOnClose 注册后、onCall 存句柄前，
+            // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
+            onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             // 400 第一级：按错误内容分三种情况处置，**从轻到重**：
             //  a) 档位值非法 → 降一档重发（thinking_effort 合法值集合比想象中小）
@@ -216,6 +243,18 @@ class OpenAiClient(private val prefs: Prefs) {
             rebuildThinking = { errBody ->
                 val key = Thinking.profileKey(prof.baseUrl, prof.model)
                 when {
+                    // 端点不认 reasoning_content 回传：摘掉重发并记住档案。
+                    // 必须排在最前——errorMentionsThinking 也匹配 "reasoning"，
+                    // 顺序反了会误判成「不认思考参数」把整个档案的思考拉黑。
+                    echoReasoning && errBody.contains("reasoning_content", ignoreCase = true) -> {
+                        echoReasoning = false
+                        prefs.markReasoningEchoUnsupported(key)
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http", "400 reasoning_content rejected, retry without echo",
+                        )
+                        trySend(StreamEvent.Retry("端点不认思考回传，已摘掉重试"))
+                        buildReq(false, withThinking = !thinkStripped)
+                    }
                     Thinking.errorMentionsBadLevel(errBody) -> {
                         val down = Thinking.stepDown(thinkLevel)
                         if (down != null) {
@@ -244,6 +283,20 @@ class OpenAiClient(private val prefs: Prefs) {
                         prefs.markThinkUnsupported(key)
                         buildReq(false, withThinking = false)
                     }
+                    // 端点不认 stream_options / include_usage：关掉用量统计参数重发，
+                    // 不拉黑档案也不降级历史——只是拿不到服务端真值，界面会回退到字数估算。
+                    wantStreamUsage && (
+                        errBody.contains("stream_options", ignoreCase = true) ||
+                            errBody.contains("include_usage", ignoreCase = true)
+                        ) -> {
+                        wantStreamUsage = false
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http",
+                            "400 stream_options rejected, retry without usage",
+                        )
+                        trySend(StreamEvent.Retry("端点不认用量统计参数，已关闭后重试"))
+                        buildReq(false, withThinking = !thinkStripped)
+                    }
                     else -> null
                 }
             },
@@ -271,29 +324,24 @@ class OpenAiClient(private val prefs: Prefs) {
         // 结果是「回答莫名变短」却没有任何线索，这里记下来交给上层提示。
         var badChunks = 0
         var interrupted = false
-        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
-        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
-        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
-        var gotFirstByte = false
-        val firstByteWatchdog = launch {
-            delay(FIRST_BYTE_TIMEOUT_MS)
-            if (!gotFirstByte) {
-                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
-                runCatching { activeCall?.cancel() }
-            }
-        }
+        // 流看门狗：首个 SSE 事件 120s 内没到、或中途 180s 没有任何新事件
+        // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
+        // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
+        // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
+        val watchdog = StreamWatchdog(this) { activeCall.get() }
+        watchdog.start()
 
         try {
             val source = streamResp.body!!.source()
-            while (!source.exhausted()) {
+            while (isActive && !source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
+                watchdog.poke()
                 if (line.isEmpty() || !line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
                 if (payload == "[DONE]") break
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
-                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 obj.optJSONObject("usage")?.let { u ->
                     // 缓存命中数有两种写法：OpenAI 及多数兼容端点用 prompt_tokens_details.cached_tokens，
@@ -351,7 +399,7 @@ class OpenAiClient(private val prefs: Prefs) {
             val extra = if (badChunks > 0) "，另有 $badChunks 个分片无法解析" else ""
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字$extra）"))
         } finally {
-            firstByteWatchdog.cancel()
+            watchdog.cancel()
             streamResp.close()
         }
 
@@ -387,12 +435,7 @@ class OpenAiClient(private val prefs: Prefs) {
             )
         )
         close()
-        awaitClose {
-            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
-            runCatching { activeCall?.cancel() }
-            runCatching { streamResp.close() }
-        }
-    }.flowOn(Dispatchers.IO)
+    }
 
     private fun streamAnthropic(
         prof: ModelProfile,
@@ -400,6 +443,9 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
+        // 取消句柄提前注册，原因见 streamOpenAi 同处注释（awaitClose 在循环后等于没注册）。
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        channel.invokeOnClose { activeCall.get()?.cancel() }
         // 把「构建 messages 数组 + 请求体」封成函数：400 自愈时能用纯文本历史重建一份再发。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         fun buildReq(strict: Boolean): Request {
@@ -479,11 +525,11 @@ class OpenAiClient(private val prefs: Prefs) {
             .build()
         }
 
-        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
-        var activeCall: okhttp3.Call? = null
         val conn = executeWithRetry(
             req = buildReq(false),
-            onCall = { activeCall = it },
+            // 竞态兜底：取消若发生在 invokeOnClose 注册后、onCall 存句柄前，
+            // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
+            onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             rebuildOn400 = { buildReq(true) },
             onDegrade = onDegrade,
@@ -501,24 +547,20 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
-        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
-        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
-        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
-        var gotFirstByte = false
-        val firstByteWatchdog = launch {
-            delay(FIRST_BYTE_TIMEOUT_MS)
-            if (!gotFirstByte) {
-                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
-                runCatching { activeCall?.cancel() }
-            }
-        }
+        // 流看门狗：首个 SSE 事件 120s 内没到、或中途 180s 没有任何新事件
+        // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
+        // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
+        // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
+        val watchdog = StreamWatchdog(this) { activeCall.get() }
+        watchdog.start()
         var promptTokens = 0
         var completionTokens = 0
         var curEvent = ""
         try {
             val source = streamResp.body!!.source()
-            while (!source.exhausted()) {
+            while (isActive && !source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
+                watchdog.poke()
                 if (line.isEmpty()) continue
                 if (line.startsWith("event:")) { curEvent = line.removePrefix("event:").trim(); continue }
                 if (!line.startsWith("data:")) continue
@@ -527,7 +569,6 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
-                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 when (curEvent) {
                     "message_start" -> {
@@ -575,7 +616,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
-            firstByteWatchdog.cancel()
+            watchdog.cancel()
             streamResp.close()
         }
 
@@ -605,12 +646,7 @@ class OpenAiClient(private val prefs: Prefs) {
             truncated = interrupted || reason == "length",
         ))
         close()
-        awaitClose {
-            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
-            runCatching { activeCall?.cancel() }
-            runCatching { streamResp.close() }
-        }
-    }.flowOn(Dispatchers.IO)
+    }
 
     /**
      * OpenAI Responses API（POST {base}/v1/responses）。
@@ -623,6 +659,9 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
+        // 取消句柄提前注册，原因见 streamOpenAi 同处注释（awaitClose 在循环后等于没注册）。
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        channel.invokeOnClose { activeCall.get()?.cancel() }
         // 400 自愈时可重建：strict=true 时丢弃工具调用与结果，只保留纯文本历史。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         // withThinking=false 是两级自愈里最轻的一级：只摘思考参数，历史原样。
@@ -707,13 +746,13 @@ class OpenAiClient(private val prefs: Prefs) {
             .build()
         }
 
-        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
-        var activeCall: okhttp3.Call? = null
         // 思考参数被端点拒过就记下来：历史降级那一步不该把它又加回去
         var thinkStripped = false
         val conn = executeWithRetry(
             req = buildReq(false),
-            onCall = { activeCall = it },
+            // 竞态兜底：取消若发生在 invokeOnClose 注册后、onCall 存句柄前，
+            // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
+            onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             // 第零级：档位值非法就降档重发，不许关闭就把「关」按最低档发——
             // 这两种都保得住思考能力，不该动「摘掉思考参数」那条不可逆的路。
@@ -767,23 +806,19 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
-        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
-        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
-        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
-        var gotFirstByte = false
-        val firstByteWatchdog = launch {
-            delay(FIRST_BYTE_TIMEOUT_MS)
-            if (!gotFirstByte) {
-                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
-                runCatching { activeCall?.cancel() }
-            }
-        }
+        // 流看门狗：首个 SSE 事件 120s 内没到、或中途 180s 没有任何新事件
+        // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
+        // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
+        // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
+        val watchdog = StreamWatchdog(this) { activeCall.get() }
+        watchdog.start()
         var promptTokens = 0
         var completionTokens = 0
         try {
             val source = streamResp.body!!.source()
-            while (!source.exhausted()) {
+            while (isActive && !source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
+                watchdog.poke()
                 if (line.isEmpty()) continue
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
@@ -791,7 +826,6 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
-                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
                 val type = obj.safeStr("type")
 
                 when (type) {
@@ -839,7 +873,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
-            firstByteWatchdog.cancel()
+            watchdog.cancel()
             streamResp.close()
         }
 
@@ -868,12 +902,7 @@ class OpenAiClient(private val prefs: Prefs) {
             truncated = interrupted || reason == "length",
         ))
         close()
-        awaitClose {
-            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
-            runCatching { activeCall?.cancel() }
-            runCatching { streamResp.close() }
-        }
-    }.flowOn(Dispatchers.IO)
+    }
 
     /** 建连结果：成功时给 response，失败时给用户能看懂的原因。 */
     private class Conn(val response: okhttp3.Response?, val error: String)
@@ -942,7 +971,8 @@ class OpenAiClient(private val prefs: Prefs) {
                 val r = call.execute()
                 if (r.isSuccessful) return Conn(r, "")
                 val code = r.code
-                val errBody = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
+                // 错误体也要有上限：有的网关会把整页 HTML 当 4xx/5xx 报回来
+                val errBody = runCatching { dev.jishu.agent.core.BodyLimit.readResponse(r).text }.getOrDefault("")
                 val retryAfter = r.header("Retry-After")?.trim()?.toLongOrNull()
                 r.close()
                 val error = friendlyHttpError(code, errBody)
@@ -1011,6 +1041,51 @@ class OpenAiClient(private val prefs: Prefs) {
         }
     }
 
+    /**
+     * SSE 流看门狗，三条协议路径共用（此前每条各抄一份首字节版，中途 stall 没人管）。
+     *
+     * 两段期限：首个事件前 [FIRST_BYTE_TIMEOUT_MS]，之后每次 [poke] 把期限
+     * 推到「最后事件 + [STREAM_IDLE_TIMEOUT_MS]」。到点仍无新事件就 cancel
+     * 在途 Call，读流抛 IOException 走既有 Failure/StreamBroken 恢复路径。
+     * [poke] 由读流线程调用、期限检查在子协程里，共享字段用 @Volatile。
+     */
+    private class StreamWatchdog(
+        private val scope: kotlinx.coroutines.CoroutineScope,
+        private val call: () -> okhttp3.Call?,
+    ) {
+        @Volatile private var lastEventAt = 0L
+        private var job: kotlinx.coroutines.Job? = null
+
+        fun poke() { lastEventAt = System.currentTimeMillis() }
+
+        fun start() {
+            val startedAt = System.currentTimeMillis()
+            job = scope.launch {
+                while (isActive) {
+                    val last = lastEventAt
+                    val deadline = if (last == 0L) startedAt + OpenAiClient.FIRST_BYTE_TIMEOUT_MS
+                                   else last + OpenAiClient.STREAM_IDLE_TIMEOUT_MS
+                    val wait = deadline - System.currentTimeMillis()
+                    if (wait > 0) { delay(wait); continue }
+                    // 到点后复查：等待期间可能刚有事件进来把期限推远
+                    val last2 = lastEventAt
+                    val deadline2 = if (last2 == 0L) startedAt + OpenAiClient.FIRST_BYTE_TIMEOUT_MS
+                                    else last2 + OpenAiClient.STREAM_IDLE_TIMEOUT_MS
+                    if (System.currentTimeMillis() < deadline2) continue
+                    dev.jishu.agent.core.EngineLog.log(
+                        "llm",
+                        if (last2 == 0L) "first-byte timeout, cancel call"
+                        else "stream idle timeout, cancel call",
+                    )
+                    runCatching { call()?.cancel() }
+                    break
+                }
+            }
+        }
+
+        fun cancel() { job?.cancel(); job = null }
+    }
+
     private companion object {
         /**
          * 进程内共享的 OkHttpClient。
@@ -1027,6 +1102,9 @@ class OpenAiClient(private val prefs: Prefs) {
         /** 首字节看门狗：这么久没有任何 SSE 事件到达即判假活断线（120s，避免误伤长思考）。 */
         const val FIRST_BYTE_TIMEOUT_MS = 120_000L
 
+        /** 中途 idle 看门狗：已有事件后这么久没有新事件即判假活（180s，长思考静默留足余量）。 */
+        const val STREAM_IDLE_TIMEOUT_MS = 180_000L
+
         /**
          * 生成会话标题的超时（毫秒）。
          *
@@ -1036,6 +1114,9 @@ class OpenAiClient(private val prefs: Prefs) {
          * 超时后宁可退回字符串规则给个粗糙标题，也不能把会话收尾卡死。
          */
         const val TITLE_TIMEOUT_MS = 20_000L
+
+        /** 记忆自动提炼的超时（毫秒）：最多 3 条行文本，正常 3~8 秒；超时静默放弃。 */
+        const val MEMORY_EXTRACT_TIMEOUT_MS = 30_000L
 
         fun retryable(code: Int): Boolean = code == 429 || code in 500..599
 
@@ -1133,6 +1214,46 @@ class OpenAiClient(private val prefs: Prefs) {
     /** 端点明确报失败时用它跳出 collect，避免把 Failure 当成正常结束继续等。 */
     private class TitleAbort(message: String) : Exception(message)
 
+    /**
+     * 记忆宫殿·自动沉淀：从会话素材里提炼候选记忆（行文本，解析在 core.parseMemoryExtraction）。
+     *
+     * 与 [generateSessionTitle] 同一套收流逻辑（复用 stream 的三协议/重试/超时自愈），
+     * 差别只在：输出不做标题式清洗（行格式由解析器容错），超时给 30 秒
+     * （最多 3 条记忆比 12 字标题长，正常 3~8 秒）。失败返回 null，调用方静默放弃——
+     * 自动沉淀是锦上添花，绝不能因为它失败影响会话收尾。
+     */
+    suspend fun generateMemoryExtraction(
+        source: String,
+        existingKeys: List<String>,
+        profile: ModelProfile? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        if (source.isBlank()) return@withContext null
+        val msgs = listOf(
+            ChatMessage(Role.SYSTEM, dev.jishu.agent.core.memoryExtractSystemPrompt(existingKeys)),
+            ChatMessage(Role.USER, source),
+        )
+        val sb = StringBuilder()
+        return@withContext try {
+            withTimeout(MEMORY_EXTRACT_TIMEOUT_MS) {
+                stream(msgs, emptyList(), profile).collect { ev ->
+                    when (ev) {
+                        is StreamEvent.Delta -> sb.append(ev.text)
+                        is StreamEvent.Finished -> if (sb.isBlank()) sb.append(ev.message.content)
+                        is StreamEvent.Failure -> throw TitleAbort(ev.message)
+                        else -> Unit
+                    }
+                }
+            }
+            sb.toString().takeIf { it.isNotBlank() }
+        } catch (e: TitleAbort) {
+            // 端点报错但已吐出部分行：解析器按行容错，能收几条收几条
+            sb.toString().takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            dev.jishu.agent.core.EngineLog.log("memory", "自动提炼失败：${e.message}")
+            null
+        }
+    }
+
     /** 设置页的连通性自检：发一条极短的普通请求。 */
     suspend fun testConnection(): String {
         val body = JSONObject().apply {
@@ -1150,7 +1271,7 @@ class OpenAiClient(private val prefs: Prefs) {
             .build()
         return try {
             http.newCall(req).execute().use { r ->
-                val text = r.body?.string().orEmpty()
+                val text = dev.jishu.agent.core.BodyLimit.readResponse(r).text
                 if (r.isSuccessful) "连接成功（HTTP ${r.code}）" else "失败 HTTP ${r.code}：${text.take(300)}"
             }
         } catch (e: Exception) {

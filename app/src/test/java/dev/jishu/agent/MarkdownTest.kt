@@ -222,6 +222,46 @@ class MarkdownTest {
         assertEquals(Markdown.parse(fresh), inc.parse(fresh))
     }
 
+    // ---- 块级复用：块的源码偏移身份 ----
+
+    @Test
+    fun blockOffsetsAreSourcePositions() {
+        val src = "第一段\n\n## 标题\n\n- 列表项\n\n```kotlin\ncode\n```"
+        val blocks = Markdown.parse(src)
+        assertTrue(blocks.isNotEmpty())
+        // 每个块的 offset 必须能在源文本里找到它的开头（或至少单调递增、互不相同）
+        val offsets = blocks.map { it.offset }
+        assertEquals("偏移应严格递增", offsets.sorted(), offsets)
+        assertEquals("偏移不应重复", offsets.size, offsets.distinct().size)
+        // 标题的偏移应指向「## 标题」这一行
+        val heading = blocks.filterIsInstance<MdBlock.Heading>().first()
+        assertTrue(src.startsWith("## 标题", heading.offset))
+        // 代码块的偏移应指向围栏起点
+        val code = blocks.filterIsInstance<MdBlock.Code>().first()
+        assertTrue(src.startsWith("```kotlin", code.offset))
+    }
+
+    @Test
+    fun incrementalOffsetsStayAbsolute() {
+        // 两段文本（中间空行）：第二段的块 offset 必须接着第一段往上涨，不能又从 0 开始
+        val inc = Markdown.Incremental()
+        val a = "第一段\n\n"
+        val b = a + "第二段"
+        inc.parse(a)
+        val blocks = inc.parse(b)
+        assertEquals(2, blocks.size)
+        assertEquals(0, blocks[0].offset)
+        assertTrue("第二段 offset 应 > 0，否则与第一段 key 撞车", blocks[1].offset > 0)
+        assertTrue(b.startsWith("第二段", blocks[1].offset))
+    }
+
+    @Test
+    fun parseBaseShiftsOffsets() {
+        val plain = Markdown.parse("正文")
+        val shifted = Markdown.parse("正文", base = 100)
+        assertEquals(plain[0].offset + 100, shifted[0].offset)
+    }
+
     @Test
     fun incrementalHandlesBlankAndEmpty() {
         val inc = Markdown.Incremental()

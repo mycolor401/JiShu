@@ -97,4 +97,91 @@ class MemoryRecallTest {
         val out = MemoryRecall.recallEntries("deepseek", entries, now = NOW)
         assertEquals("deepseek 配置", out[0].value)
     }
+
+    @Test
+    fun recall_chineseQuery_matchesByBigrams() {
+        val entries = listOf(
+            entry("常用模型", "deepseek chat", ts = NOW),
+            entry("喜欢的颜色", "偏深色主题，不喜欢亮色", kind = "preference", ts = NOW),
+        )
+        // 查询是口语化整句，和记忆名/内容没有连续子串，靠「喜欢 / 主题」等 2-gram 命中
+        val out = MemoryRecall.recall("我喜欢什么主题", entries, now = NOW)
+        assertEquals(1, out.size)
+        assertEquals("喜欢的颜色", out[0].entry.key)
+    }
+
+    @Test
+    fun recall_chineseSingleChar() {
+        val entries = listOf(
+            entry("宠物", "养了一只橘猫，名字叫团子", ts = NOW),
+            entry("常用模型", "deepseek chat", ts = NOW),
+        )
+        val out = MemoryRecall.recall("猫", entries, now = NOW)
+        assertEquals(1, out.size)
+        assertEquals("宠物", out[0].entry.key)
+    }
+
+    @Test
+    fun recall_emptyQuery_newestFirstEvenWhenBothDecayed() {
+        // 两条都超过半衰期很多，时间系数都被压到 minTimeFactor；仍应按更新时间倒序，
+        // 不能因为分数打平就按 key 字典序把旧条目排到前面。
+        val cfg = RecallConfig(halfLifeMs = 10L, minTimeFactor = 0.2f)
+        val entries = listOf(
+            entry("aaaOld", "旧", ts = 100L),
+            entry("zzzNew", "新", ts = 900L),
+        )
+        val out = MemoryRecall.recall("", entries, now = 1000L, cfg = cfg)
+        assertEquals("zzzNew", out[0].entry.key)
+    }
+
+    @Test
+    fun recall_dedupesSameKeyBeforeScoring() {
+        val entries = listOf(
+            entry("theme", "旧值", ts = 100L),
+            entry("theme", "新值", ts = 900L),
+            entry("other", "x", ts = 500L),
+        )
+        val out = MemoryRecall.recall("", entries, now = 1000L)
+        assertEquals(2, out.size)
+        assertEquals("新值", out.first { it.entry.key == "theme" }.entry.value)
+    }
+
+    @Test
+    fun digest_newestFirstAndCountsRemaining() {
+        val entries = listOf(
+            entry("k1", "v1", ts = 1L),
+            entry("k2", "v2", ts = 2L),
+            entry("k3", "v3", ts = 3L),
+        )
+        // 每行 "- [fact] k3：v3" 长度 14；maxChars=29 恰好放下 2 行（含换行符）
+        val digest = MemoryRecall.buildDigest(entries, maxChars = 29, maxItems = 30, now = 10L)
+        assertTrue(digest.contains("k3"))
+        assertTrue(digest.contains("k2"))
+        assertFalse(digest.contains("k1"))
+        assertTrue(digest.indexOf("k3") < digest.indexOf("k2"))
+        assertTrue(digest.contains("另有 1 条"))
+    }
+
+    @Test
+    fun digest_respectsMaxItemsAndRemaining() {
+        val entries = (1..5).map { entry("k$it", "v$it", ts = it.toLong()) }
+        val digest = MemoryRecall.buildDigest(entries, maxChars = 1000, maxItems = 2, now = 10L)
+        assertTrue(digest.contains("k5"))
+        assertTrue(digest.contains("k4"))
+        assertFalse(digest.contains("k3"))
+        assertFalse(digest.contains("k1"))
+        assertTrue(digest.contains("另有 3 条"))
+    }
+
+    @Test
+    fun digest_dedupesSameKey() {
+        val entries = listOf(
+            entry("theme", "旧", ts = 1L),
+            entry("theme", "新", ts = 9L),
+        )
+        val digest = MemoryRecall.buildDigest(entries, maxChars = 1000, maxItems = 30, now = 10L)
+        assertTrue(digest.contains("新"))
+        assertFalse(digest.contains("旧"))
+        assertFalse(digest.contains("另有"))
+    }
 }

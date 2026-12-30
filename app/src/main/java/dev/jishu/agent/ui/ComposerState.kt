@@ -35,6 +35,14 @@ class ComposerState {
     var pendingAtts by mutableStateOf<List<Attachment>>(emptyList())
 
     /**
+     * 发送模式（忙时的语义）：插话 / 排队 / 中断并发送。
+     *
+     * 存在这里而不是页面本地 remember：切 tab、被回收重进都该记得用户选过的模式。
+     * 长按发送键可切换（借鉴 dsh-Go 的三态区分）。
+     */
+    var sendMode by mutableStateOf(dev.jishu.agent.core.SendMode.INTERJECT)
+
+    /**
      * 外部投递的草稿：设置页「用这段话开新对话」这类入口写它，
      * 对话页 LaunchedEffect 读走后清空。
      *

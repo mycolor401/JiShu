@@ -1,6 +1,6 @@
 # 机枢 UI 高级玻璃拟态 · 落地实施方案 v1
 
-> 基线：本仓库工作区，versionCode 1334，Compose BOM 2023.10.01，minSdk 26 / targetSdk 34。
+> 基线：`/data/media/0/projects/JiShu`，versionCode 1334，Compose BOM 2023.10.01，minSdk 26 / targetSdk 34。
 > 约束：只动 `ui/`；不碰 agent/tools/llm/core/store/gui/runtime/mcp。
 > 本文行号基于当前工作区实测，改前先 grep 复核，仓库会漂。
 

@@ -106,16 +106,30 @@ clear 清除全部数据，不可撤销，会清登录态/缓存（package + con
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             // startActivity 只是过一次 binder，不必占整个工具调用的线程；
-            // 真正要挪走的，是下面 monkey 兜底最长 20 秒的阻塞等待。
+            // 真正要挪走的，是下面兜底（resolve-activity + am start）最长 30 秒的阻塞等待。
             // 之前整个函数包在 Dispatchers.Main 里，兜底一触发就把主线程钉死 20 秒，
             // 表现为助手正在跑任务时 App「无响应」、任务被系统打断。
             withContext(Dispatchers.Main) { ctx.startActivity(intent) }
             "已启动 $pkg"
         } catch (e: Exception) {
-            val o = rt.shell("monkey -p $pkg -c android.intent.category.LAUNCHER 1", false, 20, null)
-            if (o.code == 0) "已通过 monkey 启动 $pkg"
-            else throw ToolError(
-                "启动失败：${e.message}；monkey 兜底也失败：${(o.stdout + o.stderr).trim().take(300)}"
+            // 兜底不能用 monkey：实测 `monkey -p X -c LAUNCHER 1` 注入的事件会让 WindowManager
+            // 认为用户旋转了屏幕（Display rotation changed to ROTATION_90），系统随之把
+            // accelerometer_rotation 写成 1——表现为「助手启动 App 时自动旋转被打开了」。
+            // 改成先解析出 LAUNCHER 组件、再用 am start -n 拉起，同样不需要 root。
+            val brief = rt.shell(
+                "cmd package resolve-activity --brief -a android.intent.action.MAIN " +
+                    "-c android.intent.category.LAUNCHER $pkg | tail -1",
+                false, 10, null,
+            ).let { (it.stdout + it.stderr).lineSequence().map(String::trim).lastOrNull { s -> s.contains('/') } }
+            if (!brief.isNullOrBlank()) {
+                val o = rt.shell("am start -n $brief", false, 20, null)
+                if (o.code == 0) return@withContext "已通过 am start 启动 $pkg（$brief）"
+                throw ToolError(
+                    "启动失败：${e.message}；am start 兜底也失败：${(o.stdout + o.stderr).trim().take(300)}"
+                )
+            }
+            throw ToolError(
+                "启动失败：${e.message}；解析 $pkg 的 LAUNCHER 组件也没成功（cmd package resolve-activity 无输出）"
             )
         }
     }

@@ -51,4 +51,54 @@ object VirtualDisplay {
         }
         return out
     }
+
+    /**
+     * 从 `dumpsys activity recents` 里挑出「属于 pkg、但 Activities 为空」的壳任务。
+     *
+     * 为什么会有这种壳：launchOnDisplay 用 MULTIPLE_TASK|NEW_TASK 启动时，系统
+     * 先建了一个独立 task；应用自己随后又发一次 NEW_TASK（走 affinity）把界面
+     * 塞回它原本的 task。前一个就变成 `Activities=[]` 的空壳，但**还挂在最近
+     * 任务里** —— 用户看到「后台有两张同应用卡片」就是它（实测 QQ：真身 taskId
+     * 2860 被搬进虚拟屏，空壳 2959 留在 recents，点进去是空的）。
+     *
+     * 判据有两条，缺一不可：
+     *  1) 该 Recent 块的行尾是 `:<pkg>}` —— 真正属于这个包（最近任务里还有别的
+     *     包的同名 Activity，只看 Activity 名会误伤）；
+     *  2) 块内出现 `Activities=[]` —— 里面一个 Activity 都没有。
+     *
+     * 【再加一道保险：这个包在最近任务里得**还有一张非空卡**才动手】
+     * 万一撞上「应用刚起、Activity 还没挂上」的瞬间，唯一的那个 task 也会显示
+     * Activities=[] —— 那时删它等于把刚启动的应用从最近任务里抹掉。
+     * 所以只有「壳 + 真身同时在」才返回壳；只剩空壳时一律不删。
+     *
+     * 返回 taskId 列表（不是 rootTaskId：实测同值时也能删，但 `dumpsys` 的
+     * `taskId=` 才是 am stack remove 认的那个）。
+     */
+    fun parseHeadlessTasks(dumpsysRecents: String, pkg: String): List<Int> {
+        if (pkg.isBlank()) return emptyList()
+        val empty = ArrayList<Int>()
+        var hasReal = false
+        var curId = -1
+        var curPkg = false
+        var curEmpty = false
+        fun flush() {
+            if (curId <= 0 || !curPkg) return
+            if (curEmpty) empty.add(curId) else hasReal = true
+        }
+        for (line in dumpsysRecents.lines()) {
+            if (line.contains("* Recent #")) {
+                flush()
+                curId = HEAD_ID_RE.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+                curPkg = line.trimEnd().endsWith(":$pkg}")
+                curEmpty = false
+                continue
+            }
+            if (curId > 0 && line.trim() == "Activities=[]") curEmpty = true
+        }
+        flush()
+        return if (hasReal) empty else emptyList()
+    }
+
+    /** `* Recent #5: Task{527a9e7 #2959 type=standard ...}` 里的 taskId（第二个 #数字）。 */
+    private val HEAD_ID_RE = Regex("""#(\d+) type=""")
 }
