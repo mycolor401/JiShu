@@ -468,7 +468,7 @@ fun SettingsSectionPage(
                 "media" -> MediaSection(app)
                 "diag" -> DiagSettingsSection(app = app)
                 "about" -> AboutSettingsCard(verName = host.verName, verCode = host.verCode, showChangelogState = host.showChangelogState)
-                else -> JHint("未知分区：$sectionId")
+                else -> JCard { JHint("未知分区：$sectionId") }
             }
         }
     }
@@ -1004,7 +1004,7 @@ private fun AgentSettingsSection(
             if (autoLevel == 0) "所有写操作和高危操作都先问我"
             else "写操作自动放行，高危操作仍然问我"
         )
-        CollapsibleHint(
+        JHint(
             "高危操作（root 执行、删除文件、改系统设置）永远会单独询问，" +
                 "「总是允许」过的才会免问 —— 这道闸门不会因为档位被绕过。"
         )
@@ -1033,11 +1033,11 @@ private fun AgentSettingsSection(
                 number = true, modifier = Modifier.weight(1f),
             )
         }
-        CollapsibleHint(
+        JHint(
             "最大工具轮次：单个任务最多跑多少轮工具，范围 1-$MAX_ITERATIONS_CAP、默认 24，" +
                 "编译或大规模改文件可调高，轮次越多越费 token。"
         )
-        CollapsibleHint(
+        JHint(
             "压缩阈值：留空即自动，取窗口的 50%（曾被端点以超窗拒收过的话还会再压低）。" +
                 "历史超过阈值就压缩早期对话，留摘要 + 最近消息。发送前还会按窗口 85% 再兜一次底，" +
                 "所以即使阈值填大了也不会把请求顶爆。填 0 或清空都等于自动。"
@@ -1386,14 +1386,14 @@ private fun VoiceSettingsSection(
         }
         JCard {
             JCardTitle("语音输入引擎")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
                 engines.forEach { (code, label) ->
                     val on = voiceAsrEngine == code
                     JPill(label, on, {
                         voiceAsrEngine = code
                         p.voiceAsrEngine = code
-                    })
+                    }, Modifier.weight(1f))
                 }
             }
             JHint("自动：优先内置离线识别（中文，无需联网）；系统识别不可用时也会自动回退到离线识别；API 转写需先配置下方档案。")
@@ -1466,14 +1466,14 @@ private fun VoiceSettingsSection(
         }
         JCard {
             JCardTitle("识别语言")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val langs = listOf("zh-CN" to "中文", "en-US" to "English", "ja-JP" to "日本語")
                 langs.forEach { (code, label) ->
                     val on = voiceLang == code
                     JPill(label, on, {
                         voiceLang = code
                         p.voiceLanguage = code
-                    })
+                    }, Modifier.weight(1f))
                 }
             }
             JHint("同时用于系统识别与 API 转写（API 侧会截成 zh / en / ja）；内置离线识别目前仅支持中文，其它语言请用系统识别或 API 转写。")
@@ -1764,12 +1764,15 @@ private fun BackupSettingsSection(
                 color = Warn, fontSize = 12.5.sp, lineHeight = 18.sp,
             )
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                JButton("导出备份", small = true, kind = JBtn.Secondary, onClick = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                JButton("导出备份", modifier = Modifier.weight(1f), small = true, kind = JBtn.Secondary, onClick = {
                     onExport()
                 })
-                Spacer(Modifier.width(10.dp))
-                JButton("导入备份", small = true, kind = JBtn.Secondary, onClick = {
+                JButton("导入备份", modifier = Modifier.weight(1f), small = true, kind = JBtn.Secondary, onClick = {
                     onImport()
                 })
             }
@@ -1791,12 +1794,15 @@ private fun DiagSettingsSection(
             JCardTitle("评测报告")
             JHint("统计工具成功率、平均轮次、缓存命中率、上下文压缩率，并附当前会话的任务完成情况。")
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                JButton("导出评测报告", small = true, kind = JBtn.Secondary, onClick = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                JButton("导出评测报告", modifier = Modifier.weight(1f), small = true, kind = JBtn.Secondary, onClick = {
                     app.exportEvalReport()
                 })
-                Spacer(Modifier.width(10.dp))
-                JButton("导出原始日志", small = true, kind = JBtn.Ghost, onClick = {
+                JButton("导出原始日志", modifier = Modifier.weight(1f), small = true, kind = JBtn.Ghost, onClick = {
                     app.exportEngineLog()
                 })
             }
@@ -2611,25 +2617,6 @@ private fun LevelChip(
 }
 
 /**
- * 可折叠的长说明。
- *
- * 设置页里大量 3-4 行的灰字解释（「左侧是最大工具轮次…」「高危操作…」），
- * 全展开时把真正要操作的开关和输入框挤到屏幕外。默认只显示一行，
- * 想看全的点「更多」——需要解释的人点，不需要的人不占版面。
- */
-@Composable
-private fun CollapsibleHint(text: String) {
-    // 说明文字全显折行，不再折叠省略
-    Text(
-        text,
-        color = TextDim,
-        fontSize = 12.5.sp,
-        lineHeight = 18.sp,
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-/**
  * 单价的回显写法：去掉无意义的尾零。
  * 2.0 → "2"，0.5 → "0.5"，0.1234 → "0.1234"
  *
@@ -2898,7 +2885,7 @@ private fun BuildEnvSection(app: AppState) {
                         onClick = { EnvInstallState.cancel() },
                     )
                 }
-                if (result != null) JHint((if (resultOk) "上次安装成功：" else "上次安装失败：") + result!!.take(300))
+                if (result != null) JHint((if (resultOk) "上次安装成功：" else "上次安装失败：") + result!!)
                 // 基础工具(setupBuildEnv)就地进度：装 JDK/Gradle/SDK 约十几分钟，实时显示下载%/解压第 n/5 步
                 if (ready == true && (app.env.buildEnvBusy || app.env.buildEnvStep.isNotBlank() || app.env.buildEnvMsg != null)) {
                     Spacer(Modifier.height(8.dp))
@@ -2907,7 +2894,7 @@ private fun BuildEnvSection(app: AppState) {
                     }
                     if (app.env.buildEnvMsg != null) {
                         Spacer(Modifier.height(4.dp))
-                        JHint(app.env.buildEnvMsg!!.take(300))
+                        JHint(app.env.buildEnvMsg!!)
                     }
                 }
                 // 构建组件检测收进卡内(原先是裸在灰底上的一行，是这一屏唯一没进卡的散行)
@@ -3158,14 +3145,24 @@ private fun MediaSection(app: AppState) {
 
     @Composable
     fun Block(
-        title: String,
         cfg: dev.jishu.agent.core.MediaCfg,
         onCfg: (dev.jishu.agent.core.MediaCfg) -> Unit,
         defaults: Map<String, String>,
         video: Boolean,
     ) {
         JCard {
-            JCardTitle(title)
+            // 生图/生视频胶囊切换进卡顶：一次只铺一块表单。右侧胶囊直接报
+            // 另一块的配置状态，不切换也能看出「视频还没配」。卡内不再叠
+            // JCardTitle——标题与选中胶囊同文，重复。
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JPill("生图", which == 0, { which = 0 }, Modifier.weight(1f))
+                JPill(
+                    if (vid.ready) "生视频" else "生视频 · 未配置",
+                    which == 1,
+                    { which = 1 },
+                    Modifier.weight(1f),
+                )
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 providers.forEach { (id, label) ->
                     // 自定义端点只实现了 /images/generations，视频没有通用协议
@@ -3243,23 +3240,8 @@ private fun MediaSection(app: AppState) {
         }
     }
 
-    // 胶囊切换：一次只铺一块表单。右侧 chip 直接报另一块的配置状态，
-    // 不切换也能看出「视频还没配」。
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        JPill("生图", which == 0, { which = 0 }, Modifier.weight(1f))
-        JPill(
-            if (vid.ready) "生视频" else "生视频 · 未配置",
-            which == 1,
-            { which = 1 },
-            Modifier.weight(1f),
-        )
-    }
-
-    Spacer(Modifier.height(10.dp))
-
     if (which == 0) {
         Block(
-            title = "生图",
             cfg = img,
             onCfg = { img = it; p.imageCfg = it },
             defaults = mapOf(
@@ -3273,7 +3255,6 @@ private fun MediaSection(app: AppState) {
         )
     } else {
         Block(
-            title = "生视频",
             cfg = vid,
             onCfg = { vid = it; p.videoCfg = it },
             defaults = mapOf(
@@ -3292,9 +3273,14 @@ private fun MediaSection(app: AppState) {
         JCardTitle("连通性自测")
         JHint("真发一次请求验证 key 与模型名。生视频会真建任务（几毛钱），测完不下载。")
         Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             JButton(
                 if (testing) "测试中…" else "测生图",
+                modifier = Modifier.weight(1f),
                 small = true,
                 kind = JBtn.Secondary,
                 enabled = !testing,
@@ -3307,9 +3293,9 @@ private fun MediaSection(app: AppState) {
                     }
                 },
             )
-            Spacer(Modifier.width(10.dp))
             JButton(
                 if (testing) "…" else "测生视频",
+                modifier = Modifier.weight(1f),
                 small = true,
                 kind = JBtn.Secondary,
                 enabled = !testing,

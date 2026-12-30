@@ -985,7 +985,7 @@ fun ChatScreen(
                             )
                             Text(
                                 "全局默认：$globalName",
-                                color = TextDim, fontSize = 11.sp, maxLines = 1,
+                                color = TextDim, fontSize = 11.sp, lineHeight = 15.sp,
                             )
                         }
                         if (followsGlobal || dangling) JStatusChip("当前", JChipKind.Ok)
@@ -1011,9 +1011,8 @@ fun ChatScreen(
                         val expanded = hasSub && expandedId == p.id
                         // 绑定了子模型时把实际用的模型名显示出来，不然用户看不出选了哪个。
                         // 提到 Column 外：子模型列表（Column 层）也要用它判高亮，放内层 Row 里访问不到。
-                        // 显示走 ModelName.short：去掉中转前缀、超长中间截断；发请求仍用原值。
+                        // 模型名全显折行，不再 short 截断：截掉中段就分不清同系列的两个模型。
                         val shownRaw = if (on && boundModel.isNotBlank() && boundModel != p.model) boundModel else p.model
-                        val shown = dev.jishu.agent.core.ModelName.short(shownRaw, 28)
                         Column(Modifier.fillMaxWidth()) {
                             Row(
                                 Modifier.fillMaxWidth()
@@ -1030,16 +1029,15 @@ fun ChatScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        // 档案名是用户自己填的，可能很长。这里的「N 个模型 ▲」
-                                        // 不设 weight 先拿自然宽，名字拿剩余并单行省略；
-                                        // 否则长名字会把计数挤成竖排（审批弹窗踩过同一个坑）。
+                                        // 档案名是用户自己填的，可能很长：全显折行。
+                                        // 这里的「N 个模型 ▲」不设 weight 先拿自然宽，
+                                        // 名字拿剩余折行，不把计数挤成竖排（审批弹窗踩过同一个坑）。
                                         Text(
                                             p.name,
                                             color = TextMain,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 18.sp,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (hasSub) {
@@ -1052,25 +1050,17 @@ fun ChatScreen(
                                             )
                                         }
                                     }
-                                    // shown 已提到 Column 外（子模型列表共用）
-                                    Text(shown, color = TextDim, fontSize = 11.sp, maxLines = 1)
+                                    Text(shownRaw, color = TextDim, fontSize = 11.sp, lineHeight = 15.sp)
                                 }
-                                if (on) JChip("本会话", TextMain, Line)
+                                if (on) JStatusChip("本会话", JChipKind.Ok)
                                 // 「设为默认」只改全局，不动本会话绑定。放在行尾而不是合并进点击：
                                 // 两个动作影响范围差一个数量级，混在一次点击里迟早误伤。
                                 if (!isGlobalDefault) {
-                                    Text(
-                                        "设为默认",
-                                        color = TextMain,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                state.switchGlobalModel(p.id)
-                                                showModelPick = false
-                                            }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    JButton("设为默认", kind = JBtn.Secondary, small = true) {
+                                        state.switchGlobalModel(p.id)
+                                        showModelPick = false
+                                    }
                                 } else {
                                     Text(
                                         "默认", color = TextDim, fontSize = 11.sp,
@@ -1081,8 +1071,7 @@ fun ChatScreen(
                             // 子模型列表：缩进一层，点一项就把 (档案, 模型) 编码进绑定
                             if (expanded) {
                                 choices.forEach { m ->
-                                    // 高亮必须拿**原始**模型名比对：shown 是显示简化后的串，
-                                    // 拿它比会永远不匹配（去掉前缀后更不可能相等）
+                                    // 高亮拿原始模型名比对（shownRaw 即实际绑定的那个）
                                     val subOn = on && m == shownRaw
                                     Row(
                                         Modifier.fillMaxWidth()
@@ -1097,8 +1086,8 @@ fun ChatScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            // 列表里空间宽裕，给 30 字上限
-                                            dev.jishu.agent.core.ModelName.short(m, 30),
+                                            // 子模型名全显折行，不截断
+                                            m,
                                             color = if (subOn) TextMain else TextSub,
                                             fontSize = 13.sp,
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
@@ -1170,7 +1159,7 @@ fun ChatScreen(
                                 fontSize = 13.sp,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (beyond) JChip("会被夹", TextSub, CardAlt)
+                            if (beyond) JStatusChip("会被夹")
                             if (on) JStatusChip("当前", JChipKind.Ok)
                         }
                     }

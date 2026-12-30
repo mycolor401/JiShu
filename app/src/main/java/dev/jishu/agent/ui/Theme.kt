@@ -415,12 +415,11 @@ fun JRawLabel(text: String) {
 }
 
 /**
- * 一句灰色说明。
+ * 一句灰色说明（12sp 灰字）。
  *
- * 默认只给一行：全 App 五十多处 JHint，最长的一条一百多字、占四行灰字，
- * 展开一个设置分区就是一整屏看不到控件。超长的折成一行，点一下展开全文——
- * 信息不删，只是不默认铺开。
- * 阈值 26 字：360dp 屏、11sp、减去卡片内边距后一行约 27 字。
+ * 默认全文折行显示（maxLines 不限）：说明是给用户看的，藏起来等于没写。
+ * 调用方传了 maxLines 才截断，真的被截断时点文字展开/收起（ExpandableDesc
+ * 按排版后的 hasVisualOverflow 判，不按字数猜）。
  */
 @Composable
 fun JHint(text: String, maxLines: Int = Int.MAX_VALUE) {
@@ -556,7 +555,8 @@ fun JTextButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier,
+        // 弹窗按钮行内等宽填充（见 LocalDialogButtonFill）；行外保持自然宽
+        modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         enabled = enabled,
         cornerRadius = 999.dp,
         minWidth = 0.dp,
@@ -752,7 +752,8 @@ fun JField(
     password: Boolean = false,
     number: Boolean = false,
     singleLine: Boolean = true,
-    maxLines: Int = 1,
+    // 默认与 singleLine 联动（同 JInput）：多行框不传 maxLines 时不再被 1 行封顶
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     modifier: Modifier = Modifier,
     // 原灰填充色参数：COUI Rectangle 无填充，保留签名兼容调用点，不再生效
     fill: Color = CardAlt,
@@ -1142,15 +1143,21 @@ fun JGroupCard(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
             )
         }
+        // 与 JCard/JFlatSection 同口径：嵌在白卡里自动转 CardAlt，
+        // 内容再套卡继续加深，分界不靠猜
+        val depth = LocalJCardDepth.current
         Surface(
             modifier = Modifier.fillMaxWidth(),
             shape = CardShape,
-            color = Card,
+            color = if (depth > 0) CardAlt else Card,
         ) {
-            Column(Modifier.fillMaxWidth(), content = content)
+            CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
+                Column(Modifier.fillMaxWidth(), content = content)
+            }
         }
     }
 }

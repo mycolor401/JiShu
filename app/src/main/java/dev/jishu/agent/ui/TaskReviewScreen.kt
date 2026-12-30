@@ -21,7 +21,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -224,12 +222,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                                             fontSize = 12.sp,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        Icon(
-                                            Icons.Filled.ChevronRight,
-                                            null,
-                                            tint = TextDim,
-                                            modifier = Modifier.size(15.dp),
-                                        )
+                                        JChevron()
                                     }
                                 }
                             }
@@ -328,16 +321,15 @@ private fun reviewStatusLabel(status: String): String = when (status) {
 
 @Composable
 private fun ReviewStatusChip(status: String) {
-    val fg: Color
-    val bg: Color
-    when (status) {
-        TeamTask.STATUS_REVIEWED -> { fg = AccentDeep; bg = AccentSoft }
-        TeamTask.STATUS_FAILED -> { fg = Danger; bg = DangerSoft }
-        TeamTask.STATUS_RUNNING -> { fg = Warn; bg = WarnSoft }
-        TeamTask.STATUS_MERGED -> { fg = AccentDeep; bg = CardAlt }
-        else -> { fg = TextSub; bg = CardAlt }
+    // 颜色只由语义 kind 决定（同 ToolsScreen TeamStatusChip 口径）；
+    // 已合并原 AccentDeep/CardAlt 手配色归 Ok（AccentSoft 底）
+    val kind = when (status) {
+        TeamTask.STATUS_REVIEWED, TeamTask.STATUS_MERGED -> JChipKind.Ok
+        TeamTask.STATUS_FAILED -> JChipKind.Danger
+        TeamTask.STATUS_RUNNING -> JChipKind.Warn
+        else -> JChipKind.Neutral
     }
-    JChip(reviewStatusLabel(status), fg, bg)
+    JStatusChip(reviewStatusLabel(status), kind)
 }
 
 private fun reviewModelLabel(state: AppState, raw: String): String {
@@ -367,9 +359,7 @@ internal fun TeamConflictFileDialog(app: AppState, projectDir: String, file: Str
             Column {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     titles.forEachIndexed { i, t ->
-                        Box(Modifier.clickable { tab = i }) {
-                            JChip(t, if (tab == i) TextMain else TextSub, if (tab == i) Line else CardAlt)
-                        }
+                        JPill(t, selected = tab == i, onClick = { tab = i })
                     }
                 }
                 Spacer(Modifier.height(6.dp))

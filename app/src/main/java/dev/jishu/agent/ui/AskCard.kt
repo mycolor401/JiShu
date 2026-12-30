@@ -103,7 +103,7 @@ internal fun AskCard(
         ) {
             // ---- 头：状态标签 + 倒计时 ----
             Row(verticalAlignment = Alignment.CenterVertically) {
-                JChip("机枢想确认一下", TextSub, CardAlt)
+                JStatusChip("机枢想确认一下")
                 if (remain > 0) {
                     Text(
                         "  ${remain}s 后自动跳过",

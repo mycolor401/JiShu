@@ -75,7 +75,8 @@ fun ApprovalDialog(state: AppState) {
         backgroundColor = Card,
         onDismissRequest = { state.answerApproval(ApprovalDecision.DENY) },
     ) {
-            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+            // 内边距对齐 JAlertDialog 口径（横 24 / 顶 24 / 底 16），不再自成一套 20
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 16.dp)) {
                 Text(
                     if (isSupervise) "机枢监督 · 建议暂停" else when (req.risk) {
                         Risk.HIGH -> "高危操作，需要你确认"
@@ -90,21 +91,16 @@ fun ApprovalDialog(state: AppState) {
                     Modifier.padding(top = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JChip(
+                    JStatusChip(
                         if (isSupervise) "监督" else when (req.risk) {
                             Risk.HIGH -> "高危"
                             Risk.MEDIUM -> "需确认"
                             Risk.LOW -> "只读"
                         },
                         when (req.risk) {
-                            Risk.HIGH -> Danger
-                            Risk.MEDIUM -> Warn
-                            Risk.LOW -> TextSub
-                        },
-                        when (req.risk) {
-                            Risk.HIGH -> DangerSoft
-                            Risk.MEDIUM -> WarnSoft
-                            Risk.LOW -> CardAlt
+                            Risk.HIGH -> JChipKind.Danger
+                            Risk.MEDIUM -> JChipKind.Warn
+                            Risk.LOW -> JChipKind.Neutral
                         },
                     )
                     // 宽度分配（踩过）：这一行有「chip + 工具名 + 倒计时 + 排队数」四样，
@@ -225,7 +221,7 @@ fun ApprovalDialog(state: AppState) {
                 if (!isSupervise && canGrant) {
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         JButton(
                             alwaysLabel,
@@ -242,11 +238,11 @@ fun ApprovalDialog(state: AppState) {
                             onClick = { state.answerApproval(ApprovalDecision.ALLOW_SESSION) },
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                 }
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     JButton(
                         if (isSupervise) "停止" else "拒绝",

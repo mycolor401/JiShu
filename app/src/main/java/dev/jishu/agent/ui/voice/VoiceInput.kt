@@ -40,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.AsrClient
@@ -543,9 +542,9 @@ fun VoiceBar(c: VoiceController) {
         Icon(Icons.Outlined.Mic, null, tint = fg, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
             if (sub.isNotEmpty()) {
-                Text(sub, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sub, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, lineHeight = 14.sp)
             }
         }
         if (s.phase == VoicePhase.LISTENING && (s.engine == VoiceEngine.API || s.engine == VoiceEngine.OFFLINE)) {

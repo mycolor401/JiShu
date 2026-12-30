@@ -112,9 +112,10 @@ fun BalancesCard(app: AppState) {
     }
 
     JFlatSection(title = "订阅余额", trailing = {
-        JTextButton(onClick = { refreshTick++ }, enabled = !loading) {
-            Text(if (loading) "查询中…" else "刷新", color = AccentDeep, fontSize = 12.sp)
-        }
+        JButton(
+            if (loading) "查询中…" else "刷新",
+            kind = JBtn.Secondary, small = true, enabled = !loading,
+        ) { refreshTick++ }
     }) {
         if (vendors.isEmpty()) {
             JHint("还没有配置模型。设置 → 模型里添加后，这里按厂商显示余额")
@@ -145,7 +146,7 @@ fun BalancesCard(app: AppState) {
                             if (isEmpty()) append(v.profileNames.joinToString(" / "))
                         }
                     }
-                    else -> r.exceptionOrNull()?.message?.take(50) ?: "查询失败"
+                    else -> r.exceptionOrNull()?.message ?: "查询失败"
                 }
                 Row(
                     Modifier.fillMaxWidth(),
@@ -155,7 +156,7 @@ fun BalancesCard(app: AppState) {
                     Column(Modifier.weight(1f)) {
                         Text(v.label, color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         if (sub.isNotBlank()) {
-                            Text(sub, color = if (r?.isFailure == true) Warn else TextDim, fontSize = 11.sp, maxLines = 1)
+                            Text(sub, color = if (r?.isFailure == true) Warn else TextDim, fontSize = 11.sp, lineHeight = 15.sp)
                         }
                     }
                     Text(

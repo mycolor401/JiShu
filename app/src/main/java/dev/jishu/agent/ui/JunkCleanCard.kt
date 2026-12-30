@@ -84,9 +84,10 @@ fun JunkCleanCard(app: AppState) {
     }
 
     JFlatSection(title = "垃圾清理", trailing = {
-        JTextButton(onClick = { scan() }, enabled = !busy) {
-            Text(if (busy) "处理中…" else "扫描", color = AccentDeep, fontSize = 12.sp)
-        }
+        JButton(
+            if (busy) "处理中…" else "扫描",
+            kind = JBtn.Secondary, small = true, enabled = !busy,
+        ) { scan() }
     }) {
         when {
             !scanned && msg.isBlank() ->
@@ -127,20 +128,22 @@ fun JunkCleanCard(app: AppState) {
                     )
                     Text(humanSize(total), color = AccentDeep, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    JTextButton(onClick = { showDetail = !showDetail }) {
-                        Text(if (showDetail) "收起明细" else "查看明细", color = TextSub, fontSize = 11.5.sp)
-                    }
-                    JTextButton(onClick = { if (confirming) clean() else confirming = true }, enabled = !busy) {
-                        Text(if (confirming) "确认删除 ${items.size} 项" else "清理", color = Danger, fontSize = 11.5.sp)
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JButton(
+                        if (showDetail) "收起明细" else "查看明细",
+                        kind = JBtn.Ghost, small = true,
+                    ) { showDetail = !showDetail }
+                    JButton(
+                        if (confirming) "确认删除 ${items.size} 项" else "清理",
+                        kind = JBtn.Danger, small = true, enabled = !busy,
+                    ) { if (confirming) clean() else confirming = true }
                 }
                 if (confirming) JMonoHint("删除不可撤销。保留期内的新文件与构建环境/仓库/凭据不在清单里。", color = Warn)
                 if (showDetail) {
                     items.sortedByDescending { it.size }.take(30).forEach { it ->
                         Text(
                             "${humanSize(it.size)}  ${it.path.substringAfter("/files/").substringAfter("/cache/")}",
-                            color = TextDim, fontSize = 10.5.sp, maxLines = 1,
+                            color = TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
                         )
                     }
                     if (items.size > 30) JHint("仅显示最大的 30 项，共 ${items.size} 项")

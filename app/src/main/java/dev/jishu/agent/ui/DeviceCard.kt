@@ -91,7 +91,7 @@ fun DeviceCard(app: AppState) {
     val warnings = deviceWarnings(snap.memPct, snap.tempC, snap.batteryPct, snap.charging, snap.storageFreeGb)
 
     JFlatSection(title = "设备", trailing = {
-        if (snap.network.isNotBlank()) JChip(snap.network, TextSub, CardAlt)
+        if (snap.network.isNotBlank()) JStatusChip(snap.network)
     }) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             JStat(

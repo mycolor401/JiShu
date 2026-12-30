@@ -241,9 +241,7 @@ internal fun UpdateControl(
             },
         )
         Spacer(Modifier.width(8.dp))
-        JTextButton(onClick = onShowChangelog) {
-            Text("更新公告", color = TextSub, fontSize = 12.sp)
-        }
+        JButton("更新公告", kind = JBtn.Ghost, small = true, onClick = onShowChangelog)
     }
     if (message.isNotBlank()) {
         JHint(message)

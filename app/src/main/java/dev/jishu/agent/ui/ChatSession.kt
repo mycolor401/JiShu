@@ -221,12 +221,7 @@ internal fun SessionDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     listOf("全部" to 0, "已归档" to 1).forEach { (label, v) ->
-                        val on = filter == v
-                        JChip(
-                            label,
-                            fg = if (on) TextMain else TextSub,
-                            bg = if (on) Line else CardAlt,
-                        ) { filter = v }
+                        JPill(label, selected = filter == v, onClick = { filter = v })
                     }
                     Spacer(Modifier.weight(1f))
                     // 只报当前筛选下的条数，避免「明明有 30 个却只显示 2 个」的困惑
@@ -291,7 +286,10 @@ internal fun SessionDialog(
                                                 modelNameOf(s.modelProfile),
                                             color = TextDim,
                                             fontSize = 11.sp,
-                                            maxLines = 1,
+                                            lineHeight = 15.sp,
+                                            // 副行折行不截断：模型名一长单行必切掉后半截，
+                                            // 两行封顶防极端长名把行撑爆
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         if (hit.snippet.isNotBlank()) {

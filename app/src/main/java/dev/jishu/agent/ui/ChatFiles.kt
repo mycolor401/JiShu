@@ -207,12 +207,13 @@ internal fun FileCard(f: File) {
                 )
                 Text(
                     "${fmtSize(f.length())} · ${f.parent ?: ""}", fontSize = 11.sp, color = TextDim,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    lineHeight = 15.sp,
                 )
             }
-            JTextButton(onClick = { if (isApk) installApk(ctx, f) else openFile(ctx, f) }) {
-                Text(if (isApk) "安装" else "打开", fontSize = 13.sp, color = AccentDeep)
-            }
+            JButton(
+                if (isApk) "安装" else "打开",
+                kind = JBtn.Secondary, small = true,
+            ) { if (isApk) installApk(ctx, f) else openFile(ctx, f) }
         }
     }
 }

@@ -20,12 +20,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.SpaceDashboard
 import androidx.compose.material.icons.outlined.Tune
-import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import androidx.compose.material3.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
 import androidx.compose.material3.ModalDrawerSheet
@@ -323,7 +321,7 @@ fun SessionDrawer(
                     }
                 }
 
-                HorizontalDivider(color = Line.copy(alpha = 0.6f))
+                JDivider()
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color.Transparent,
@@ -340,7 +338,7 @@ fun SessionDrawer(
                         Icon(Icons.Outlined.Edit, null, tint = TextMain, modifier = Modifier.size(21.dp))
                         Spacer(Modifier.width(14.dp))
                         Text("全屏会话管理", color = TextMain, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                        Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(19.dp))
+                        JChevron()
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -365,7 +363,7 @@ fun SessionDrawer(
                             fontSize = 16.sp,
                             modifier = Modifier.weight(1f),
                         )
-                        Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(19.dp))
+                        JChevron()
                     }
                 }
                 Spacer(Modifier.height(10.dp))

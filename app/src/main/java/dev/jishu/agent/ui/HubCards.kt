@@ -22,7 +22,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.ApprovalDecision
@@ -70,11 +69,11 @@ fun HubRunCard(card: RunCard, app: AppState, now: Long) {
     }
 }
 
-/** 卡片顶部：状态胶囊 + 右侧时间/倒计时 */
+/** 卡片顶部：状态胶囊（语义 kind 定色，不再手配 fg/bg）+ 右侧时间/倒计时 */
 @Composable
-private fun CardTopRow(chip: String, fg: Color, bg: Color, trail: String = "", trailColor: Color = TextDim) {
+private fun CardTopRow(chip: String, kind: JChipKind, trail: String = "", trailColor: Color = TextDim) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        JChip(chip, fg, bg)
+        JStatusChip(chip, kind)
         Spacer(Modifier.weight(1f))
         if (trail.isNotBlank()) {
             Text(trail, color = trailColor, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -97,7 +96,7 @@ private fun CardHeadline(text: String, size: Int = 16) {
 private fun ApprovalHubCard(card: RunCard, app: AppState) {
     JCard {
         CardTopRow(
-            "需要审批", Danger, DangerSoft,
+            "需要审批", JChipKind.Danger,
             trail = if (card.remainSec > 0) "${card.remainSec}s 后超时" else "",
             trailColor = if (card.remainSec in 1..15) Danger else TextDim,
         )
@@ -140,7 +139,7 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
 private fun AskHubCard(card: RunCard, app: AppState) {
     JCard {
         CardTopRow(
-            "提问", Warn, WarnSoft,
+            "提问", JChipKind.Warn,
             trail = if (card.remainSec > 0) "${card.remainSec}s 后自动跳过" else "",
             trailColor = if (card.remainSec in 1..15) Danger else TextDim,
         )
@@ -165,7 +164,7 @@ private fun AskHubCard(card: RunCard, app: AppState) {
 @Composable
 private fun TeamReviewHubCard(card: RunCard, app: AppState) {
     JCard {
-        CardTopRow("待审查", Warn, WarnSoft)
+        CardTopRow("待审查", JChipKind.Warn)
         CardHeadline(card.title)
         Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
         if (card.payload.isNotBlank()) {
@@ -189,7 +188,7 @@ private fun TeamReviewHubCard(card: RunCard, app: AppState) {
 @Composable
 private fun TeamFailedHubCard(card: RunCard, app: AppState) {
     JCard {
-        CardTopRow("失败", Danger, DangerSoft)
+        CardTopRow("失败", JChipKind.Danger)
         CardHeadline(card.title)
         Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
         if (card.payload.isNotBlank()) {
@@ -214,7 +213,7 @@ private fun TeamFailedHubCard(card: RunCard, app: AppState) {
 private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
     val elapsed = if (card.startedAt > 0L) RunCenter.formatElapsed(now - card.startedAt) else ""
     JCard(onClick = { app.openSessionFromHub(card.sessionId) }) {
-        CardTopRow("运行中", AccentDeep, AccentSoft, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
+        CardTopRow("运行中", JChipKind.Ok, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
         CardHeadline(card.title)
         Text(
             card.subtitle,
@@ -249,7 +248,7 @@ private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
 private fun TeamRunningHubCard(card: RunCard, app: AppState, now: Long) {
     val elapsed = if (card.startedAt > 0L) RunCenter.formatElapsed(now - card.startedAt) else ""
     JCard(onClick = { app.openTeamBoard(card.taskId) }) {
-        CardTopRow("团队运行中", AccentDeep, AccentSoft, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
+        CardTopRow("团队运行中", JChipKind.Ok, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
         CardHeadline(card.title)
         Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
     }
@@ -257,13 +256,13 @@ private fun TeamRunningHubCard(card: RunCard, app: AppState, now: Long) {
 
 @Composable
 private fun TurnDoneHubCard(card: RunCard, app: AppState) {
-    val (chipText, chipFg, chipBg) = when {
-        card.ok -> Triple("已完成", AccentDeep, AccentSoft)
-        card.stopped -> Triple("已停止", TextSub, CardAlt)
-        else -> Triple("出错", Danger, DangerSoft)
+    val (chipText, chipKind) = when {
+        card.ok -> "已完成" to JChipKind.Ok
+        card.stopped -> "已停止" to JChipKind.Neutral
+        else -> "出错" to JChipKind.Danger
     }
     JCard(onClick = { app.openSessionFromHub(card.sessionId) }) {
-        CardTopRow(chipText, chipFg, chipBg, trail = hhmm(card.updatedAt))
+        CardTopRow(chipText, chipKind, trail = hhmm(card.updatedAt))
         CardHeadline(card.title, size = 15)
         if (card.subtitle.isNotBlank()) {
             Text(
@@ -281,10 +280,12 @@ private fun TurnDoneHubCard(card: RunCard, app: AppState) {
 
 @Composable
 private fun TeamDoneHubCard(card: RunCard, app: AppState) {
-    val fg = if (card.ok) AccentDeep else TextSub
-    val bg = if (card.ok) AccentSoft else CardAlt
     JCard(onClick = { app.openTeamBoard(card.taskId) }) {
-        CardTopRow(if (card.ok) "已合并" else "已停止", fg, bg, trail = hhmm(card.updatedAt))
+        CardTopRow(
+            if (card.ok) "已合并" else "已停止",
+            if (card.ok) JChipKind.Ok else JChipKind.Neutral,
+            trail = hhmm(card.updatedAt),
+        )
         CardHeadline(card.title, size = 15)
         Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
     }
@@ -304,11 +305,13 @@ fun HubStartCard(app: AppState) {
             Text("→", color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            JChip("新建对话", AccentDeep, AccentSoft, onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) })
-            JChip("新建团队", AccentDeep, AccentSoft, onClick = { app.openTeamBoard() })
-            JChip("定时任务", TextSub, CardAlt, onClick = {
+            JButton("新建对话", kind = JBtn.Secondary, small = true) {
+                app.newSession(); app.shell.navIntent = NavIntent(Screen.Home)
+            }
+            JButton("新建团队", kind = JBtn.Secondary, small = true) { app.openTeamBoard() }
+            JButton("定时任务", kind = JBtn.Ghost, small = true) {
                 app.shell.navIntent = NavIntent(Screen.Settings, "auto")
-            })
+            }
         }
     }
 }
@@ -325,12 +328,10 @@ fun PinnedSessionsRow(app: AppState, pinned: List<SessionMeta>) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             pinned.forEach { m ->
-                JChip(
+                JButton(
                     m.title.ifBlank { "未命名会话" },
-                    AccentDeep,
-                    AccentSoft,
-                    onClick = { app.openSessionFromHub(m.id) },
-                )
+                    kind = JBtn.Secondary, small = true,
+                ) { app.openSessionFromHub(m.id) }
             }
         }
     }

@@ -182,14 +182,7 @@ fun TextSelectSheet(
                         Spacer(Modifier.width(8.dp))
                         Text("长按拖动可自由选择", color = TextDim, fontSize = 11.5.sp)
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            "关闭",
-                            color = TextSub,
-                            fontSize = 13.sp,
-                            modifier = Modifier
-                                .clickable { onDismiss() }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
+                        JButton("关闭", kind = JBtn.Ghost, small = true, onClick = onDismiss)
                     }
                 }
 

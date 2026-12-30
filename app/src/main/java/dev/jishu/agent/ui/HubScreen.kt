@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material3.Text
@@ -25,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -113,19 +111,11 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
                 .zIndex(1f)
                 .onSizeChanged { headerPx = it.height },
             actions = {
-                Text(
-                    "刷新",
-                    color = AccentDeep,
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            app.refreshSessions()
-                            app.refreshTeamTasks()
-                            tick = System.currentTimeMillis()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
+                JButton("刷新", kind = JBtn.Secondary, small = true) {
+                    app.refreshSessions()
+                    app.refreshTeamTasks()
+                    tick = System.currentTimeMillis()
+                }
             },
         )
 
@@ -268,10 +258,9 @@ private fun HubLegacyArea(app: AppState) {
         /* ---- 今日用量与余额 ---- */
         /* ---- 进行中任务 ---- */
         JFlatSection(title = "进行中", trailing = {
-            JChip(
+            JStatusChip(
                 if (idle) "空闲" else "${active.size} 个任务",
-                if (idle) TextSub else TextMain,
-                if (idle) CardAlt else Line,
+                if (idle) JChipKind.Neutral else JChipKind.Ok,
             )
         }) {
             if (active.isEmpty()) {
@@ -299,7 +288,7 @@ private fun HubLegacyArea(app: AppState) {
 
         /* ---- 定时任务 ---- */
         JFlatSection(title = "定时任务", trailing = {
-            JChip("$enabledScheds 个启用", TextSub, CardAlt)
+            JStatusChip("$enabledScheds 个启用")
         }) {
             if (schedules.isEmpty()) {
                 JHint("还没有定时任务。设置 → 自动化里添加，或直接跟机枢说「每天 8 点…」")
@@ -314,7 +303,7 @@ private fun HubLegacyArea(app: AppState) {
 
         /* ---- 最近通知 ---- */
         JFlatSection(title = "最近通知", trailing = {
-            JChip("${NotifyBus.size()} 条缓存", TextSub, CardAlt)
+            JStatusChip("${NotifyBus.size()} 条缓存")
         }) {
             if (notices.isEmpty()) {
                 JHint("暂无通知。开启通知读取权限后，这里显示最近几条")

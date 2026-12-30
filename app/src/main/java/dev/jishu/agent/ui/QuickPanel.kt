@@ -629,9 +629,10 @@ fun QuickPanel(
 
                 /* ---- 账户余量 ---- */
                 PanelSection(title = "账户余量", trailing = {
-                    JTextButton(onClick = { tick++ }, enabled = !loading) {
-                        Text(if (loading) "查询中…" else "刷新", color = TextSub, fontSize = 12.sp)
-                    }
+                    JButton(
+                        if (loading) "查询中…" else "刷新",
+                        kind = JBtn.Ghost, small = true, enabled = !loading,
+                    ) { tick++ }
                 }) {
                     if (vendors.isEmpty()) {
                         JHint("还没有配置模型档案")
@@ -658,7 +659,7 @@ fun QuickPanel(
                                         if (isEmpty()) append("可用")
                                     }
                                 }
-                                else -> res.exceptionOrNull()?.message?.take(40) ?: "查询失败"
+                                else -> res.exceptionOrNull()?.message ?: "查询失败"
                             }
                             Row(
                                 Modifier.fillMaxWidth().padding(top = if (vi == 0) 0.dp else 10.dp, bottom = if (vi == vendors.lastIndex) 0.dp else 10.dp),
@@ -736,7 +737,7 @@ fun QuickPanel(
                         JNavRow(
                             title = "清空统计",
                             subtitle = "只清本地账本，不影响会话和设置",
-                            trailing = { JChip("重置", Danger, DangerSoft) },
+                            trailing = { JStatusChip("重置", JChipKind.Danger) },
                             onClick = { confirmReset = true },
                         )
                     }

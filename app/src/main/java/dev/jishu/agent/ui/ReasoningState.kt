@@ -62,7 +62,7 @@ class ReasoningState(
                     if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
                 }
                 sb.toString().trim()
-            }.getOrElse { "翻译失败：${it.message?.take(60) ?: it.javaClass.simpleName}" }
+            }.getOrElse { "翻译失败：${it.message ?: it.javaClass.simpleName}" }
             reasoningZh[key] = out
             reasoningTranslating.remove(key)
         }

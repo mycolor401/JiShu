@@ -529,10 +529,10 @@ fun ToolsScreen(
                                     Risk.MEDIUM -> "需确认"
                                     Risk.HIGH -> "高危"
                                 },
-                                trailingColor = when (spec.risk) {
-                                    Risk.LOW -> AccentDeep
-                                    Risk.MEDIUM -> Warn
-                                    Risk.HIGH -> Danger
+                                trailingKind = when (spec.risk) {
+                                    Risk.LOW -> JChipKind.Ok
+                                    Risk.MEDIUM -> JChipKind.Warn
+                                    Risk.HIGH -> JChipKind.Danger
                                 },
                             )
                         }
@@ -553,7 +553,7 @@ private fun CapFlatRow(
     title: String,
     desc: String,
     trailing: String? = null,
-    trailingColor: Color = TextDim,
+    trailingKind: JChipKind = JChipKind.Neutral,
     selected: Boolean = false,
     monoTitle: Boolean = false,
     onClick: (() -> Unit)? = null,
@@ -587,15 +587,7 @@ private fun CapFlatRow(
             }
             if (trailing != null) {
                 Spacer(Modifier.width(8.dp))
-                JStatusChip(
-                    trailing,
-                    when (trailingColor) {
-                        Warn -> JChipKind.Warn
-                        Danger -> JChipKind.Danger
-                        AccentDeep -> JChipKind.Ok
-                        else -> JChipKind.Neutral
-                    },
-                )
+                JStatusChip(trailing, trailingKind)
             }
         }
         JDivider(Modifier.padding(start = 6.dp))
@@ -643,15 +635,6 @@ private fun MenuRow(
         } else {
             JInfoRow(title, desc)
         }
-    }
-}
-
-@Composable
-private fun RiskBadge(risk: Risk) {
-    when (risk) {
-        Risk.LOW -> JStatusChip("只读", JChipKind.Ok)
-        Risk.MEDIUM -> JStatusChip("需确认", JChipKind.Warn)
-        Risk.HIGH -> JStatusChip("高危", JChipKind.Danger)
     }
 }
 
@@ -886,17 +869,20 @@ private fun TeamTaskRow(task: TeamTask, app: AppState) {
             )
         }
         // 操作：待审查才能合并/打回；运行中/排队中能停；任何非终态可删
-        Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            JButton("审查", small = true, kind = JBtn.Secondary) { app.openTaskReview(task.id) }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            JButton("审查", modifier = Modifier.weight(1f), small = true, kind = JBtn.Secondary) { app.openTaskReview(task.id) }
             if (task.status == TeamTask.STATUS_REVIEWED) {
-                JButton("合并", small = true, kind = JBtn.Primary) { app.mergeTeamTask(task.id) }
-                JButton("打回重做", small = true, kind = JBtn.Secondary) { app.reworkTeamTask(task.id) }
+                JButton("合并", modifier = Modifier.weight(1f), small = true, kind = JBtn.Primary) { app.mergeTeamTask(task.id) }
+                JButton("打回重做", modifier = Modifier.weight(1f), small = true, kind = JBtn.Secondary) { app.reworkTeamTask(task.id) }
             }
             if (task.status == TeamTask.STATUS_RUNNING || task.status == TeamTask.STATUS_PENDING) {
-                JButton("停止", small = true, kind = JBtn.Danger) { app.stopTeamTask(task.id) }
+                JButton("停止", modifier = Modifier.weight(1f), small = true, kind = JBtn.Danger) { app.stopTeamTask(task.id) }
             }
             if (task.status != TeamTask.STATUS_RUNNING) {
-                JButton("删除", small = true, kind = JBtn.Danger) { app.deleteTeamTask(task.id) }
+                JButton("删除", modifier = Modifier.weight(1f), small = true, kind = JBtn.Danger) { app.deleteTeamTask(task.id) }
             }
         }
     }
@@ -1009,7 +995,7 @@ private fun TeamSection(
         JHint("关掉后不建仓库/分支/工作副本，界面隐藏分支合并回退，只影响新建对话。")
     }
     if (!app.gitEnabled) {
-        JHint("开启上面的「Git 分支隔离」开关后，子 Agent 就能在独立分支上并行干活了。")
+        JCard { JHint("开启上面的「Git 分支隔离」开关后，子 Agent 就能在独立分支上并行干活了。") }
         return
     }
     JFlatSection(title = "GitHub 远程协作") {
