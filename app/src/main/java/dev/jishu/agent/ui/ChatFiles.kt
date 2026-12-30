@@ -75,15 +75,9 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -213,12 +207,13 @@ internal fun FileCard(f: File) {
                 )
                 Text(
                     "${fmtSize(f.length())} · ${f.parent ?: ""}", fontSize = 11.sp, color = TextDim,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    lineHeight = 15.sp,
                 )
             }
-            TextButton(onClick = { if (isApk) installApk(ctx, f) else openFile(ctx, f) }) {
-                Text(if (isApk) "安装" else "打开", fontSize = 13.sp, color = AccentDeep)
-            }
+            JButton(
+                if (isApk) "安装" else "打开",
+                kind = JBtn.Secondary, small = true,
+            ) { if (isApk) installApk(ctx, f) else openFile(ctx, f) }
         }
     }
 }

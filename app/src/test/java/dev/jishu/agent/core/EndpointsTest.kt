@@ -127,4 +127,24 @@ class EndpointsTest {
             assertTrue("$t 缺说明", Endpoints.typeHint(t).isNotBlank())
         }
     }
+
+    @Test
+    fun transcriptionsEndpointNormalizes() {
+        assertEquals(
+            "https://api.openai.com/v1/audio/transcriptions",
+            Endpoints.transcriptions("https://api.openai.com/v1"),
+        )
+        assertEquals(
+            "https://api.openai.com/v1/audio/transcriptions",
+            Endpoints.transcriptions("https://api.openai.com"),
+        )
+        assertEquals(
+            "https://api.deepseek.com/v1/audio/transcriptions",
+            Endpoints.transcriptions("https://api.deepseek.com/v1/chat/completions"),
+        )
+        assertEquals(
+            "https://api.example.com/custom/audio/transcriptions",
+            Endpoints.transcriptions("https://api.example.com/custom/audio/transcriptions"),
+        )
+    }
 }

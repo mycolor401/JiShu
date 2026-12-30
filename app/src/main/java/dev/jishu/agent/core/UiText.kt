@@ -44,8 +44,56 @@ fun formatCharCount(n: Int): String =
     if (n < 1000) "$n 字" else "${n / 1000}.${(n % 1000) / 100}k 字"
 
 /**
+ * 消息时间（收起态）：按「离现在多远」决定精度，越近越短。
+ * 例：今天 → "今天 14:05"；今年 → "12月19日 14:05"；去年 → "2025-12-19 14:05"
+ *
+ * 为什么按天/年分档而不是固定格式：聊天气泡下面挂一长串日期很吵，
+ * 今天只关心「几点」，久远的才需要完整年月日。
+ *
+ * @param tz 默认本机时区；单测显式传 UTC 以免受机器时区影响
+ */
+fun formatMsgTime(ms: Long, nowMs: Long, tz: java.util.TimeZone = java.util.TimeZone.getDefault()): String {
+    if (ms <= 0L) return ""
+    val c = java.util.Calendar.getInstance(tz).apply { timeInMillis = ms }
+    val n = java.util.Calendar.getInstance(tz).apply { timeInMillis = nowMs }
+    val hm = String.format(Locale.US, "%02d:%02d", c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE))
+    val sameYear = c.get(java.util.Calendar.YEAR) == n.get(java.util.Calendar.YEAR)
+    val sameDay = sameYear && c.get(java.util.Calendar.DAY_OF_YEAR) == n.get(java.util.Calendar.DAY_OF_YEAR)
+    return when {
+        sameDay -> "今天 $hm"
+        sameYear -> "${c.get(java.util.Calendar.MONTH) + 1}月${c.get(java.util.Calendar.DAY_OF_MONTH)}日 $hm"
+        else -> String.format(
+            Locale.US, "%04d-%02d-%02d %s",
+            c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1,
+            c.get(java.util.Calendar.DAY_OF_MONTH), hm,
+        )
+    }
+}
+
+/**
+ * 消息时间（展开态）：完整日期 + 秒，后面挂模型名（如果有）。
+ * 例："2026-12-19 14:05:31 · deepseek-chat"
+ */
+fun formatMsgTimeFull(
+    ms: Long,
+    model: String = "",
+    tz: java.util.TimeZone = java.util.TimeZone.getDefault(),
+): String {
+    if (ms <= 0L) return ""
+    val c = java.util.Calendar.getInstance(tz).apply { timeInMillis = ms }
+    val full = String.format(
+        Locale.US, "%04d-%02d-%02d %02d:%02d:%02d",
+        c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH) + 1,
+        c.get(java.util.Calendar.DAY_OF_MONTH),
+        c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE),
+        c.get(java.util.Calendar.SECOND),
+    )
+    return if (model.isBlank()) full else "$full · $model"
+}
+
+/**
  * token 数的短写法，用于副标题行这种宽度极紧的位置。
- * 例：860 → "860"，12_800 → "12.8k"，1_234_567 → "1.23M"
+ * 例：860 → "860"，12_800 → "12.8k"，1_234_567 → "1.23M"，3_917_580_000 → "3.92B"
  *
  * 为什么不复用 formatCharCount：那个带「字」后缀且固定一位小数（123456 → "123.4k 字"），
  * 在副标题行里既太长又会被误读成「字数」。这里只给数字 + 量级，由调用方补单位。
@@ -57,7 +105,10 @@ fun formatTokens(n: Long): String {
     return when {
         v < 1_000 -> "$v"
         v < 1_000_000 -> String.format(Locale.US, "%.1fk", v / 1_000.0)
-        else -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
+        v < 1_000_000_000 -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
+        // 累计账本已到十亿级（真机 3917.58M），M 不进位数字会越长越难读
+        v < 1_000_000_000_000 -> String.format(Locale.US, "%.2fB", v / 1_000_000_000.0)
+        else -> String.format(Locale.US, "%.2fT", v / 1_000_000_000_000.0)
     }
 }
 

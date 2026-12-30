@@ -48,11 +48,25 @@ object VirtualDisplayControl {
     private const val LOG_FILE = "daemon.log"
     private const val ISO_FILE = "isolation.json"
 
+    /** daemon 每次启动重新生成的握手令牌（见 VdDaemon 的 authToken）。 */
+    private const val TOKEN_FILE = "token"
+
     /** 心跳超时：daemon 每 500ms 刷新一次，超过这个时长没更新就当它死了。 */
     private const val HEARTBEAT_TIMEOUT_MS = 8000L
 
-    /** 通信目录（App 私有）。每次按 filesDir 现算，避免进程重启后拿到旧路径。 */
-    fun dirOf(rt: ToolRuntime): File = File(rt.filesDir, "jishu_vd").apply { mkdirs() }
+    /**
+     * 通信目录（App 私有）。每次按 filesDir 现算，避免进程重启后拿到旧路径。
+     *
+     * 权限必须是 0700：daemon 是 root，能截屏能建虚屏 —— 任何能写这个目录的进程
+     * 都能控它（F-01 的残留面）。实测该目录一直是 drwxrwxrwx（mkdir 继承的 umask）。
+     * 目录收到 0700 之后，token 文件即便保留 644（App 要读它）也出不去：
+     * 别的应用连目录都进不来。
+     */
+    fun dirOf(rt: ToolRuntime): File = File(rt.filesDir, "jishu_vd").apply {
+        mkdirs()
+        // 0700 = 448。App 自己有 rwx，daemon 是 root 不受限（读写照样通）
+        runCatching { android.system.Os.chmod(absolutePath, 448) }
+    }
 
     /** 虚拟屏状态。displayId=-1 表示没开。 */
     data class Info(
@@ -213,16 +227,34 @@ object VirtualDisplayControl {
     private var sockDeadUntil = 0L
     private const val SOCK_RETRY_MS = 60_000L
 
-    private fun openSocket(): Boolean {
+    private fun openSocket(rt: ToolRuntime): Boolean {
         if (sockIn != null) return true
         if (System.currentTimeMillis() < sockDeadUntil) return false
+        // 握手令牌：daemon 启动时随机生成、写到私有目录的 token 文件（root 建，但
+        // writeText 里 setReadable(true,false) 设了全局可读，App 能读到）。
+        // 没有 token 就不必连了 —— 连上也会被 `err auth required` 拒掉。
+        val token = runCatching { File(dirOf(rt), "token").readText().trim() }.getOrNull().orEmpty()
+        if (token.isEmpty()) {
+            sockDeadUntil = System.currentTimeMillis() + SOCK_RETRY_MS
+            return false
+        }
         val ok = runCatching {
             val s = LocalSocket()
             s.connect(LocalSocketAddress(SOCK_NAME, LocalSocketAddress.Namespace.ABSTRACT))
             s.soTimeout = 15000
+            val inp = s.inputStream
+            val out = s.outputStream
+            // 第一条必须是 auth <token>，daemon 校验通过才回 ok auth
+            out.write(("auth $token\n").toByteArray(Charsets.UTF_8))
+            out.flush()
+            val reply = readLine(inp)?.trim().orEmpty()
+            if (!reply.startsWith("ok auth")) {
+                runCatching { s.close() }
+                return@runCatching false
+            }
             sock = s
-            sockIn = s.inputStream
-            sockOut = s.outputStream
+            sockIn = inp
+            sockOut = out
             true
         }.getOrDefault(false)
         if (!ok) sockDeadUntil = System.currentTimeMillis() + SOCK_RETRY_MS
@@ -267,7 +299,7 @@ object VirtualDisplayControl {
      */
     private fun send(rt: ToolRuntime, cmd: String, waitMs: Long = 4000, wantBody: Boolean = false): Reply {
         synchronized(connLock) {
-            if (openSocket()) {
+            if (openSocket(rt)) {
                 val out = sockOut
                 val inp = sockIn
                 if (out != null && inp != null) {
@@ -356,7 +388,20 @@ object VirtualDisplayControl {
         val mySeq = nextSeq()
         val cmdFile = File(dir, CMD_FILE)
         val resFile = File(dir, RESULT_FILE)
-        val payload = "#$mySeq $cmd"
+        /*
+         * 文件通道也要带令牌。
+         *
+         * daemon 是 root，能截屏能建虚屏；1432 只给 socket 加了 uid + token 校验，
+         * 漏了这条路（startFileChannel 直接读 dir/cmd 就执行）。任何能写这个文件的
+         * 进程都能控它 —— 而 files/jishu_vd 实测是 drwxrwxrwx。
+         * 现在 payload 变成 `#<seq> auth:<token> <cmd>`，daemon 侧对不上就回 err 不执行。
+         *
+         * token 文件没有（daemon 还没起过/旧版 daemon）→ 直接失败，让它走上层重起逻辑，
+         * 不要发一条注定被拒的明文命令下去。
+         */
+        val token = runCatching { File(dir, TOKEN_FILE).readText().trim() }.getOrNull().orEmpty()
+        if (token.isEmpty()) return Reply("err no token")
+        val payload = "#$mySeq auth:$token $cmd"
         val wrote = runCatching {
             cmdFile.writeText(payload)
             cmdFile.setReadable(true, false)
@@ -421,8 +466,15 @@ object VirtualDisplayControl {
      * v4：daemon 的 FLAGS 由 AUTO_MIRROR(16) 改为 OWN_CONTENT_ONLY(8)。改行为必须升版本，
      * 否则升级后 ping 到旧 daemon 报 v3 仍匹配、被复用 → 镜像主屏的旧进程还在跑，
      * 新 FLAGS 永不生效（实测装新包第一次开仍套娃）。两处 PROTO 必须与 VdDaemon.java 一致。
+     *
+     * v7：daemon 的 FLAGS 增加 TRUSTED(0x400)。不升版本的话，旧 daemon 进程还活着、
+     * 还持有一块「不可信」的虚屏，ping 到 v6 刚好匹配就直接复用了 ——
+     * 修复等于没做。这种情况不是理论：daemon 是常驻进程，装完新包它并不会自己退出。
+     *
+     * v8：daemon 三处行为修正（token 写入挪到赢下单例之后 / 帧缓存按档位回落 /
+     * 关屏与换尺寸清缓存）。同样必须升——这台的 daemon 是常驻的，不升就一直跑旧逻辑。
      */
-    private const val PROTO = 5
+    private const val PROTO = 8
 
     /**
      * daemon 是否可通信，且协议版本匹配。
@@ -482,7 +534,10 @@ object VirtualDisplayControl {
         val o = rt.shell(
             "cd ${dir.absolutePath} && " +
                 "setsid env CLASSPATH=${dexFile.absolutePath} app_process /system/bin VdDaemon " +
-                "${dir.absolutePath} > ${dir.absolutePath}/boot.log 2>&1 < /dev/null & echo started",
+                // argv[1] = 本 App 的 uid：daemon 用它校验 socket 调用方（SO_PEERCRED），
+                // 不是这个 uid 的连接一律拒掉。漏传会让 daemon 退回「不校验 uid」档。
+                "${dir.absolutePath} ${android.os.Process.myUid()} " +
+                "> ${dir.absolutePath}/boot.log 2>&1 < /dev/null & echo started",
             true, 30, null,
         )
         if (o.code != 0) return false
@@ -551,6 +606,10 @@ object VirtualDisplayControl {
             true, 20, null,
         )
         tokenCache.clear()
+        // daemon 都杀掉了，socket 的「失败负缓存」也得清：否则重启后的前 60 秒
+        // 一律走慢路径（文件通道），而新 daemon 的 socket 明明是好的。
+        // 另外每次启动 daemon 都会换一把新 token，旧连接本来也就作废了。
+        sockDeadUntil = 0L
     }
 
     /**
@@ -861,7 +920,34 @@ object VirtualDisplayControl {
         }
         // 给它一点时间把自建的新任务抛出来，然后检查有没有跑掉
         rescueToDisplay(rt, displayId, pkg)
+        // 清掉这次 MULTIPLE_TASK 留下的空壳任务（见 clearHeadlessTasks）
+        clearHeadlessTasks(rt, pkg)
         return null
+    }
+
+    /**
+     * 清掉「同包、Activities 为空」的壳任务（后台两张同应用卡片的元凶）。
+     *
+     * 来历：上面 launchOnDisplay 用 MULTIPLE_TASK|NEW_TASK 另起了一个独立 task，
+     * 应用自己随后又发一次 NEW_TASK（走 affinity）把界面塞回它原本的 task ——
+     * 前面那个就成了 `Activities=[]` 的空壳，但**还挂在最近任务里**。
+     * 实测 QQ：真身 taskId 2860 搬进虚拟屏，空壳 2959 留在 recents，
+     * 用户在系统「最近任务」看到两张 QQ 卡片，点空壳那张是空白页。
+     *
+     * 只删空壳，不碰有 Activity 的任务（真身要留在虚拟屏上用）。
+     * `am stack remove` 对空 task 是安全操作：里面没有 Activity，不会 force-stop 应用。
+     *
+     * 判据解析见 [VirtualDisplay.parseHeadlessTasks]（已单测钉住）。
+     * 失败全部吞掉：清壳是「顺手变干净」，清不掉不该让 launch 报错。
+     */
+    private fun clearHeadlessTasks(rt: ToolRuntime, pkg: String) {
+        runCatching {
+            val out = rt.shell("dumpsys activity recents", true, 30, null).stdout
+            val ids = VirtualDisplay.parseHeadlessTasks(out, pkg)
+            if (ids.isEmpty()) return@runCatching
+            for (id in ids) rt.shell("am stack remove $id", true, 25, null)
+            invalidateStackCache()
+        }
     }
 
     /**
@@ -870,37 +956,117 @@ object VirtualDisplayControl {
      * 只处理「不在目标屏上的这个包」：不碰其它应用的任务，避免误伤。
      * move-stack 比重新 am start 温和：不会重建界面、不丢应用内状态。
      *
-     * 首轮**不 sleep**：绝大多数应用（QQ、设置、浏览器实测都不跑）压根不会自己
-     * 跳回主屏，无条件先等 600ms 等于每次 launch 白贴半秒。改成「先扫一遍，
-     * 扫到了才进等待循环」——没有跑掉的包立即返回，有跑掉的再按 600ms 节奏复查。
+     * 【2026-12-21 修正：首轮之后必须有探测期，别改回「扫一遍没就走」】
+     * 旧实现的首轮扫描**不 sleep**，扫不到「跑掉的包」就立即 return false。
+     * 但应用自建 task 是发生在 am start **之后**的（实测拼多多 150ms、
+     * Gmail 约 740ms——它中间还先被 GrantPermissionsActivity 拦一次），
+     * 也就是说首轮扫描那一瞬间，应用还没有把 task 建出来，
+     * 这个探测窗口被完整错过，rescue 从来没兜住过「应用自己跳回主屏」这个最常见的情况。
+     *
+     * 就算 daemon 那边把虚屏改成 TRUSTED（见 VdDaemon.FLAGS），应用自己发的
+     * NEW_TASK 仍会默认落在主屏的 DefaultTaskDisplayArea ——
+     * 这是 Android 的既定行为，不是权限问题。所以这条搬运逻辑必须一直留着，
+     * 且必须覆盖到 150~1000ms 这个窗口。
+     *
+     * @param waitMs  发现跑掉之后的持续守护时长（要连续两次扫描都干净才收工）
+     * @param probeMs 探测期上限，**只在应用还没建出任何 task 时才会真的等**。
+     *               取 900ms：覆盖实测的 150ms（拼多多）与 740ms（Gmail，中间先被权限页拦一次）。
      */
-    fun rescueToDisplay(rt: ToolRuntime, displayId: Int, pkg: String, waitMs: Long = 3500): Boolean {
-        // 第一次检查不等待：给了标志位就说明刚 am start 完，栈里已经有它的 task
+    fun rescueToDisplay(
+        rt: ToolRuntime,
+        displayId: Int,
+        pkg: String,
+        waitMs: Long = 3500,
+        probeMs: Long = 900,
+    ): Boolean {
+        /*
+         * 第一轮扫描要同时回答两个问题，别拆成两次 scanStacks：
+         *   ① 该包在目标屏上有没有 task（= 已经安稳到位）
+         *   ② 该包有没有 task 落在别的屏（= 真跑掉了，要搬）
+         *
+         * 为什么必须区分这两种「没跑掉」：
+         *   - 「在目标屏已有 task」→ 绝大多数应用属于这类，可以**零等待直接收工**；
+         *   - 「一个 task 都没有」→ 应用还在冷启动、界面还没建出来，这时才需要等。
+         *
+         * 旧实现在 ② 上没问题，但在 ① 之外一律立即 return，把「还没建出 task」误判成
+         * 「不会跑」；而只给 ② 补一个固定 900ms 盲等又会让 ① 那类应用每次白等 900ms，
+         * 比旧实现更慢。所以必须按条件等，不能按时间等。
+         */
+        val first = scanPlacement(rt, displayId, pkg)
         var moved = false
-        for (stackId in stackIdsOfPkgNotOn(rt, displayId, pkg)) {
+        if (first.strayRootTasks.isNotEmpty()) {
+            moveToDisplay(rt, displayId, first.strayRootTasks)
+            moved = true
+        } else if (first.onTarget) {
+            return false
+        }
+
+        // 探测期：只在「还没建出 task」或「刚搬过、要盯住后续」时进行
+        val probeDeadline = System.currentTimeMillis() + probeMs
+        while (!moved && System.currentTimeMillis() < probeDeadline) {
+            Thread.sleep(PROBE_STEP_MS)
+            val s = scanPlacement(rt, displayId, pkg)
+            if (s.strayRootTasks.isNotEmpty()) {
+                moveToDisplay(rt, displayId, s.strayRootTasks)
+                moved = true
+            } else if (s.onTarget) {
+                // 应用自己把界面建在了目标屏上：落对了，无需守护期
+                return false
+            }
+        }
+        if (!moved) return false
+
+        /*
+         * 守护期：搬回来之后应用有可能又发一次 NEW_TASK 再跑掉。
+         * 用「连续两轮扫描都没发现跑掉的包」作为收工条件，而不是「搬一次 + 等 400ms 复查一次」——
+         * 后者在应用连发两次 NEW_TASK 时会漏掉第二次。
+         */
+        val deadline = System.currentTimeMillis() + waitMs
+        var cleanRounds = 0
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(RESCUE_STEP_MS)
+            val s = scanPlacement(rt, displayId, pkg)
+            if (s.strayRootTasks.isNotEmpty()) {
+                moveToDisplay(rt, displayId, s.strayRootTasks)
+                cleanRounds = 0
+            } else {
+                cleanRounds++
+            }
+            if (cleanRounds >= 2) return true
+        }
+        return true
+    }
+
+    /** 探测期步长：比实测最早的 150ms（拼多多）短，保证不会整整漏掉一轮。 */
+    private const val PROBE_STEP_MS = 120L
+
+    /** 守护期步长。原实现是 600ms，太粗——应用连发两次 NEW_TASK 时会漏掉第二次。 */
+    private const val RESCUE_STEP_MS = 300L
+
+    /** 一次扫描的结果：目标屏上有没有、跑掉到别的屏的 rootTask 有哪些。 */
+    private data class Placement(val onTarget: Boolean, val strayRootTasks: List<Int>)
+
+    /**
+     * 一次 [scanStacks] 同时算出「在不在目标屏」与「跑掉的有哪些」。
+     *
+     * 旧实现里 hasTaskOnDisplay 与 stackIdsOfPkgNotOn 各调一次 scanStacks，
+     * 一次 launch 要扫三四遍；合并成一次后，探测期每轮只付一遍解析成本。
+     */
+    private fun scanPlacement(rt: ToolRuntime, displayId: Int, pkg: String): Placement {
+        val stacks = scanStacks(rt, pkg)
+        return Placement(
+            onTarget = stacks.any { it.third && it.second == displayId },
+            strayRootTasks = stacks.filter { it.third && it.second != displayId }
+                .map { it.first }.distinct(),
+        )
+    }
+
+    /** 把指定的 rootTask 依次搬到目标屏；每次搬完立刻失效栈缓存，下次扫描读的就是新布局。 */
+    private fun moveToDisplay(rt: ToolRuntime, displayId: Int, rootTaskIds: List<Int>) {
+        for (stackId in rootTaskIds) {
             rt.shell("am display move-stack $stackId $displayId", true, 25, null)
             invalidateStackCache()
-            moved = true
         }
-        // 没有跑掉的包 = 这条路径对它是多余的，立即收工（省掉整个 waitMs 窗口）
-        if (!moved && stackIdsOfPkgNotOn(rt, displayId, pkg).isEmpty()) return false
-
-        val deadline = System.currentTimeMillis() + waitMs
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(600)
-            var any = false
-            for (stackId in stackIdsOfPkgNotOn(rt, displayId, pkg)) {
-                rt.shell("am display move-stack $stackId $displayId", true, 25, null)
-                invalidateStackCache()
-                any = true
-            }
-            if (any) moved = true
-            if (moved) {
-                Thread.sleep(400)
-                if (stackIdsOfPkgNotOn(rt, displayId, pkg).isEmpty()) return true
-            }
-        }
-        return moved
     }
 
     /**

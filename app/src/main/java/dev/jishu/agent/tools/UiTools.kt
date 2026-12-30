@@ -24,7 +24,8 @@ import java.io.File
 class UiDumpTool : Tool {
     override val spec = ToolSpec(
         "ui_dump",
-        """读取屏幕控件树，结构化输出：先列「能点什么」（带中心坐标），再列「屏上有哪些文字」。看屏幕的主要手段，操作前先 dump。""",
+        """读取屏幕控件树，结构化输出：先列「能点什么」（带中心坐标），再列「屏上有哪些文字」。看屏幕的主要手段，操作前先 dump。
+读不到（自绘界面：微信/游戏/Flutter/图片，dump 只有 1 个节点或空）时改用 ui_ocr 识别文字坐标，或 screenshot 看画面。""",
         objectSchema(
             mapOf(
                 "max_nodes" to prop("integer", "最多节点数，默认 150"),
@@ -200,7 +201,8 @@ class UiActionTool : Tool {
 class ScreenshotTool : Tool {
     override val spec = ToolSpec(
         "screenshot",
-        """截图交给模型。需该模型支持图片输入，否则图片被忽略、改用 ui_dump。with_nodes=true 附控件树摘要。""",
+        """截图交给模型。需该模型支持图片输入，否则图片被忽略、改用 ui_dump 或 ui_ocr。with_nodes=true 附控件树摘要。
+只能看不能点的场景（纯文本模型 / 要在自绘界面上按文字定位）用 ui_ocr，它返回文字 + 中心坐标。""",
         objectSchema(
             mapOf(
                 "with_nodes" to prop("boolean", "同时返回控件树摘要，默认 false"),

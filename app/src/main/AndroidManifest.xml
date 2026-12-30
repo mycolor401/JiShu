@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 日历日程查询（context_calendar），dangerous 权限，运行时授予 -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- 语音输入录音（P2），dangerous 权限，运行时授予 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 应用使用统计（context_usage）；signature 级，靠用户在设置里手动授权 -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <!--
@@ -49,20 +51,38 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
+    <!-- Android 11+ 包可见性：查询系统语音识别服务与 RecognizerIntent 目标 -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
     <application
         android:label="机枢"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.JiShu"
         android:usesCleartextTraffic="true"
+        android:allowBackup="false"
         android:largeHeap="true"
         android:supportsRtl="true">
 
+        <!--
+            enableOnBackInvokedCallback：打开 predictive back，
+            右边缘那条系统返回手势区才交给「常用功能」面板用。
+            关着的时候系统独占这条边，右滑只会看到系统自己画的返回阴影动画，
+            并且在手指移动几像素时就把返回发给 App——面板根本来不及开，App 先被退出。
+            打开后 App 可以用 OnBackInvokedCallback 接管，右滑回来的返回手势
+            会被改写成「开常用功能面板」，系统也不再画那套阴影。
+        -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:enableOnBackInvokedCallback="false"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

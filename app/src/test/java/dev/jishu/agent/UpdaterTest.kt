@@ -80,6 +80,28 @@ class UpdaterTest {
         assertTrue(Updater.parseNotes("随便一段没有小节的文字").isEmpty())
     }
 
+    /**
+     * 「点了在线更新啥都没发生」的回归测试。
+     *
+     * 旧逻辑把拉到的发布信息**永久**缓存，命中缓存直接 return、连请求都不发：
+     * 装完 1406 点过一次之后，缓存就钉死「最新 = 1406」，1407 发出来再点按钮
+     * 只会得到「已是最新版本」——而且那句文案上次就写过、值没变、界面不重组，
+     * 屏幕上连一个字都不动。这里把「该不该重新拉」的判据钉死。
+     */
+    @Test
+    fun shouldRefetch_neverSticksToStaleCache() {
+        // 没有缓存 → 必须查
+        assertTrue(Updater.shouldRefetch(hasCache = false, cacheAgeMs = -1))
+        // 用户手动点（force）→ 不管缓存多新都重查（这就是修掉的那个 bug）
+        assertTrue(Updater.shouldRefetch(hasCache = true, cacheAgeMs = 1_000, force = true))
+        // 缓存已过期 → 重查
+        assertTrue(Updater.shouldRefetch(hasCache = true, cacheAgeMs = Updater.RELEASE_CACHE_TTL_MS))
+        // 时间戳缺失/时钟回拨（负值）→ 当作过期，不能被 forever-cache 挡住
+        assertTrue(Updater.shouldRefetch(hasCache = true, cacheAgeMs = -5))
+        // 唯一允许不查的情况：有缓存、没过期、又不是手动触发（后台自动轮询省流量）
+        assertFalse(Updater.shouldRefetch(hasCache = true, cacheAgeMs = 5_000))
+    }
+
     @Test
     fun humanSize_usesReadableUnits() {
         assertEquals("10.0 MB", Updater.humanSize(10 * 1024 * 1024))

@@ -37,6 +37,9 @@ class SysCtlTool : Tool {
         risk = Risk.HIGH,
     )
 
+    /** 写命令失败或读回不含期望值都算失败，不再一律记成功。 */
+    override fun successOf(output: String): Boolean = dev.jishu.agent.core.sysCtlOutputOk(output)
+
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
         val cmd = args.optString("cmd").trim()
         if (cmd.isEmpty()) throw ToolError("cmd 不能为空")

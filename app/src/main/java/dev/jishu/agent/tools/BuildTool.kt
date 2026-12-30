@@ -4,6 +4,7 @@ import dev.jishu.agent.core.ProotEnv
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.buildOutputOk
 import dev.jishu.agent.store.SessionRepo
 import org.json.JSONObject
 
@@ -24,7 +25,7 @@ class BuildTool(
 
     override val spec = ToolSpec(
         name = "build_apk",
-        description = """用自带 proot 容器（JDK21+Gradle8.5+build-tools34）本地离线编译 Android 工程。""",
+        description = """用自带 proot 容器（JDK21+Gradle 9.6.0+build-tools36）本地离线编译 Android 工程。""",
         schema = objectSchema(
             props = mapOf(
                 "project" to prop("string", "容器内项目根目录（含 settings.gradle）"),
@@ -40,6 +41,9 @@ class BuildTool(
     // 只允许安全字符，杜绝把模型给的路径/任务名拼成额外命令
     private val projectRe = Regex("^/[A-Za-z0-9._/-]+$")
     private val taskRe = Regex("^[A-Za-z][A-Za-z0-9:_-]*$")
+
+    /** 只有脚本打印 ===BUILD_OK=== 才算成功；构建未成功不再按「成功」入库。 */
+    override fun successOf(output: String): Boolean = buildOutputOk(output)
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         // 模型没显式给 project 时，用当前对话的工作副本目录（分支隔离构建的关键）；
@@ -75,11 +79,14 @@ class BuildTool(
             append("mkdir -p ").append(tmpRoot).append(" /tmp || true; ")
             append("export GRADLE_OPTS=\"-Djava.io.tmpdir=").append(tmpRoot).append("\"; ")
             append("cd ").append(ProotEnv.sq(project)).append(" || { echo '===BUILD_FAIL=== 项目目录不存在'; exit 2; }; ")
-            // AGP 自动对齐 8.3.2：机枢内置 Gradle 8.5，AGP>8.3.2 需 Gradle 8.7+ 会直接失败；
-            // 就地改工程副本的两种声明形式（buildscript classpath / plugins version），用户零配置
-            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(com\\.android\\.tools\\.build:gradle:)[0-9.]+#\\18.3.2#g' \"\$f\"; done; ")
-            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E \"s#(id 'com\\.android\\.(application|library)' version ')[0-9.]+#\\18.3.2#g\" \"\$f\"; done; ")
-            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(id(\"com\\.android\\.(application|library)\") version \")[0-9.]+#\\18.3.2#g' \"\$f\"; done; ")
+            // AGP 自动对齐 9.5.0：与机枢自身构建链一致（Gradle 9.6.0）；
+            // 就地改工程副本的两种声明形式（buildscript classpath / plugins version），用户零配置。
+            // AGP 9 默认 built-in Kotlin+新 DSL，旧工程的 kotlin-android 插件会直接报错，
+            // 故同时给工程副本补 opt-out（已有则不重复加），与机枢自身 gradle.properties 同口径。
+            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(com\\.android\\.tools\\.build:gradle:)[0-9.]+#\\19.5.0#g' \"\$f\"; done; ")
+            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E \"s#(id 'com\\.android\\.(application|library)' version ')[0-9.]+#\\19.5.0#g\" \"\$f\"; done; ")
+            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(id(\"com\\.android\\.(application|library)\") version \")[0-9.]+#\\19.5.0#g' \"\$f\"; done; ")
+            append("grep -q '^android.builtInKotlin=' gradle.properties 2>/dev/null || printf '\\nandroid.builtInKotlin=false\\nandroid.newDsl=false\\n' >> gradle.properties; ")
             append("LOG=").append(log).append("; : > \$LOG; ")
             // clean 也必须带 tmpdir，否则容器内 /tmp 缺失会让 clean 直接失败（构建目录删不掉→全 UP-TO-DATE）
             if (clean) {

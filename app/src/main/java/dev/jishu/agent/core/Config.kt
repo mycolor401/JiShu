@@ -77,6 +77,17 @@ data class ModelProfile(
     /** 输出单价（元 / 百万 token）。0 = 不显示成本。 */
     val priceOut: Double = 0.0,
     /**
+     * 自定义额度接口（套餐/积分站用）。这类站点没有统一公开余额接口，
+     * 但各自的网页控制台都在调某个 GET 接口拿额度——把那个 URL 填进来，
+     * 配上取值路径与单位，右侧面板「账户余量」就能实时显示积分/额度。
+     * 三个字段都非空才生效，且优先于内置厂商识别。Key 沿用 [apiKey]。
+     */
+    val balanceUrl: String = "",
+    /** 取值路径（点分，支持数组下标）：如 data.totalBalance、data.available_balance */
+    val balancePath: String = "",
+    /** 显示单位：积分 / 元 / 次；留空只显示数字 */
+    val balanceUnit: String = "",
+    /**
      * 这个端点下可选的模型名清单。**空 = 只有 [model] 一个**。
      *
      * 为什么把它放档案里而不是拆成「供应商/模型」两张表：同一个 key 下的多个模型
@@ -132,6 +143,9 @@ data class ModelProfile(
         put("maxOutput", maxOutput)
         put("priceIn", priceIn)
         put("priceOut", priceOut)
+        put("balanceUrl", balanceUrl)
+        put("balancePath", balancePath)
+        put("balanceUnit", balanceUnit)
         put("models", JSONArray(models))
     }
 
@@ -157,6 +171,10 @@ data class ModelProfile(
             // 猜一个单价等于替用户编造花费，比不显示更误导。
             priceIn = sanitizePrice(o.optDouble("priceIn", 0.0)),
             priceOut = sanitizePrice(o.optDouble("priceOut", 0.0)),
+            // 缺字段（旧档案）= 空 = 不启用自定义额度接口，走内置厂商识别
+            balanceUrl = o.optString("balanceUrl"),
+            balancePath = o.optString("balancePath"),
+            balanceUnit = o.optString("balanceUnit"),
             // 缺字段（旧档案）= 空清单 = 只有 model 一个，不需要迁移。
             // 过滤空串与去重：手输/导入可能带进重复项或空白，列表里出现两个一样的很难看
             models = runCatching {
@@ -322,6 +340,15 @@ data class QuickCommand(
          * defaults() 在用户还没写过 quick_cmds_json 时每次读取都会重新构造一遍，
          * 随机 id 会让 upsert 按 id 永远匹配不到 → 改一次开关就"复制"出一条一样的。
          */
+        const val DEEP_RESEARCH_LABEL = "深度研究"
+        const val DEEP_RESEARCH_PROMPT =
+            "请以深度研究方式完成：先列出 3–5 个研究子问题，再逐条使用 web_search / web_fetch 查证（优先一手来源），" +
+                "最后输出带 [n] 引用与来源清单的 Markdown 报告，并保存到工作目录 reports/<主题>.md。"
+
+        /** 内置「深度研究」快捷指令。id 用 stableId，保证默认列表每次构造一致。 */
+        fun deepResearch(): QuickCommand =
+            QuickCommand(id = stableId("q", DEEP_RESEARCH_LABEL), label = DEEP_RESEARCH_LABEL, content = DEEP_RESEARCH_PROMPT)
+
         fun defaults(): List<QuickCommand> = listOf(
             "看屏幕" to "看看我当前屏幕上是什么，用一句话说明。",
             "查电量" to "查一下当前电量和充电状态，顺便说明哪些应用最耗电。",
@@ -329,7 +356,49 @@ data class QuickCommand(
             "查存储" to "分析一下手机存储占用，哪些目录最大，给我可清理的建议。",
         ).map { (label, content) ->
             QuickCommand(id = stableId("q", label), label = label, content = content)
-        }
+        } + deepResearch()
+    }
+}
+
+/**
+ * 常用功能收藏夹里的一项：一个内置功能的 id + 用户可选的自定义标题。
+ *
+ * 为什么只存 id 不存标题快照：功能目录（ui/FeatureCatalog.kt）是代码里的单一真源，
+ * 目录里改了标题，旧收藏自动跟着变；只有用户自己改过的名字才落到 label 里。
+ */
+data class FavoriteFeature(
+    /** 内置功能 id，对应 FeatureCatalog 里的条目 */
+    val id: String,
+    /** 用户改过的显示名；空串表示用目录里的默认标题 */
+    val label: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("label", label)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): FavoriteFeature = FavoriteFeature(
+            id = o.optString("id"),
+            label = o.optString("label"),
+        )
+
+        fun listFromJson(raw: String): List<FavoriteFeature> = runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let { fromJson(it) } }
+        }.getOrElse { emptyList() }.filter { it.id.isNotBlank() }
+
+        fun listToJson(list: List<FavoriteFeature>): String = JSONArray().apply {
+            list.forEach { put(it.toJson()) }
+        }.toString()
+
+        /**
+         * 首次使用时的默认收藏。
+         * 这些 id 必须和 ui/FeatureCatalog.kt 里的条目对得上，否则面板会显示成空白行。
+         */
+        fun defaults(): List<FavoriteFeature> = listOf(
+            "model", "tools", "perm", "notify", "theme",
+        ).map { FavoriteFeature(id = it) }
     }
 }
 

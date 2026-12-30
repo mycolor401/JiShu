@@ -120,6 +120,11 @@ object BackupManager {
         put("toolName", m.toolName ?: JSONObject.NULL)
         put("toolOk", m.toolOk)
         put("ms", m.ms)
+        // v18 消息级用量：导出/导入都带上，备份恢复后每条回复的 token/速度仍在
+        if (m.promptTokens > 0) put("promptTokens", m.promptTokens)
+        if (m.completionTokens > 0) put("completionTokens", m.completionTokens)
+        if (m.cachedTokens > 0) put("cachedTokens", m.cachedTokens)
+        if (m.genMs > 0) put("genMs", m.genMs)
         if (m.toolCalls.isNotEmpty()) {
             put("toolCalls", JSONArray().apply {
                 m.toolCalls.forEach { tc ->
@@ -159,6 +164,10 @@ object BackupManager {
                 images = imgs,
                 toolOk = o.optBoolean("toolOk", true),
                 ms = o.optLong("ms", 0),
+                promptTokens = o.optInt("promptTokens", 0),
+                completionTokens = o.optInt("completionTokens", 0),
+                cachedTokens = o.optInt("cachedTokens", 0),
+                genMs = o.optLong("genMs", 0),
             ))
         }
         return out

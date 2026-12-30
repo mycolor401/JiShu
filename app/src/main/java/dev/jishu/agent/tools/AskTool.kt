@@ -15,15 +15,21 @@ import org.json.JSONObject
 class AskUserTool : Tool {
     override val spec = ToolSpec(
         "ask_user",
-        """向用户提问并等回答（任务暂停，直到用户选择或输入）。
-用于：缺关键信息无法继续、多种做法影响大、有风险动作前确认参数。
-能从上下文推断的别问；一次最多 3 个。prompt 要具体，给 options 让用户点选。""",
+        """向用户提问并等回答（任务暂停，直到用户选择或输入）。两种用法：
+① 缺信息：给 options 让用户点选，如发给谁、选哪个文件、哪个账号；
+② 需求模糊时出方案：用户这句话有多种合理解读、做法差别大、做完不好改时，先给 2~4 个互斥方案让用户选，不要把猜的那条直接做下去。
+
+选项写成 `标题｜一句话说明`（说明讲清做成什么样 + 代价），例：
+["只修不推｜改完跑单测，包留在本地等你确认", "修完就推｜顺带推送 GitHub release", "先看方案｜我只列改动点，不动代码"]
+在 prompt 里说明你推荐哪个及理由。用户选完直接干，别再问「确定吗」。
+
+能从上下文推断的别问；有明确惯例的别问；选项没实质差别的别问。""",
         objectSchema(
             mapOf(
-                "prompt" to prop("string", "要问用户的问题，尽量具体"),
+                "prompt" to prop("string", "要问用户的问题，尽量具体；出方案时写上你推荐哪个"),
                 "options" to JSONObject().apply {
                     put("type", "array")
-                    put("description", "可选项列表，如 [\"支付宝\",\"微信\",\"现金\"]；为空则只让用户输入")
+                    put("description", "可选项列表。写成 `标题｜一句话说明`（说明可省），如 [\"支付宝｜余额充足\",\"微信\",\"现金\"]；为空则只让用户输入")
                     put("items", JSONObject().put("type", "string"))
                 },
                 "allow_custom" to prop("boolean", "是否允许用户自己输入，默认 true"),
@@ -49,6 +55,8 @@ class AskUserTool : Tool {
             options = options,
             allowCustom = args.optBoolean("allow_custom", true),
             timeoutSec = args.optInt("timeout_sec", 300),
+            // 带上是哪个会话在问：提问卡片画在对话流里，靠它决定该在哪个会话显示
+            sessionId = rt.sessionId,
         )
         return "用户回答：$answer"
     }

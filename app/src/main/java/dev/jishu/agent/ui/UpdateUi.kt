@@ -13,10 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,6 +34,7 @@ import dev.jishu.agent.core.Updater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -73,13 +73,24 @@ internal object UpdateCenter {
         return Updater.isNewer(r, localCode)
     }
 
-    /** 查最新发布。已经查到过最新版就直接复用，避免每次点按钮都发一次网络请求。 */
+    /**
+     * 上次成功拿到发布信息的时间戳（毫秒）。
+     *
+     * 配套 [Updater.shouldRefetch]：旧实现把 `release` 永久缓存，命中缓存时连网络请求都不发。
+     * 装完 1406 点过一次之后，缓存里就钉死「最新 = 1406」；1407 发出来再点按钮
+     * 直接 return「已是最新版本」——而且那句文案上一次就写过、值没变，Compose 不重组，
+     * 屏幕上连一个字都不动，「点了啥都没发生」就是这么来的。
+     */
+    private var fetchedAt = 0L
+
+    /** 查最新发布。缓存只在有效期内复用；用户手动点（force）一律重新拉。 */
     fun check(localCode: Int, force: Boolean = false) {
         if (checking || downloading) return
         val cached = release
-        if (!force && cached != null) {
+        val age = if (fetchedAt > 0L) System.currentTimeMillis() - fetchedAt else -1L
+        if (!Updater.shouldRefetch(cached != null, age, force)) {
             when {
-                !Updater.isNewer(cached, localCode) -> {
+                !Updater.isNewer(cached!!, localCode) -> {
                     message = "已是最新版本"
                     return
                 }
@@ -87,12 +98,20 @@ internal object UpdateCenter {
             }
         }
         checking = true
-        message = "正在检查更新…"
+        // 每次点都先把文案清掉：上一次检查留下的「已是最新版本」如果原样再写一遍，
+        // 状态值没变化，界面不会重组，用户看着就像按钮没反应。
+        message = ""
         scope.launch {
+            // 让「检查中…」至少显示一帧：本地网络快时整次检查 100ms 内结束，
+            // 按钮从「在线更新」直接跳结果，用户根本看不到它在动。
+            val t0 = System.currentTimeMillis()
             val r = runCatching { withContext(Dispatchers.IO) { Updater.fetchLatest() } }
+            val spent = System.currentTimeMillis() - t0
+            if (spent < 300) delay(300 - spent)
             checking = false
             r.onSuccess { rel ->
                 release = rel
+                fetchedAt = System.currentTimeMillis()
                 message = when {
                     rel.apk == null -> "最新发布里没有找到安装包"
                     Updater.isNewer(rel, localCode) -> ""
@@ -101,6 +120,8 @@ internal object UpdateCenter {
                 // 查到有新版就直接把合并弹窗弹出来，不用用户再点一次按钮
                 if (rel.apk != null && Updater.isNewer(rel, localCode)) wantDialog = true
             }.onFailure {
+                // 失败时清掉时间戳：网络恢复后再点必须重新请求，不能被旧缓存挡住
+                fetchedAt = 0L
                 message = "检查失败：${it.message ?: it.javaClass.simpleName}"
             }
         }
@@ -143,8 +164,15 @@ internal object UpdateCenter {
         }
     }
 
+    /**
+     * 取消下载。
+     *
+     * 两步都要做：置标记让下载循环在下一块数据前收手；再掐掉当前 OkHttp 连接，
+     * 否则线程正卡在 read 上（readTimeout 60 秒），点了按钮要等一分钟才有反应。
+     */
     fun cancel() {
         cancelled.set(true)
+        Updater.abortDownload()
     }
 
     /** 清掉「已下载」标记（用户删了文件、或装完后）。 */
@@ -204,17 +232,19 @@ internal fun UpdateControl(
             kind = JBtn.Primary,
             enabled = !checking && !downloading,
             onClick = {
+                // 用户手动点：有已知新版本就直接开弹窗；否则一律 force 重新拉一次。
+                // 不传 force 的话会命中旧缓存（见 UpdateCenter.check 的注释）——
+                // 装完 1406 点过一次之后，1407 发出来再点按钮就只会返回「已是最新版本」，
+                // 连请求都不发，看着像「点了啥都没发生」。
                 if (UpdateCenter.hasNewer(code)) dialog = true
-                else UpdateCenter.check(code)
+                else UpdateCenter.check(code, force = true)
             },
         )
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onShowChangelog) {
-            Text("更新公告", color = TextSub, fontSize = 12.sp)
-        }
+        JButton("更新公告", kind = JBtn.Ghost, small = true, onClick = onShowChangelog)
     }
     if (message.isNotBlank()) {
-        JHint(message, maxLines = 2)
+        JHint(message)
     }
 
     val rel = UpdateCenter.release
@@ -244,17 +274,21 @@ private fun UpdateDialog(
     val saved = UpdateCenter.savedFile()
     val apk = rel.apk
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = { if (!downloading) onDismiss() },
         containerColor = Card,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
         title = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("发现新版本", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("发现新版本", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
+                    // 版本号来自 git tag，可能很长：占剩余宽并单行省略，别把标题挤成竖排。
                     Text(
                         "  ${rel.versionLabel}",
                         color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 Text(
@@ -286,9 +320,12 @@ private fun UpdateDialog(
                     if (downloading) {
                         LinearProgressIndicator(
                             progress = percent / 100f,
-                            modifier = Modifier.fillMaxWidth().height(4.dp),
-                            color = Accent,
-                            trackColor = Track,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 4.dp,
+                            colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                                foregroundColor = Accent,
+                                backgroundColor = Track,
+                            ),
                         )
                     }
                     val line = when {
@@ -313,19 +350,19 @@ private fun UpdateDialog(
         },
         confirmButton = {
             when {
-                downloading -> TextButton(onClick = { UpdateCenter.cancel() }) {
+                downloading -> JDialogTextButton(onClick = { UpdateCenter.cancel() }) {
                     Text("取消下载", color = Danger, fontSize = 13.sp)
                 }
-                saved != null -> TextButton(onClick = { onInstall(saved) }) {
+                saved != null -> JDialogTextButton(onClick = { onInstall(saved) }) {
                     Text("安装", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-                else -> TextButton(onClick = { UpdateCenter.startDownload() }) {
+                else -> JDialogTextButton(onClick = { UpdateCenter.startDownload() }) {
                     Text("下载并安装", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            JDialogTextButton(onClick = onDismiss) {
                 Text(if (downloading) "后台下载" else "稍后", color = TextSub, fontSize = 13.sp)
             }
         },

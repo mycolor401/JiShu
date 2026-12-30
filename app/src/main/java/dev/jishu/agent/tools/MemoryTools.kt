@@ -1,5 +1,6 @@
 package dev.jishu.agent.tools
 
+import dev.jishu.agent.core.MemoryRecall
 import dev.jishu.agent.core.MemoryStore
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
@@ -59,13 +60,19 @@ delete 删除一条（key）
         if (key.length > 60) throw ToolError("key 太长（>60 字），请起个短名字")
         if (value.length > 600) throw ToolError("value 太长（>600 字），请精简成一句结论")
         val kind = args.optString("kind", "fact").ifBlank { "fact" }
-        store.save(key, value, kind)
-        return "已记住：[$kind] $key = $value"
+        // 写失败必须报错：旧实现无视写盘结果，磁盘满/无权限时照样回「已记住」
+        val saved = store.save(key, value, kind)
+            ?: throw ToolError("保存失败：写不了 ${"memory.json"}（可能是存储空间满或权限问题），这条记忆没有存下来")
+        return "已记住：[$kind] ${saved.key} = ${saved.value}"
     }
 
     private fun query(args: JSONObject): String {
-        val q = args.optString("query")
-        val hits = store.query(q)
+        val q = args.optString("query").trim()
+        val all = store.all()
+        if (all.isEmpty()) return "还没有任何长期记忆"
+        // 走统一的相关性排序（中文 2-gram 分词 + key/value 加权 + 时间衰减 + 同 key 去重）；
+        // 空查询按最近更新优先，不再按文件顺序返回最旧的 40 条。
+        val hits = MemoryRecall.recallEntries(q, all, limit = Int.MAX_VALUE)
         if (hits.isEmpty()) {
             return if (q.isBlank()) "还没有任何长期记忆" else "没有匹配「$q」的记忆"
         }

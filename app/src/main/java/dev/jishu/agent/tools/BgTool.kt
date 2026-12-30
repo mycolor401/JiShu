@@ -37,6 +37,19 @@ class BgTool(private val prefs: Prefs) : Tool {
         Risk.MEDIUM,
     )
 
+    /**
+     * bg 也能跑任意 shell 命令（start 会把 command 写进脚本再 nohup 执行），
+     * 而它原来只声明了 Risk.MEDIUM、没有 riskFor ⇒ 在自动批准档位 >= 1 时
+     * **零弹窗**（自动放行 MEDIUM），root 默认又是 true ⇒ 等于一条免审批的 root 后门。
+     * 这里补上分级，口径与 ShellTool 一致：破坏性命令才 HIGH。
+     */
+    override fun riskFor(args: JSONObject): Risk {
+        if (args.optString("action").trim().lowercase() != "start") return Risk.MEDIUM
+        val cmd = args.optString("command")
+        if (cmd.isBlank()) return Risk.MEDIUM
+        return dev.jishu.agent.core.CommandRiskPolicy.riskFor(cmd)
+    }
+
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val dir = File(rt.filesDir, "bg").apply { mkdirs() }
         val reg = File(dir, "registry.jsonl")

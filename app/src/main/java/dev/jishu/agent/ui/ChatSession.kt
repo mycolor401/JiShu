@@ -72,17 +72,12 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -162,264 +157,6 @@ import android.graphics.Bitmap
 
 /** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
 
-@Composable
-internal fun SessionDialog(
-    search: (String) -> List<dev.jishu.agent.store.SessionHit>,
-    sessionsKey: List<dev.jishu.agent.store.SessionMeta>,
-    current: Long,
-    onPick: (Long) -> Unit,
-    onDelete: (Long) -> Unit,
-    onExport: (Long) -> Unit,
-    onRename: (Long, String) -> Unit,
-    onBindRole: (Long, String) -> Unit,
-    characters: List<CharacterCard>,
-    /**
-     * 档案 id → 显示名。空串（未绑定）返回全局默认名。
-     *
-     * 由调用方传 lambda 而不是在这里读 prefs：SessionDialog 是纯展示组件，
-     * 让它认识 Prefs 会把「模型档案在哪」这件事散到 UI 各处。
-     */
-    modelNameOf: (String) -> String,
-    onNew: () -> Unit,
-    onClose: () -> Unit,
-) {
-    // 重命名 / 绑角色 的弹中层状态：哪个会话正在改、输入框里是什么
-    var renamingId by remember { mutableStateOf<Long?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var bindingId by remember { mutableStateOf<Long?>(null) }
-    var q by remember { mutableStateOf("") }
-    // 用 sessionMetas 做 remember 的 key：删除/新建会话后缓存一更新，列表立刻重算。
-    // 旧代码用 tick 做 key 且在 onDelete 里 tick++，但 refreshSessions 是异步的——
-    // tick++ 先触发重组读到旧缓存，等协程真正更新 sessionMetas 时 key 里没它，不再重算，
-    // 于是删除的会话要关掉对话框再打开才消失。sessionsKey 进 key 后这条竞态链就断了。
-    val list = remember(q, sessionsKey) { search(q) }
-    val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()) }
-
-    AlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        shape = CardShape,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("会话", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.weight(1f))
-                Text("${list.size} 个", color = TextDim, fontSize = 13.sp)
-            }
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                JField("搜索会话", q, { q = it }, placeholder = "标题或聊天内容里的关键词")
-                Spacer(Modifier.height(10.dp))
-                if (list.isEmpty()) {
-                    Text(
-                        if (q.isBlank()) "还没有会话" else "没搜到包含「$q」的会话",
-                        color = TextDim, fontSize = 13.sp,
-                    )
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        /*
-                         * 高度上限从 360dp 提到 480dp。
-                         *
-                         * 屏幕 792dp 高，扣掉弹窗上下边距（约 112dp）、标题、搜索框、
-                         * 底部按钮（合计约 168dp），还剩约 500dp 可用——原来只给 360dp，
-                         * 白扔了 140dp，一屏只能看四五条，找会话全靠滚。
-                         * 480dp 能把 7~8 条铺进一屏（单条约 62dp，带搜索摘要的约 92dp）。
-                         */
-                        modifier = Modifier.heightIn(max = 480.dp),
-                    ) {
-                        items(list, key = { it.meta.id }) { hit ->
-                            val s = hit.meta
-                            val active = s.id == current
-                            var menuOpen by remember(s.id) { mutableStateOf(false) }
-                            Surface(
-                                color = if (active) AccentSoft else CardAlt,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onPick(s.id) },
-                            ) {
-                                Row(
-                                    Modifier.padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    /*
-                                     * 文字区必须给足宽度。
-                                     *
-                                     * 原来右侧并排 4 个 IconButton（重命名/绑定角色/导出/删除），
-                                     * 各 32dp 共 128dp —— 在 360dp 宽的弹窗里，标题只剩一百来 dp，
-                                     * 「12-09 10:03 · 1017 条 · 模型名」这种副标题直接被切掉后半截。
-                                     * 现在收成一个「更多」菜单：文字区立刻多出 96dp，
-                                     * 副标题能完整显示，标题也不容易被截断。
-                                     *
-                                     * 取舍：多一次点击才能删除。但删除/导出都是低频操作，
-                                     * 而「看清这是哪个会话」是每次打开弹窗都要做的事——
-                                     * 让高频路径宽敞、低频路径多一步，是正确的交换。
-                                     */
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            s.title.ifBlank { "未命名会话" },
-                                            color = if (active) AccentDeep else TextMain,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条 · " +
-                                                modelNameOf(s.modelProfile),
-                                            color = TextDim,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (hit.snippet.isNotBlank()) {
-                                            Text(
-                                                hit.snippet,
-                                                color = TextSub,
-                                                fontSize = 11.sp,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                    }
-                                    Box {
-                                        IconButton(
-                                            onClick = { menuOpen = true },
-                                            modifier = Modifier.size(32.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Filled.MoreVert,
-                                                "更多操作",
-                                                tint = TextSub,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = menuOpen,
-                                            onDismissRequest = { menuOpen = false },
-                                            // 与全 App 卡片同一套底色/圆角：不指定会走 M3 默认紫灰
-                                            containerColor = Card,
-                                            shape = CardShape,
-                                        ) {
-                                            DropdownMenuItem(
-                                                text = { Text("重命名", fontSize = 13.sp) },
-                                                onClick = { menuOpen = false; renamingId = s.id; renameText = s.title },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("绑定角色", fontSize = 13.sp) },
-                                                onClick = { menuOpen = false; bindingId = s.id },
-                                            )
-                                            // 导出每行对应的会话（三点菜单里的「导出当前会话」导的是当前这条，两者不冲突）
-                                            DropdownMenuItem(
-                                                text = { Text("导出", fontSize = 13.sp) },
-                                                onClick = { menuOpen = false; onExport(s.id) },
-                                            )
-                                            DropdownMenuItem(
-                                                text = { Text("删除", fontSize = 13.sp, color = Danger) },
-                                                onClick = { menuOpen = false; onDelete(s.id) },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onNew) { Text("新建会话", color = AccentDeep, fontSize = 13.sp) }
-        },
-        dismissButton = {
-            TextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
-        },
-    )
-
-    // 重命名弹层：预填当前标题，空标题不落库
-        if (renamingId != null) {
-            AlertDialog(
-                onDismissRequest = { renamingId = null },
-                containerColor = Card,
-                shape = CardShape,
-                title = { Text("重命名会话", fontSize = 15.sp) },
-                text = {
-                    OutlinedTextField(
-                        value = renameText,
-                        onValueChange = { renameText = it },
-                        singleLine = true,
-                        label = { Text("会话标题") },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentDeep,
-                            cursorColor = AccentDeep,
-                        ),
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        onRename(renamingId!!, renameText)
-                        renamingId = null
-                    }) { Text("保存", color = AccentDeep) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { renamingId = null }) { Text("取消", color = TextDim) }
-                },
-            )
-        }
-        // 绑角色弹层：列全部角色 + 「默认人格」解绑项
-        if (bindingId != null) {
-            AlertDialog(
-                onDismissRequest = { bindingId = null },
-                containerColor = Card,
-                shape = CardShape,
-                title = { Text("会话绑定角色", fontSize = 15.sp) },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text(
-                            "绑定后本会话按该角色的人设/世界书/剧情记忆对话。选「默认人格」解绑。",
-                            color = TextDim, fontSize = 13.sp,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        // 默认人格（解绑）
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                onBindRole(bindingId!!, "")
-                                bindingId = null
-                            }.padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("🎭", fontSize = 18.sp)
-                            Spacer(Modifier.width(10.dp))
-                            Text("默认人格", color = TextMain, fontSize = 13.5.sp)
-                        }
-                        characters.filter { it.enabled }.forEach { c ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    onBindRole(bindingId!!, c.id)
-                                    bindingId = null
-                                }.padding(vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(c.avatar, fontSize = 18.sp)
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(c.name, color = TextMain, fontSize = 13.5.sp)
-                                    if (c.description.isNotBlank()) {
-                                        Text(
-                                            c.description, color = TextDim, fontSize = 11.sp,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { bindingId = null }) { Text("取消", color = TextDim) }
-                },
-            )
-        }
-}
-
 /* ---------------- 工具执行分组 ---------------- */
 
 /**
@@ -478,9 +215,8 @@ internal fun TaskPanel(
         color = Card,
         shape = RoundedCornerShape(14.dp),
     ) {
-        // 竖向内边距收到 7dp（原 10dp）：整块收成一行标题 + 一条摘要的高度，
-        // 不再把消息区挤掉一大块（用户反馈「任务管理卡片留白太多」）。
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+        // 竖向内边距 6dp：收起态已压成单行（摘要并进标题行），整卡就一行标题的高度。
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
             // ---- 标题栏：图标 + 标题 + 计数 + 折叠箭头 ----
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
@@ -490,17 +226,41 @@ internal fun TaskPanel(
                 // 不用 ImageVector 图标：避免为一个小图标引 icons 依赖，
                 // 一个着色圆角块足以承担「这是任务区」的视觉锚点。
                 Box(
-                    Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(AccentSoft),
+                    Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(Line),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(5.dp).background(AccentDeep, RoundedCornerShape(2.5.dp)))
+                    Box(Modifier.size(5.dp).background(TextSub, RoundedCornerShape(2.5.dp)))
                 }
                 Spacer(Modifier.width(7.dp))
                 Text(
                     "任务管理", fontSize = 13.sp, color = TextMain,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.weight(1f))
+                // 收起态摘要并进标题行（原来单独占一行，整卡两行高）：
+                // 进行中报「任务名 · 进度」，全部完成报「全部 N 个任务已完成」，
+                // 放在标题和计数之间，weight 吃剩余宽度、超长截断，计数和箭头寸土不失。
+                if (!open && tasks.isNotEmpty()) {
+                    val focus = current.firstOrNull { it.current?.state == StepState.RUNNING }
+                        ?: current.firstOrNull()
+                    val summary = when {
+                        focus != null -> "${focus.title} · ${focus.progressText}"
+                        history.isNotEmpty() -> "全部 ${history.size} 个任务已完成"
+                        else -> ""
+                    }
+                    if (summary.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            summary, fontSize = 11.5.sp,
+                            color = if (focus != null) TextSub else TextDim,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
                 if (tasks.isEmpty()) {
                     // 空态把入口直接搬到标题栏：面板收起时也能一眼看到、一下点到
                     Row(
@@ -508,16 +268,16 @@ internal fun TaskPanel(
                             .clickable { onAdd() }.padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("＋", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("＋", color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.width(3.dp))
                         Text(
-                            "添加任务", color = AccentDeep, fontSize = 13.sp,
+                            "添加任务", color = TextMain, fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
                 } else {
-                    Text("${tasks.size}", fontSize = 13.sp, color = AccentDeep, fontWeight = FontWeight.Medium)
+                    Text("${tasks.size}", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
                     Spacer(Modifier.width(5.dp))
                     Text("✓${history.size}", fontSize = 11.sp, color = TextDim)
                     Spacer(Modifier.width(6.dp))
@@ -525,50 +285,15 @@ internal fun TaskPanel(
                 Text(if (open) "▲" else "▼", fontSize = 11.sp, color = TextDim)
             }
 
-            if (!open) {
-                // 收起态也要能看出「在做什么」：只报「1 ✓0」等于没信息，
-                // 这里补一行进行中任务名 + 进度，不展开也知道做到第几步。
-                val focus = current.firstOrNull { it.current?.state == StepState.RUNNING }
-                    ?: current.firstOrNull()
-                when {
-                    focus != null -> {
-                        Spacer(Modifier.height(3.dp))
-                        Row(
-                            Modifier.fillMaxWidth().padding(start = 22.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(Modifier.size(5.dp).background(Warn, CircleShape))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                focus.title, fontSize = 11.5.sp, color = TextSub, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                focus.progressText, fontSize = 11.sp, color = AccentDeep,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                    }
-                    history.isNotEmpty() -> {
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "全部 ${history.size} 个任务已完成",
-                            fontSize = 11.5.sp, color = TextDim,
-                            modifier = Modifier.padding(start = 22.dp),
-                        )
-                    }
-                }
-            }
             if (open) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 // ---- 三 Tab：平分宽度，选中项加下划线 ----
                 Row(Modifier.fillMaxWidth()) {
                     TaskTab("未来任务", future.size, tab == 0, Modifier.weight(1f)) { tab = 0 }
                     TaskTab("当前任务", current.size, tab == 1, Modifier.weight(1f)) { tab = 1 }
                     TaskTab("历史任务", history.size, tab == 2, Modifier.weight(1f)) { tab = 2 }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
 
                 // 内容区自适应高度，上限 168dp，超出内部滚动。
                 // 高度严格跟着内容走：1 个任务就一个任务高，5 个任务顶到 168dp 后内部滚动，
@@ -596,10 +321,10 @@ internal fun TaskPanel(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("＋", color = AccentDeep, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("＋", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    "添加未来任务", color = AccentDeep, fontSize = 12.5.sp,
+                                    "添加未来任务", color = TextMain, fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
@@ -651,9 +376,9 @@ internal fun TaskTab(
     onClick: () -> Unit,
 ) {
     Column(
-        // 竖向内边距 6dp → 3dp、下划线间距 4dp → 2dp：Tab 行原本约 40dp 高，
-        // 是整块面板里最「空」的一段，收紧后约 30dp。
-        modifier.clip(RoundedCornerShape(6.dp)).clickable { onClick() }.padding(vertical = 3.dp),
+        // 竖向内边距 3dp → 1dp、下划线间距 2dp → 1dp：Tab 行再压一档（约 30dp → 23dp）。
+        // 点击区仍有整行宽度 + 文字高度兜底，不至于难点中。
+        modifier.clip(RoundedCornerShape(6.dp)).clickable { onClick() }.padding(vertical = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -662,10 +387,10 @@ internal fun TaskTab(
             fontSize = 12.5.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(1.dp))
         Box(
             Modifier.width(22.dp).height(2.dp).background(
-                if (selected) Accent else Color.Transparent,
+                if (selected) TextMain else Color.Transparent,
                 RoundedCornerShape(1.dp),
             ),
         )
@@ -711,7 +436,7 @@ internal fun TaskCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = if (task.finished && !bad) CardAlt else AccentSoft,
+        color = CardAlt,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
     ) {
         // 内边距 10dp → 6dp：用户反馈子任务框「留白太多、占太高」。
@@ -750,9 +475,12 @@ internal fun TaskCard(
             ) {
                 LinearProgressIndicator(
                     progress = task.progress,
-                    modifier = Modifier.weight(1f).height(4.dp),
-                    color = if (bad) Danger else Accent,
-                    trackColor = Color.White.copy(alpha = 0.75f),
+                    modifier = Modifier.weight(1f),
+                    height = 4.dp,
+                    colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                        foregroundColor = if (bad) Danger else Accent,
+                        backgroundColor = Line,
+                    ),
                 )
                 if (running || task.failedCount > 0) {
                     Spacer(Modifier.width(8.dp))
@@ -760,7 +488,7 @@ internal fun TaskCard(
                         TaskAction("取消", Danger) { onCancel(task.id) }
                     }
                     if (task.failedCount > 0) {
-                        TaskAction("重试", AccentDeep) { onRetry(task.id) }
+                        TaskAction("重试", TextMain) { onRetry(task.id) }
                     }
                 }
                 Spacer(Modifier.width(6.dp))
@@ -846,7 +574,7 @@ internal fun TaskCard(
                                                 onStepState(task.id, i, StepState.FAILED)
                                             }
                                         }
-                                        StepState.PENDING -> StepBtn("开始", AccentDeep) {
+                                        StepState.PENDING -> StepBtn("开始", TextMain) {
                                             onStepState(task.id, i, StepState.RUNNING)
                                         }
                                         else -> StepBtn("重做", TextDim) {
@@ -902,7 +630,6 @@ internal fun StepBlock(
     index: Int,
     streaming: Boolean,
     isLastAssistant: Boolean,
-    onLongPress: (androidx.compose.ui.unit.IntOffset, androidx.compose.ui.geometry.Rect) -> Unit,
     onCopy: (String) -> Unit,
     onRetry: (() -> Unit)?,
     onDelete: (() -> Unit)? = null,
@@ -927,13 +654,7 @@ internal fun StepBlock(
         // 正文（进展消息）：ColorOS 助手气泡，纯白无描边，支持长按自由选中复制。
         // 中间步骤只有思考没有正文时不画气泡——否则出现一个空白色块。
         if (assistant.text.isNotBlank()) {
-        CopyLongPressBox(
-            keyword = assistant.text,
-            selected = false,
-            borderColor = Accent,
-            shape = BubbleShape,
-            onLongPress = { at, r -> onLongPress(at, r) },
-        ) {
+        CopyLongPressBox {
             Surface(color = Card, shape = BubbleShape, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
                     MdText(assistant.text, cursor = streaming)
@@ -1008,7 +729,7 @@ internal fun StepStatRow(
         Spacer(Modifier.weight(1f))
         Text(
             if (open) "收起" else "详情",
-            color = AccentDeep,
+            color = TextMain,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Medium,
         )

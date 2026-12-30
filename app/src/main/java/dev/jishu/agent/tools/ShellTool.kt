@@ -5,6 +5,7 @@ import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.TOOL_OUTPUT_SOFT_LIMIT
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
+import dev.jishu.agent.core.shellOutputOk
 import org.json.JSONObject
 
 /**
@@ -36,12 +37,24 @@ class ShellTool(private val prefs: Prefs) : Tool {
         "fastboot", "flash", "mount -o rw,remount", "am force-stop",
     )
 
-    override fun riskFor(args: JSONObject): Risk {
-        val cmd = args.optString("command")
-        val root = args.optBoolean("root", prefs.useRootByDefault)
-        return if (root || destructive.any { cmd.contains(it, ignoreCase = true) }) Risk.HIGH
-        else Risk.MEDIUM
-    }
+    /**
+     * 风险分级只看**命令本身**，不看 root 开关。
+     *
+     * 旧口径是「root=true 就判 HIGH」，后果是灾难性的：本机 root_default=true，
+     * 于是每条命令（`ls`、`cd && sed -n`、`cat`）都是 HIGH → 每条都弹窗 →
+     * 用户只能一条一条点「总是允许这条命令」，设置页「已授权」列表被几十条
+     * `sh·高危·逐字命令 <hash>` 塞满（实测 17 条还在涨）。这不叫安全，叫噪音：
+     * 用户被训练成闭眼点允许，真正的危险命令也就混过去了。
+     *
+     * 现在：只有**破坏性命令**才是 HIGH（提示词里那些 + LeastPrivilege 的高危模式），
+     * 其余一律 MEDIUM。MEDIUM 在自动批准档位 >= 1 时直接放行，不再打扰；
+     * HIGH 仍然每次人工确认，且只有「命令前缀 / 逐字命令」粒度可授权。
+     */
+    override fun riskFor(args: JSONObject): Risk =
+        dev.jishu.agent.core.CommandRiskPolicy.riskFor(args.optString("command"))
+
+    /** 非零退出 / 超时算失败：让 FAIL_HINT、连败闸门、监督器与 UI 失败计数都能看到真实成败。 */
+    override fun successOf(output: String): Boolean = shellOutputOk(output)
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val cmd = args.optString("command").trim()

@@ -36,14 +36,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -215,17 +213,16 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
          */
         JHeader(
             title = if (selecting) "已选 ${selected.size} 项" else "文件",
-            subtitle = if (selecting) "点条目切换勾选 · 长按也可" else displayPath,
+            subtitle = if (selecting) "长按切换勾选" else displayPath,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
             leading = {
-                IconButton(onClick = {
-                    if (selecting) { selecting = false; selected = emptySet() } else onBack()
-                }) {
-                    Icon(
-                        Icons.Filled.ArrowBack,
-                        contentDescription = if (selecting) "退出多选" else "返回",
-                        tint = TextMain,
-                    )
-                }
+                JIconButton(
+                    Icons.Filled.ArrowBack,
+                    if (selecting) "退出多选" else "返回",
+                ) { if (selecting) { selecting = false; selected = emptySet() } else onBack() }
             },
             actions = {
                 if (selecting) {
@@ -261,7 +258,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
          * 整块将近 280dp，把真正的文件列表挤到屏幕外面只剩 5 条。
          * 现在收成：一行根切换 + 一行面包屑 + 一行「搜索框和排序并排」，约 130dp。
          */
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        JCard(modifier = Modifier.padding(horizontal = 16.dp), gap = 8.dp) {
             // 根切换：用 JPill 而不是 JChip —— 三选一是单选语义，pill 的选中态（实心）
             // 比 chip 的浅色底更明确，且高度足够手指点。
             Row(
@@ -301,8 +298,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         Text(
                             seg,
                             color = TextSub,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
+                            fontSize = 12.5.sp,
+                            softWrap = false,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable { cur = target }
@@ -315,7 +312,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             // 搜索框：默认收起，顶栏搜索图标点一下才展开；排序已移到顶栏图标，这里不再占一整行。
             if (searchOpen) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = CardAlt,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -364,7 +361,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             // top = 6dp：根切换胶囊行紧贴第一条卡片，给一条缝把「筛选区」和「列表」分开。
             // 原来 top 是 0，胶囊圆角和卡片圆角几乎贴在一起，看着像糊成一块。
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 上级目录：做成一行轻量条目，和普通文件行同构（不再是一张独立卡片，
             // 那张卡片和文件条目看起来完全一样，用户分不清哪个是真目录）。
@@ -373,21 +370,22 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Card)
                             .clickable { cur.parentFile?.let { cur = it } }
-                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                            .padding(vertical = 12.dp, horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
                             Icons.Filled.ArrowBack,
                             contentDescription = null,
                             tint = TextSub,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(18.dp),
                         )
                         Text(
                             "上级目录",
                             color = TextSub,
-                            fontSize = 12.5.sp,
+                            fontSize = 16.sp,
                             modifier = Modifier.padding(start = 10.dp),
                         )
                     }
@@ -396,7 +394,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
 
             if (entries.isEmpty()) {
                 item {
-                    JCard(bg = CardAlt) {
+                    JCard {
                         JHint(
                             when {
                                 filter.isNotBlank() -> "没有匹配「$filter」的项"
@@ -411,12 +409,11 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             items(entries, key = { it.path }) { f ->
                 val isDir = f.isDirectory
                 val picked = selected.contains(f.path)
-                // 选中态用整行浅色底而不是换一张卡片：原来是 bg 参数切换，
-                // 卡片圆角和间距不变但底色突变，多选时整页像在闪。
+                // 每行一张白卡落在灰底上；选中态整行 AccentSoft 高亮。
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(if (picked) AccentSoft else Card)
                         .combinedClickable(
                             onClick = {
@@ -438,9 +435,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                                 selected = if (picked) selected - f.path else selected + f.path
                             },
                         )
-                        // 条目卡片再压一档：垂直 8→6、图标 30→26、行间距 7→6。
-                        // 一屏能多看到两三条，翻目录少滑几次。
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // 勾选框：用图标而不是 ☑/☐ 文字，和系统多选一致，也不受字体影响对齐
@@ -456,28 +451,18 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     // 类型图标：原来是一列 emoji（📁📦🖼🎵🎬🗜📕📄），
                     // emoji 在不同 ROM 上字形与基线都不一样，混在灰黑界面里很跳。
                     // 换成同族线性图标，颜色按类型区分，文件夹统一用主色实心。
-                    Box(
-                        Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (isDir) AccentSoft else CardAlt),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (isDir) Icons.Outlined.Folder else fileIcon(f),
-                            contentDescription = null,
-                            tint = if (isDir) AccentDeep else TextSub,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                    Column(Modifier.weight(1f).padding(start = 11.dp)) {
+                    Icon(
+                        if (isDir) Icons.Outlined.Folder else fileIcon(f),
+                        contentDescription = null,
+                        tint = if (isDir) TextMain else TextSub,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
                         Text(
                             f.name,
                             color = TextMain,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal,
                         )
                         val meta = if (isDir) {
                             val n = dirCounts.getOrPut(f.path) {
@@ -487,26 +472,22 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         } else {
                             "${fmtFileSize(f.length())} · ${fmtFileTime(f.lastModified())}"
                         }
-                        Text(meta, color = TextDim, fontSize = 10.5.sp, maxLines = 1, modifier = Modifier.padding(top = 1.dp))
+                        Text(meta, color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
                     }
                     if (!selecting) {
-                        Icon(
+                        JIconButton(
                             Icons.Filled.MoreVert,
-                            contentDescription = "更多操作",
+                            "更多操作",
                             tint = TextDim,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { menuFor = f }
-                                .padding(horizontal = 2.dp),
-                        )
+                            bg = CardAlt,
+                        ) { menuFor = f }
                     }
                 }
             }
 
             if (truncated) {
                 item {
-                    JCard(bg = CardAlt) { JHint("目录过大，仅显示前 2000 项") }
+                    JCard { JHint("目录过大，仅显示前 2000 项") }
                 }
             }
             if (notice.isNotBlank()) {
@@ -523,56 +504,55 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             runCatching { f.readTextLimited() }
                 .getOrElse { "读取失败：${it.message}" }
         }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { preview = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
-            title = { Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(Modifier.heightIn(max = 420.dp)) {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text(text, color = TextSub, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        Text(text, color = TextSub, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { preview = null }) { Text("关闭", color = AccentDeep, fontSize = 13.sp) } },
+            confirmButton = { JDialogTextButton(onClick = { preview = null }) { Text("关闭", color = AccentDeep, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 长按菜单：重命名 / 删除 ---------- */
     menuFor?.let { f ->
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { menuFor = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
-            title = { Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column {
-                    Text("重命名", color = AccentDeep, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clickable {
+                    Text("重命名", color = TextMain, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
                         renaming = f; renameText = f.name; menuFor = null
                     }.padding(vertical = 12.dp))
-                    JDivider()
-                    Text("删除", color = Danger, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clickable {
+                    JDivider(Modifier.padding(start = 2.dp))
+                    Text("删除", color = Danger, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
                         deleting = f; menuFor = null
                     }.padding(vertical = 12.dp))
-                    JDivider()
-                    Text("取消", color = TextSub, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clickable { menuFor = null }.padding(vertical = 12.dp))
+                    JDivider(Modifier.padding(start = 2.dp))
+                    Text("取消", color = TextSub, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { menuFor = null }.padding(vertical = 12.dp))
                 }
             },
-            confirmButton = {},
         )
     }
 
     /* ---------- 重命名 ---------- */
     renaming?.let { f ->
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { renaming = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
             title = { Text("重命名", fontSize = 15.sp) },
             text = { JField("新名称", renameText, { renameText = it }, placeholder = "文件或文件夹名") },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val nn = renameText.trim()
                     val ok = nn.isNotEmpty() && nn != f.name && runCatching { f.renameTo(File(f.parentFile, nn)) }.getOrDefault(false)
                     notice = if (ok) "已重命名" else "重命名失败（名称占用或非法）"
@@ -580,35 +560,35 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     renaming = null
                 }) { Text("确定", color = AccentDeep, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { renaming = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 删除确认 ---------- */
     deleting?.let { f ->
         val isDir = f.isDirectory
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
             title = { Text("删除${if (isDir) "文件夹" else "文件"}", fontSize = 15.sp) },
             text = { Text("「${f.name}」将被永久删除${if (isDir) "（含里面的全部内容）" else ""}，不可恢复。", color = TextSub, fontSize = 13.sp) },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val ok = runCatching { if (isDir) f.deleteRecursively() else f.delete() }.getOrDefault(false)
                     notice = if (ok) "已删除" else "删除失败"
                     if (ok) tick++
                     deleting = null
                 }) { Text("删除", color = Danger, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { deleting = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 批量删除确认 ---------- */
     if (batchDeleting) {
         val victims = entries.filter { selected.contains(it.path) }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { batchDeleting = false },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
@@ -617,15 +597,14 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 Text(
                     (
                         "以下内容将被永久删除，不可恢复：\n" +
-                            victims.take(8).joinToString("\n") { "· " + it.name } +
-                            (if (victims.size > 8) "\n… 等共 ${victims.size} 项" else "")
+                            victims.joinToString("\n") { "· " + it.name }
                         ),
                     color = TextSub,
                     fontSize = 13.sp,
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     var okCount = 0
                     var badCount = 0
                     victims.forEach { v ->
@@ -642,20 +621,20 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     tick++
                 }) { Text("删除", color = Danger, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 新建文件夹 ---------- */
     if (creating) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { creating = false },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
             title = { Text("新建文件夹", fontSize = 15.sp) },
             text = { JField("名称", newName, { newName = it }, placeholder = "在 ${cur.name.ifBlank { "/" }} 下创建") },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val nn = newName.trim()
                     val ok = nn.isNotEmpty() && !nn.contains('/') && runCatching { File(cur, nn).mkdirs() }.getOrDefault(false)
                     notice = if (ok) "已创建" else "创建失败（重名或非法名称）"
@@ -663,7 +642,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     creating = false
                 }) { Text("创建", color = AccentDeep, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { creating = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { creating = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 }

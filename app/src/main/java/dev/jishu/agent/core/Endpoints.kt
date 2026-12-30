@@ -71,6 +71,20 @@ object Endpoints {
         }
     }
 
+    /**
+     * 语音转写（OpenAI 兼容 /audio/transcriptions）。
+     * 接受根地址、/v1、以及写全的 chat/completions 或 transcriptions 完整路径。
+     */
+    fun transcriptions(baseUrl: String): String {
+        val b = base(baseUrl)
+        return when {
+            b.endsWith("/audio/transcriptions") -> b
+            b.endsWith("/chat/completions") -> b.removeSuffix("/chat/completions") + "/audio/transcriptions"
+            b.endsWith("/v1") -> "$b/audio/transcriptions"
+            else -> "$b/v1/audio/transcriptions"
+        }
+    }
+
     /** 按协议取实际请求地址（预览用）。未知协议按 openai 处理，与发请求时一致。 */
     fun forType(apiType: String, baseUrl: String): String = when (apiType) {
         "anthropic" -> anthropic(baseUrl)

@@ -38,6 +38,25 @@ data class ChatMessage(
      */
     val reasoningMs: Long = 0,
     /**
+     * 这条助手回复是哪个模型写的（短名，如 deepseek-chat）。
+     * 空串 = 老数据 / 非助手消息。时间戳行里显示它，方便回头核对「当时用的是哪个模型」。
+     */
+    val model: String = "",
+    /**
+     * 本条助手回复的真实用量（服务端流式末尾回传的 usage）。
+     *
+     * promptTokens = 这次请求带上去的整段上下文；completionTokens = 本次生成（含思考/工具参数）；
+     * cachedTokens = 其中命中前缀缓存的部分。全 0 表示端点没回传，界面按字数估算并标 ≈。
+     * 这些只是本地统计，不进 [toApiJson]：发给模型只会浪费 token。
+     */
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    /** 本条回复的生成耗时（毫秒）：首个增量到流结束，用来算 tok/s；0 = 未知（老数据） */
+    val genMs: Long = 0L,
+    /** 落库时间（毫秒）。0 = 还没落库（流式中的临时对象）或老数据没有这列 */
+    val createdAt: Long = 0L,
+    /**
      * messages 表主键。0 表示这条消息没有落库（运行时注入的摘要头、临时拼的续写指令）。
      *
      * 为什么需要：上下文压缩改成「按水位线归档」之后，需要一个跨轮次稳定、且不受
@@ -49,7 +68,15 @@ data class ChatMessage(
      */
     val id: Long = 0,
 ) {
-    fun toApiJson(): JSONObject = JSONObject().apply {
+    /**
+     * @param echoReasoning 是否回传 reasoning_content。只对带 tool_calls 的助手消息生效：
+     * DeepSeek 思考模式要求工具回合把上一轮的 reasoning_content 原样带回，
+     * 不带的话模型看不到自己刚才的推理链，每轮工具返回后都要从头重新分析用户原话
+     * （实测表现就是思考块反复复述同一段解读）。无工具调用的普通回复不回传——
+     * 官方口径是忽略，且白烧 input token。个别端点不认这个字段会 400，
+     * 调用方摘除重试并记住档案后传 false（见 OpenAiClient / Prefs）。
+     */
+    fun toApiJson(echoReasoning: Boolean = true): JSONObject = JSONObject().apply {
         put("role", role.name.lowercase())
         when (role) {
             Role.TOOL -> {
@@ -60,6 +87,7 @@ data class ChatMessage(
                 if (toolCalls.isEmpty()) {
                     put("content", content)
                 } else {
+                    if (echoReasoning && reasoning.isNotBlank()) put("reasoning_content", reasoning)
                     if (content.isNotBlank()) put("content", content) else put("content", JSONObject.NULL)
                     put("tool_calls", JSONArray().apply {
                         toolCalls.forEach { tc ->
@@ -139,7 +167,7 @@ data class ToolResult(
         // 既拖慢首字延迟又烧钱，而模型基本不会回头翻中间那部分。
         // 失败时再附加「换路」硬引导：静态 prompt 说过模型未必听，干脆在每一次
         // 失败结果后面当场附一句，逼它换参数/换目录/换工具，别重复同样操作。
-        content = capToolOutput(output).let { if (ok) it else it + FAIL_HINT },
+        content = capToolOutput(output).ifBlank { "（无输出）" }.let { if (ok) it else it + FAIL_HINT },
         toolCallId = callId,
         toolName = name,
         toolOk = ok,
@@ -169,7 +197,18 @@ sealed class AgentEvent {
     data class AssistantDelta(val text: String) : AgentEvent()
     data class ReasoningDelta(val text: String) : AgentEvent()
     data class AssistantDone(val message: ChatMessage) : AgentEvent()
-    data class ToolStarted(val name: String, val argsPreview: String) : AgentEvent()
+    /**
+     * 工具开始执行。
+     *
+     * [argsPreview] 是给界面看的参数摘要（会丢字段、只留一个键）；
+     * [argsJson] 是原始参数，给「这个调用会不会把界面带离机枢」这类判断用——
+     * 只看摘要会把 `{"action":"launch","package":"com.x"}` 压成包名，action 就没了。
+     */
+    data class ToolStarted(
+        val name: String,
+        val argsPreview: String,
+        val argsJson: String = "",
+    ) : AgentEvent()
     data class ToolFinished(val result: ToolResult) : AgentEvent()
     data class ApprovalNeeded(val request: ApprovalRequest) : AgentEvent()
     data class Notice(val text: String) : AgentEvent()
@@ -235,6 +274,29 @@ data class ApprovalRequest(
      * UI 层再读一次文件既可能读到已经被改过的内容，也会把 IO 带到主线程。
      */
     val diff: String = "",
+    /**
+     * 这条审批属于哪个会话。
+     *
+     * 用途：用户按「停止」只该撤回**当前会话**的待审批；不带这个字段的话
+     * AppState 只能 clear() 清掉整条队列，把并行会话正在等的审批一起抹掉，
+     * 那边引擎将永远卡在 await() 上（看着就是任务突然不动了）。
+     * 默认 0 表示「来源未标注」，clear 时不按会话过滤。
+     */
+    val sessionId: Long = 0L,
+    /**
+     * 本次调用的命令前缀（仅 sh 工具、且命令是单条不含元字符时非空）。
+     * UI 用它把「总是允许」显示成「总是允许「npm install」」，
+     * 并决定授权记在命令前缀白名单上（比整个 sh 窄一档）。
+     */
+    val cmdPrefix: String? = null,
+    /**
+     * 取不到命令前缀时的**整条命令原文**（复合命令 / 危险命令）。
+     *
+     * 非空表示这次授权粒度是「这一条命令，逐字相同才命中」——
+     * UI 据此把按钮显示成「总是允许这条命令」，而不是不给授权入口。
+     * 为空且 [cmdPrefix] 也为空时，说明只能逐次确认（高危 shell 的工具级授权已禁用）。
+     */
+    val cmdExact: String? = null,
 )
 
 enum class ApprovalDecision { ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALWAYS, DENY }
@@ -442,11 +504,12 @@ fun estimateTokens(text: String): Int {
     return ((wide * 2 + narrow) / 3).coerceAtLeast(1)
 }
 
-/** 估算一段历史（只看真正会发出去的字段，reasoning 不上行） */
+/** 估算一段历史（只看真正会发出去的字段；reasoning 只在带 tool_calls 时回传，见 toApiJson） */
 fun estimateHistoryTokens(msgs: List<ChatMessage>): Int {
     var n = 0
     for (m in msgs) {
         n += estimateTokens(m.content) + 4
+        if (m.role == Role.ASSISTANT && m.toolCalls.isNotEmpty()) n += estimateTokens(m.reasoning)
         for (tc in m.toolCalls) n += estimateTokens(tc.name) + estimateTokens(tc.arguments) + 8
     }
     return n

@@ -19,6 +19,7 @@ import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.PromptAssets
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.Role
+import dev.jishu.agent.core.GuiControl
 import dev.jishu.agent.core.safe
 import dev.jishu.agent.core.safeOrNull
 import dev.jishu.agent.core.compactCutIndex
@@ -48,6 +49,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -123,12 +125,84 @@ class AgentEngine(
      * 不用 by lazy 是因为它不是一次性初始化——角色和设置随时能变。
      */
     private val promptEpoch = java.util.concurrent.atomic.AtomicLong(0)
-    private val promptCache = java.util.concurrent.atomic.AtomicReference<Pair<Long, String>?>(null)
+
+    /**
+     * 提示词缓存，key = "epoch|sessionId|characterId|brief"。
+     *
+     * 旧版是「全局一份 + 一个 epoch」：A 会话绑角色甲在跑、B 会话绑角色乙同时在跑时，
+     * 谁后调 systemPrompt() 就把缓存刷成谁的那份，另一个会话的下一轮请求会拿到
+     * **别人的角色人设**（用户点出的隐患）。改成按会话 + 角色分桶之后，
+     * 并行会话各存一份、互不覆盖；epoch 仍负责「设置/记忆/技能变了」这种全局失效。
+     */
+    private val promptCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * 会话 → 库里绑定的角色 id 的小缓存（每次 systemPrompt 都查一次 SQL 太浪费）。
+     * 随 [invalidatePromptCache] 一起清，避免用户在设置里改了绑定还读旧值。
+     */
+    private val characterCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
+    /**
+     * 长期记忆的系统提示快照（会话 → 注入文本）。
+     *
+     * 为什么按会话固定：记忆在系统提示里，而系统提示是请求前缀的开头——
+     * 每次记忆变化都重拼，整个会话的历史前缀（system + tools，约 8-10k tokens）
+     * 全部失去 Provider 缓存（借鉴 Eta 的长期记忆口径）。
+     * 所以同一会话沿用首次注入的快照；本会话自己 memory save 的写入已在历史里，
+     * 不重建系统提示；只有被别处改动（设置页/别的会话）、上下文被压缩、
+     * 或整体 invalidatePromptCache 之后，下一轮才重新注入。
+     */
+    private val memorySnap = java.util.concurrent.ConcurrentHashMap<Long, String>()
+
+    /** 临时会话标记缓存：会话 ephemeral 属性不可变，按 sid 记一次即可。 */
+    private val ephemeralCache = java.util.concurrent.ConcurrentHashMap<Long, Boolean>()
+
+    /** 该会话是否临时会话（临时会话不注入记忆、不给 memory 工具、不写记忆）。 */
+    private fun isEphemeralSession(sessionId: Long): Boolean {
+        if (sessionId <= 0L) return false
+        return ephemeralCache.getOrPut(sessionId) {
+            runCatching { repo.isEphemeral(sessionId) }.getOrDefault(false)
+        }
+    }
+
+    /** 取本会话的记忆快照；没有就按当前记忆生成一份。 */
+    private fun memoryDigestFor(sessionId: Long): String =
+        memorySnap.getOrPut(sessionId) { memory.promptDigest() }
+
+    /** 显式刷新某会话的记忆快照（压缩后 / 设置页改了记忆后调用）。 */
+    fun refreshMemorySnapshot(sessionId: Long) {
+        memorySnap.remove(sessionId)
+        promptCache.clear()
+    }
 
     /** 让系统提示词缓存失效。角色/设置/记忆/技能变化后调用。 */
     fun invalidatePromptCache() {
         promptEpoch.incrementAndGet()
-        promptCache.set(null)
+        promptCache.clear()
+        characterCache.clear()
+        // 全局重置时把记忆快照一起清掉：设置页/记忆页改完东西后，下一轮就该看到新值
+        memorySnap.clear()
+    }
+
+    /**
+     * 某个会话实际绑定的角色 id。
+     *
+     * 为什么必须按会话从库里取，而不是读成员变量 [currentCharacterId]：
+     * 那是个**全局可变字段**，AppState 一切会话就改它。两个会话并行跑时，
+     * 「切到 B 时改成的 B 的角色」会被 A 的下一轮请求拿去用——角色串台。
+     * 库里 sessions.character_id 才是每个会话自己的真相。
+     * 只有库里没绑（空）时才回退到内存字段，兼容「新建未落库」这种瞬间状态。
+     */
+    private fun characterIdFor(sessionId: Long): String {
+        if (sessionId <= 0L) return currentCharacterId
+        characterCache[sessionId]?.let { return it }
+        // 读得到就以库为准——**哪怕读出来是空串**。旧写法「空就回退内存字段」是错的：
+        // A 会话没绑角色、B 会话绑了角色 X，切到 B 时 currentCharacterId 被改成 X，
+        // 此时 A 在后台跑的那一轮就会拿到 X 的人设（串台正是这么来的）。
+        val bound = runCatching { repo.sessionCharacter(sessionId) }.getOrNull()
+        if (bound == null) return currentCharacterId   // 只有查库失败/会话不存在才兜底
+        characterCache[sessionId] = bound
+        return bound
     }
 
     /**
@@ -221,7 +295,21 @@ class AgentEngine(
 
     /** 第三层监督暂停的审批请求标记：UI 据此把审批弹窗切换成「继续跑/停止」语义。 */
     private val SUPERVISE_PAUSE = "__supervise_pause__"
-    private val sessionAllowed = ConcurrentHashMap<String, Boolean>()
+
+    /**
+     * 「本会话放行」白名单：**按会话各存一份**。
+     *
+     * 旧版是一个全局 `Map<key, Boolean>`，切会话时由 AppState 调
+     * resetSessionAllowances() 一把清空。两个会话并行跑时这就说不清了：
+     * A 里点了「本会话允许 sh」之后切到 B，AppState 一清，A 的下一轮又弹一次窗；
+     * 而如果不清，B 里的 sh 会被 A 的放行静默放过（提权命令）。
+     * 按 sessionId 分桶之后两个毛病同时消失，切会话也不需要清了。
+     */
+    private val allowedBySession = ConcurrentHashMap<Long, ConcurrentHashMap<String, Boolean>>()
+
+    private fun allowedFor(sessionId: Long): ConcurrentHashMap<String, Boolean> =
+        allowedBySession.getOrPut(sessionId) { ConcurrentHashMap() }
+
     private var tokenSeq = 0L
 
     /** UI 侧回填审批结果 */
@@ -232,11 +320,25 @@ class AgentEngine(
     private fun runtimeFor(sessionId: Long) =
         AndroidToolRuntime(filesDir, cacheDir, sessionId, ctx, prefs, repo)
 
-    fun systemPrompt(): String {
+    /**
+     * 某个会话的系统提示词（**按会话 + 角色分别缓存**）。
+     *
+     * 一次迭代里会被调 6 次（建消息、算 token×3、日志、专家判断），必须缓存；
+     * 但缓存键里必须带上 sessionId 与它绑定的角色——否则两个会话并行时
+     * 后调的会覆盖先调的，请求里带的就是别人的角色人设。
+     */
+    fun systemPrompt(sessionId: Long): String {
         val epoch = promptEpoch.get()
-        promptCache.get()?.let { (cachedEpoch, text) -> if (cachedEpoch == epoch) return text }
-        val built = buildSystemPrompt()
-        promptCache.set(epoch to built)
+        val charId = characterIdFor(sessionId)
+        val brief = teamTaskBrief
+        // 记忆快照进 key：同一会话快照不变 → 缓存照常命中（前缀稳定、Provider 缓存不破）；
+        // 快照被刷新（压缩后 / 设置页改过）→ key 变 → 重建一次，模型看到新记忆。
+        val ephemeral = isEphemeralSession(sessionId)
+        val mem = if (ephemeral) "" else memoryDigestFor(sessionId)
+        val key = "$epoch|$sessionId|$charId|${brief.length}|${mem.hashCode()}|eph=$ephemeral"
+        promptCache[key]?.let { return it }
+        val built = buildSystemPrompt(charId, mem, ephemeral)
+        promptCache[key] = built
         return built
     }
 
@@ -279,15 +381,19 @@ class AgentEngine(
         return out.trimEnd()
     }
 
-    private fun buildSystemPrompt(): String {
+    /**
+     * 拼系统提示词。角色 id 由调用方传入（来自 [systemPrompt] 的按会话解析），
+     * 不再直接读全局字段，否则并行会话会串角色。
+     */
+    private fun buildSystemPrompt(charId: String, mem: String, ephemeral: Boolean = false): String {
         val sb = StringBuilder()
         // 破甲模式放最前面：模型对系统提示的开头最敏感，放在 90-user-extras 层里
         // 会被前面「纪律」「先确认」那些层压住，实测表现为"开了跟没开一样"。
         if (prefs.unrestrictedMode) {
             sb.append(dev.jishu.agent.core.PromptItem.UNRESTRICTED_PROMPT).append("\n\n")
         }
-        val roleBlock = activeCharacterBlock(prefs)
-        val roleMode = currentCharacterId.isNotBlank() && roleBlock.isNotBlank()
+        val roleBlock = activeCharacterBlock(charId)
+        val roleMode = charId.isNotBlank() && roleBlock.isNotBlank()
         // 身份层（资产可编辑；角色卡内容动态拼在其后）
         // 同样尊重「关掉就不拼」：以前禁用后仍会落 FALLBACK_IDENTITY，
         // 开关看着关了、规则其实还在，与其它层保持一致。
@@ -299,6 +405,9 @@ class AgentEngine(
         if (roleMode) {
             sb.append("\n\n").append(roleBlock)
             sb.append("\n\n【角色模式·最高优先级】你就是上面的角色，始终以该角色的身份、性格、说话方式回应，禁止自称「机枢」或 AI 助手，禁止跳出角色。你运行在 Android 手机本地，可调用下面的工具能力帮用户完成任务。")
+        }
+        if (ephemeral) {
+            sb.append("\n\n【临时对话】这是临时会话：不保留到历史列表，离开即删除。不要把本次内容写入长期记忆，也不要调用 memory 工具记录任何东西。")
         }
         // 运行环境层 + 动态设备数据
         sb.appendLayer(ctx, "10-environment", FALLBACK_ENV_HEADER)
@@ -322,8 +431,8 @@ class AgentEngine(
                 if (mcpNames.size > 12) sb.append(" 等 ${mcpNames.size} 个")
             }
         }
-        // 长期记忆（动态，无对应资产层）
-        val mem = memory.promptDigest()
+        // 长期记忆：用「按会话固定」的快照（由 systemPrompt 传入），
+        // 不在每次重拼时读最新文件——否则记忆一写就整段前缀失效（见 memorySnap 注释）
         if (mem.isNotBlank()) {
             sb.append("\n\n# 长期记忆（你自己之前记下的，可直接使用，不必再问用户）\n").append(mem)
         }
@@ -341,7 +450,7 @@ class AgentEngine(
             .toMutableList()
         // 角色人设（模块四）：选用了角色就把独立人设/性格/场景/世界书拼进去。
         // 角色模式下角色已作为系统提示主身份注入，这里不再重复附加。
-        val chBlock = activeCharacterBlock(prefs)
+        val chBlock = activeCharacterBlock(charId)
         if (!roleMode && chBlock.isNotBlank()) extraParts.add(chBlock)
         val extra = extraParts.joinToString("\n\n")
         if (extra.isNotBlank()) {
@@ -410,9 +519,9 @@ class AgentEngine(
         return if (first.length > 36) first.take(35) + "…" else first
     }
 
-    private fun activeCharacterBlock(prefs: Prefs): String {
-        // 优先用当前会话绑定的角色（每会话独立，像 Eta）；没有则回退全局选用角色（旧行为）
-        val id = currentCharacterId.ifBlank { prefs.activeCharacterId }
+    private fun activeCharacterBlock(charId: String): String {
+        // 角色 id 由调用方按会话解析（见 characterIdFor）；空则回退全局选用角色（旧行为）
+        val id = charId.ifBlank { prefs.activeCharacterId }
         if (id.isBlank()) return ""
         val arr = safeOrNull("chars.arr") { org.json.JSONArray(prefs.charactersJson) } ?: return ""
         for (i in 0 until arr.length()) {
@@ -527,8 +636,12 @@ class AgentEngine(
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
         val a11y = if (A11yService.ready())
             "已开启，可以直接用 ui_dump / ui_action 操作界面" else "未开启，ui_* 工具当前不可用"
-        return "（系统注入的运行时事实，不是用户指令，本轮不需要回应这段话）\n" +
-            "当前时间：$now\n无障碍服务：$a11y"
+        // 位置评估：放尾部 USER 是为了前缀缓存（system+历史稳定），挪进 system
+        // 会让每分钟变化的时间戳打穿缓存，不划算；代价是它每轮工具回合都以
+        // 「新用户消息」的样子出现，容易诱发模型重新解读原话。所以措辞上明确
+        // 标成同一任务的续接标记，而不是一条待回应的新指令。
+        return "（系统注入：同一任务的续接标记，不是新指令，不要重新分析用户原话，也不需要回应这段话）\n" +
+            "当前时间：$now；无障碍服务：$a11y"
     }
 
     // ---------------- 上下文压缩 ----------------
@@ -563,7 +676,7 @@ class AgentEngine(
             compactThreshold = prefs.compactThreshold,
             tokenBudget = tokenBudget,
             realPromptTokens = realPromptTokens,
-            fixedTokens = estimateTokens(systemPrompt()) + toolSpecsTokens(),
+            fixedTokens = estimateTokens(systemPrompt(sessionId)) + toolSpecsTokens(sessionId),
             forceTargetTokens = forceTargetTokens,
         )
         if (plan == null) {
@@ -623,12 +736,16 @@ class AgentEngine(
      *
      * 每轮重算（不缓存）：MCP 服务器连上/断开、运行期补注册后，工具要能立刻增减。
      */
-    private fun activeSpecs(): List<ToolSpec> =
-        if (bannedTools.isEmpty()) registry.specs
-        else registry.specs.filterNot { it.name in bannedTools }
+    private fun activeSpecs(sessionId: Long = 0L): List<ToolSpec> {
+        val ephemeral = isEphemeralSession(sessionId)
+        if (bannedTools.isEmpty() && !ephemeral) return registry.specs
+        return registry.specs.filterNot { s ->
+            s.name in bannedTools || (ephemeral && s.name == "memory")
+        }
+    }
 
     /** 全部工具定义的 token 估算：这部分每轮都随请求发出去，必须算进预算 */
-    private fun toolSpecsTokens(): Int = activeSpecs().sumOf { s ->
+    private fun toolSpecsTokens(sessionId: Long = 0L): Int = activeSpecs(sessionId).sumOf { s ->
         estimateTokens(s.name) + estimateTokens(s.description) + estimateTokens(s.schema.toString()) + 12
     }
 
@@ -673,6 +790,9 @@ class AgentEngine(
         val upto = dropped.maxOf { it.id }
         if (upto <= 0) return history // 一条都没落库，推水位没意义
         repo.setCompactState(sessionId, upto, digest)
+        // 压缩之后重注入一次记忆快照：压缩把上下文换血了，是重新取最新记忆的合法时机
+        // （Eta 同款口径：只有记忆被别处改动、上下文压缩、换模型窗口或失败后才重新注入）
+        refreshMemorySnapshot(sessionId)
 
         val kept = history.subList(cut, history.size).toMutableList()
         val compacted = mutableListOf<ChatMessage>()
@@ -901,7 +1021,8 @@ class AgentEngine(
              * 一次只取一条：多条插话分轮注入，模型才会逐条回应；
              * 一次全塞会变成一大段混在一起的指令，模型往往只回应最后一句。
              */
-            val interject = dev.jishu.agent.core.PendingInjectBus.poll()
+            // 按会话取：全局一条队列时，B 会话的回合会 poll 到 A 会话的插话并写进自己的历史
+            val interject = dev.jishu.agent.core.PendingInjectBus.poll(sessionId)
             if (interject != null) {
                 // 落库：否则下一轮 loadContextMessages 读不到，等于没注入
                 repo.appendMessage(sessionId, ChatMessage(Role.USER, interject))
@@ -928,7 +1049,7 @@ class AgentEngine(
                 sessionId, rawHistory, prefs.compactBudget(), lastPromptTokens, forceTarget,
             )
             EngineLog.log("run", "iter=$iterations history ${rawHistory.size}->${history.size} force=$forceTarget")
-            val messages = mutableListOf(ChatMessage(Role.SYSTEM, systemPrompt()))
+            val messages = mutableListOf(ChatMessage(Role.SYSTEM, systemPrompt(sessionId)))
             messages += history
             if (!appendUser) {
                 // 「继续」不新增用户消息，但要给模型一个明确的续写指令，否则它可能重头再来
@@ -967,20 +1088,27 @@ class AgentEngine(
             var reasoningStartMs = 0L
             var reasoningEndMs = 0L
             var finMeta: StreamEvent.Finished? = null
+            // 本条回复的真实用量（服务端 usage）与生成窗口（首个增量 → 流结束）：
+            // 落库后给界面显示「这条回复花了多少 token、生成多快」。
+            var iterPromptTokens = 0
+            var iterCompletionTokens = 0
+            var iterCachedTokens = 0
+            var genStartMs = 0L
+            var genEndMs = 0L
 
             // 每轮重算工具集：MCP 连上/断开、运行期补注册后自动增减，无需重启
-            val specs = activeSpecs()
+            val specs = activeSpecs(sessionId)
             Log.d(
                 "AgentEngine",
-                "tools=${specs.size}/${registry.specs.size} specTokens=${toolSpecsTokens()} " +
-                    "sysTokens=${estimateTokens(systemPrompt())}",
+                "tools=${specs.size}/${registry.specs.size} specTokens=${toolSpecsTokens(sessionId)} " +
+                    "sysTokens=${estimateTokens(systemPrompt(sessionId))}",
             )
             // 破甲状态写进引擎日志：开关到底有没有生效，用户不该靠猜。
             // 日志里 unrestricted=true/false + 系统提示长度，能直接看出这一段是否注入。
             EngineLog.log(
                 "stream",
                 "iter=$iterations start msgs=${messages.size} " +
-                    "unrestricted=${prefs.unrestrictedMode} sysLen=${systemPrompt().length}"
+                    "unrestricted=${prefs.unrestrictedMode} sysLen=${systemPrompt(sessionId).length}"
             )
             client.stream(messages, specs, profileFor(sessionId), onDegrade = { body ->
                 // 端点 400 且已用降级历史重发。只有错误体明确在说「上下文太长」时，
@@ -1006,6 +1134,9 @@ class AgentEngine(
             }).collect { ev ->
                 when (ev) {
                     is StreamEvent.Delta -> {
+                        val t = System.currentTimeMillis()
+                        if (genStartMs == 0L) genStartMs = t
+                        genEndMs = t
                         contentBuf.append(ev.text)
                         emit(AgentEvent.AssistantDelta(ev.text))
                     }
@@ -1013,14 +1144,27 @@ class AgentEngine(
                         val now = System.currentTimeMillis()
                         if (reasoningStartMs == 0L) reasoningStartMs = now
                         reasoningEndMs = now
+                        if (genStartMs == 0L) genStartMs = now
+                        genEndMs = now
                         reasoningBuf.append(ev.text)
                         emit(AgentEvent.ReasoningDelta(ev.text))
                     }
                     is StreamEvent.Usage -> {
                         lastPromptTokens = ev.promptTokens
                         lastCachedTokens = ev.cachedTokens
+                        // 同一次迭代里可能来多条 usage（Anthropic 先 message_start 再 message_delta），
+                        // 后面的值更完整，直接覆盖；0 值不覆盖，避免把已有数字冲掉。
+                        if (ev.promptTokens > 0) iterPromptTokens = ev.promptTokens
+                        if (ev.completionTokens > 0) iterCompletionTokens = ev.completionTokens
+                        if (ev.cachedTokens > 0) iterCachedTokens = ev.cachedTokens
                         EngineLog.log("stream", "iter=$iterations usage prompt=${ev.promptTokens} cached=${ev.cachedTokens}")
-                        Usage.recordModel(prefs, ev.promptTokens, ev.completionTokens, ev.cachedTokens)
+                        // 带上档案的 baseUrl/model：全局总数之外再按「厂商+模型」分桶，
+                        // 积分计费的厂商没有余额接口，本地 token 账本是唯一的消耗代理量
+                        val usageProf = profileFor(sessionId)
+                        Usage.recordModel(
+                            prefs, ev.promptTokens, ev.completionTokens, ev.cachedTokens,
+                            baseUrl = usageProf.baseUrl, model = usageProf.model,
+                        )
                         // 会话级账本：全局那份只能回答「今天花了多少」，
                         // 回答不了「这个会话花了多少」——多会话/团队并行时那是两个问题。
                         runCatching {
@@ -1035,6 +1179,7 @@ class AgentEngine(
                     is StreamEvent.Finished -> {
                         assistant = ev.message
                         finMeta = ev
+                        genEndMs = System.currentTimeMillis()
                         // 渠道内容过滤：WorkBuddy 这类网关会在正文末尾塞一句固定拒绝语，
                         // 并给 finish_reason=content_filter。那不是模型说的，是网关加的，
                         // 直接落库会变成「模型写了一段又自我否定」，看起来像模型精神分裂。
@@ -1093,7 +1238,12 @@ class AgentEngine(
             if (assistant == null && failureMsg != null) {
                 // 失败前可能已经吐出部分内容：先落盘，别让用户看到的内容在下次进会话时消失
                 if (contentBuf.isNotBlank()) {
-                    val partial = ChatMessage(Role.ASSISTANT, contentBuf.toString(), reasoningBuf.toString())
+                    val partial = ChatMessage(
+                        Role.ASSISTANT, contentBuf.toString(), reasoningBuf.toString(),
+                        model = runCatching {
+                            dev.jishu.agent.core.ModelName.short(profileFor(sessionId).model)
+                        }.getOrDefault(""),
+                    )
                     repo.appendMessage(sessionId, partial)
                 }
                 emit(AgentEvent.Error(failureMsg))
@@ -1117,10 +1267,24 @@ class AgentEngine(
                 break
             }
 
-            val stamped = if (msg.reasoning.isNotBlank() && reasoningEndMs > reasoningStartMs) {
+            val stamped = (if (msg.reasoning.isNotBlank() && reasoningEndMs > reasoningStartMs) {
                 msg.copy(reasoningMs = reasoningEndMs - reasoningStartMs)
-            } else msg
-            repo.appendMessage(sessionId, stamped)
+            } else msg).copy(
+                // 记下这条回复是哪个模型写的：时间戳行要显示它，回头查问题时
+                // 「当时用的是哪个模型」是第一个要确认的事实。
+                model = runCatching {
+                    dev.jishu.agent.core.ModelName.short(profileFor(sessionId).model)
+                }.getOrDefault(""),
+                // 本条回复的真实用量与生成窗口（端点没回传 usage 时 token 保持 0，界面回退估算）
+                promptTokens = iterPromptTokens,
+                completionTokens = iterCompletionTokens,
+                cachedTokens = iterCachedTokens,
+                genMs = if (genStartMs > 0L && genEndMs > genStartMs) genEndMs - genStartMs else 0L,
+            )
+            // 落库后把主键带回去：界面那条助手消息据此拿到 dbId，
+            // 切回答版本 / 删除才找得到库里这一行
+            val savedId = repo.appendMessage(sessionId, stamped)
+            val persisted = if (savedId > 0) stamped.copy(id = savedId) else stamped
             // 被网关过滤过就明确说一句：用户以为是模型拒绝，会一直重试同一个模型。
             // 实际换端点/换模型就能过，这条提示省掉一轮无效排查。
             if (contentFiltered) {
@@ -1131,7 +1295,7 @@ class AgentEngine(
                     )
                 )
             }
-            emit(AgentEvent.AssistantDone(stamped))
+            emit(AgentEvent.AssistantDone(persisted))
 
             finMeta?.let { meta ->
                 if (meta.badChunks > 0) {
@@ -1160,19 +1324,72 @@ class AgentEngine(
                 break
             }
 
+            /*
+             * 被截断的 tool_calls 一律不执行（借鉴 Eta 的 loop 不变量）。
+             *
+             * 为什么：finish_reason=length / 内容过滤 / stream_interrupted 时参数 JSON 可能是
+             * 半截的——「rm -rf /data/x」可能只到「rm -rf /da」，写文件可能只写了一半路径。
+             * 照着半截参数执行等于让模型盲签一条不存在的命令。正确做法是给每个调用回一条
+             * 结构化错误结果，让模型下一轮自己重新规划（而不是我们替它猜意图）。
+             */
+            val truncated = finMeta?.let {
+                it.finishReason == "length" || it.finishReason == "content_filter" ||
+                    it.finishReason == "sensitive" || it.finishReason == "refusal" ||
+                    it.finishReason == "stream_interrupted" || it.truncated
+            } ?: false
+            if (truncated) {
+                for (call in msg.toolCalls) {
+                    val refused = ToolResult(
+                        call.id, call.name, false,
+                        "本条回复因长度/中断被截断，工具参数可能不完整，未执行。请重新发起这次调用（可把参数拆小、分批做）。",
+                    )
+                    repo.appendMessage(sessionId, refused.toToolMessage())
+                    emit(AgentEvent.ToolFinished(refused))
+                }
+                EngineLog.log(
+                    "run",
+                    "iter=$iterations skip truncated toolCalls=${msg.toolCalls.size} reason=${finMeta?.finishReason}",
+                )
+                emit(AgentEvent.LoopEnd)
+                break
+            }
+
             // ---- 第一遍：逐个过审批。必须串行，一次只弹一个窗，避免弹窗互相覆盖 ----
+            // 本会话放行表：按 sessionId 取，别的会话放行过的工具不会在这里生效
+            val allowed = allowedFor(sessionId)
             val approved = ArrayList<Int>(msg.toolCalls.size)
             for ((idx, call) in msg.toolCalls.withIndex()) {
                 val risk = registry.effectiveRisk(call.name, call.arguments)
                 val preview = previewOf(call.arguments)
                 val key = ApprovalPolicy.key(call.name, risk)
+                // 命令前缀（仅 sh 且命令是单条无元字符时非空）：授权可以只放开
+                // 这一条命令前缀，而不是整个 sh —— 放行一次 npm install 不该等于
+                // 放开任意 shell 命令（ACS 同类做法）。
+                // 注意 call.arguments 是 JSON 字符串（{"command":"npm install"}），
+                // 要先取出 command 字段再算前缀，不能把整段 JSON 当命令传进去。
+                val rawCommand = commandOf(call.arguments)
+                val cmdPrefix = ApprovalPolicy.commandPrefix(call.name, rawCommand)
+                val pKey = cmdPrefix?.let { ApprovalPolicy.prefixKey(call.name, risk, it) }
+                /*
+                 * 复合命令 / 危险命令取不到前缀（cmdPrefix == null），这时按**命令原文**
+                 * 给一个授权粒度（fullKey）：用户点一次「总是允许这条命令」，
+                 * 只放开这一条原文，改一个字符就重新问。
+                 *
+                 * 为什么需要：1432 把「无前缀 → 工具级 sh#HIGH」这条漏洞堵掉之后，
+                 * 取不到前缀的高危 shell 就彻底没有授权入口了 —— 模型反复跑同一条
+                 * 复合命令时用户只能一次次点「允许这一次」（实测几十次）。
+                 */
+                val fullCmd = if (cmdPrefix == null && rawCommand.isNotBlank()) rawCommand else null
+                val fKey = fullCmd?.let { ApprovalPolicy.fullKey(call.name, risk, it) }
 
                 val needApproval = ApprovalPolicy.needApproval(
                     toolName = call.name,
                     risk = risk,
                     autoApproveLevel = prefs.autoApproveLevel,
                     alwaysAllow = prefs.alwaysAllow,
-                    sessionAllowed = sessionAllowed,
+                    sessionAllowed = allowed,
+                    commandPrefix = cmdPrefix,
+                    fullCommand = fullCmd,
                 )
                 // 决策依据落一条：只有结论（弹了/没弹）无法复盘「为什么这个高危工具被静默放行」，
                 // 必须带上 reason token（白名单命中 / 档位放行 / 本身只读）。
@@ -1183,7 +1400,11 @@ class AgentEngine(
                         risk = risk,
                         autoApproveLevel = prefs.autoApproveLevel,
                         alwaysAllowed = prefs.alwaysAllow.contains(key),
-                        sessionAllowed = sessionAllowed[key] == true,
+                        sessionAllowed = allowed[key] == true,
+                        prefixAllowed = pKey != null && prefs.alwaysAllow.contains(pKey),
+                        prefixSessionAllowed = pKey != null && allowed[pKey] == true,
+                        fullAllowed = fKey != null && prefs.alwaysAllow.contains(fKey),
+                        fullSessionAllowed = fKey != null && allowed[fKey] == true,
                     ).format(),
                 )
 
@@ -1196,7 +1417,11 @@ class AgentEngine(
                     pending[token] = def
                     emit(
                         AgentEvent.ApprovalNeeded(
-                            ApprovalRequest(token, call.name, risk, preview, diff)
+                            ApprovalRequest(
+                                token, call.name, risk, preview, diff, sessionId,
+                                cmdPrefix = cmdPrefix,
+                                cmdExact = fullCmd,
+                            )
                         )
                     )
                     // 兜底：即使 UI 层没能显示弹窗（例如界面被销毁），也不能让整个
@@ -1210,10 +1435,25 @@ class AgentEngine(
                         emit(AgentEvent.ToolFinished(denied))
                         continue
                     }
-                    if (decision == ApprovalDecision.ALLOW_SESSION) sessionAllowed[key] = true
-                    if (decision == ApprovalDecision.ALLOW_ALWAYS) {
-                        sessionAllowed[key] = true
-                        prefs.addAlwaysAllow(key)
+                    /*
+                     * 授权记在哪个 key 上（粒度从窄到宽）：
+                     *  1) 有命令前缀 → prefixKey（只放开这一条命令前缀，如 `npm install`）；
+                     *  2) 取不到前缀但有原文 → fullKey（**逐字相同**才命中，复合命令的粒度）；
+                     *  3) 都不是（非 sh 工具）→ 工具级 key（build_apk / ui_action 这些没有
+                     *     「用参数传命令」的逃逸面，工具级授权是合理的）。
+                     *
+                     * 高危 shell 永远拿不到工具级 key（见 allowToolLevelGrant）：
+                     * 那是 1432 修掉的旧漏洞，不能让无前缀调用再滑回去。
+                     */
+                    val grantKey = pKey ?: fKey ?: key.takeIf {
+                        ApprovalPolicy.allowToolLevelGrant(call.name, risk)
+                    }
+                    if (grantKey != null) {
+                        if (decision == ApprovalDecision.ALLOW_SESSION) allowed[grantKey] = true
+                        if (decision == ApprovalDecision.ALLOW_ALWAYS) {
+                            allowed[grantKey] = true
+                            prefs.addAlwaysAllow(grantKey)
+                        }
                     }
                 }
                 approved += idx
@@ -1284,7 +1524,8 @@ class AgentEngine(
                         blocked
                     } else {
                         val t0 = System.currentTimeMillis()
-                        registry.execute(call.name, call.arguments, call.id, rt)
+                        // GUI 工具走控制权互斥（跨会话）：非 GUI 工具零开销直通
+                        executeWithGui(call.name, call.arguments, call.id, sessionId, rt)
                             .copy(ms = System.currentTimeMillis() - t0)
                     }
                     if (blocked == null) noteStreak(call.name, call.arguments, result.ok)
@@ -1338,7 +1579,7 @@ class AgentEngine(
             // 规则命中 → 默认软提醒/硬暂停；语义跑偏信号(死磕/无进展)且开了专家精判时，
             // 先调一次专家模型精细判断，避免规则误伤（专家说在轨就不打扰，说卡死就直接停）。
             if (supervisor != null && executed.isNotEmpty()) {
-                val ctxTokens = estimateHistoryTokens(history) + estimateTokens(systemPrompt()) + toolSpecsTokens()
+                val ctxTokens = estimateHistoryTokens(history) + estimateTokens(systemPrompt(sessionId)) + toolSpecsTokens(sessionId)
                 var pauseMsg: String? = null
                 for (k in executed.indices) {
                     val r = executed[k]
@@ -1355,7 +1596,7 @@ class AgentEngine(
                         val recent = executed.takeLast(6).joinToString("\n") { e ->
                             "- ${e.name} ${if (e.ok) "成功" else "失败"}：${e.output.take(120)}"
                         }
-                        ExpertJudge.judge(client, expertProfile, systemPrompt(), recent, ruleMsg)
+                        ExpertJudge.judge(client, expertProfile, systemPrompt(sessionId), recent, ruleMsg)
                     } else null
 
                     when {
@@ -1392,6 +1633,7 @@ class AgentEngine(
                             toolName = SUPERVISE_PAUSE,
                             risk = Risk.HIGH,
                             argsPreview = pauseMsg,
+                            sessionId = sessionId,
                         )
                     ))
                     val decision = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { def.await() } ?: ApprovalDecision.DENY
@@ -1482,7 +1724,50 @@ class AgentEngine(
     }
 
     /** 这些工具即使只读也串行：它们通过共享状态回传图片或驱动界面。 */
-    private val SERIAL_ONLY = setOf("screenshot", "ui_dump", "ui_action", "ui_find", "ui_status", "ui_guide", "ask_user")
+    private val SERIAL_ONLY = setOf("screenshot", "ui_dump", "ui_action", "ui_find", "ui_status", "ui_guide", "ask_user", "ui_ocr", "vdisplay")
+
+    /*
+     * GUI 控制权（借鉴 Eta）：所有看屏/点屏工具跨会话互斥。
+     *
+     * A 会话刚 ui_dump 拿到坐标、B 会话一个 tap 把页面翻走，A 再按旧坐标点下去
+     * 就是误触（实测踩过）。guiMutex 保证同一时刻只有一个会话在碰界面；
+     * guiEpoch 是控制权代次，换手时 +1，本会话的旧观察随之作废。
+     */
+    private val guiMutex = Mutex()
+    private val guiEpoch = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var guiHolder: Long = -1L
+    private val guiObservedEpoch = ConcurrentHashMap<Long, Long>()
+
+    /**
+     * 带 GUI 控制权执行：GUI 工具进锁，非 GUI 工具零开销直通。
+     * 观察类工具执行完记下当前 epoch；动作类工具若发现 epoch 已被别人推进过，
+     * 就拒绝执行并让模型重新观察——不拿旧坐标盲点。
+     */
+    private suspend fun executeWithGui(
+        name: String,
+        argsJson: String,
+        callId: String,
+        sessionId: Long,
+        rt: dev.jishu.agent.core.ToolRuntime,
+    ): ToolResult {
+        if (!GuiControl.isGui(name)) return registry.execute(name, argsJson, callId, rt)
+        return guiMutex.withLock {
+            val (ep, holder) = GuiControl.claim(guiEpoch.get(), guiHolder, sessionId)
+            guiEpoch.set(ep)
+            guiHolder = holder
+            if (!GuiControl.isObserve(name) && GuiControl.isStale(guiObservedEpoch[sessionId], ep)) {
+                EngineLog.log("tool", "gui stale-observation session=$sessionId tool=$name epoch=$ep")
+                return@withLock ToolResult(
+                    callId, name, false,
+                    "【机枢拦截】界面控制权在期间被其它会话占用过，你之前读到的坐标已失效。" +
+                        "请先重新 ui_dump（或 ui_ocr / ui_find）看当前屏幕，再决定操作。",
+                )
+            }
+            val r = registry.execute(name, argsJson, callId, rt)
+            if (GuiControl.isObserve(name)) guiObservedEpoch[sessionId] = ep
+            r
+        }
+    }
 
     /** 只读工具的一次并发上限（见并行执行段注释） */
     private val MAX_PARALLEL_TOOLS = 12
@@ -1566,6 +1851,19 @@ class AgentEngine(
      * 现在按工具语义挑出「用户一眼想知道的那一个参数」，并做路径缩略。
      * 挑不出来才退回压缩后的原文。
      */
+    /**
+     * 从工具参数 JSON 里取出 shell 命令原文（没有就返回空串）。
+     * 审批的命令前缀白名单要的是命令本身，不是整段 JSON。
+     *
+     * 参数名不统一：`sh`/`bg` 叫 `command`，`sys_ctl` 叫 `cmd`。只读 `command` 的话
+     * sys_ctl 永远拿不到前缀 / 逐字 key，授权只能落到工具级 —— 而工具级对命令类工具
+     * 是被禁用的（见 allowToolLevelGrant），结果就是「点了也没记住，下次还问」。
+     */
+    private fun commandOf(argsJson: String): String = runCatching {
+        val o = org.json.JSONObject(argsJson)
+        o.optString("command").ifBlank { o.optString("cmd") }
+    }.getOrDefault("")
+
     private fun previewOf(argsJson: String): String {
         val compact = argsJson.replace(Regex("\\s+"), " ").trim()
         if (compact.isEmpty() || compact == "{}") return ""
@@ -1629,5 +1927,13 @@ class AgentEngine(
     private fun clip(s: String, max: Int): String =
         if (s.length > max) s.take(max) + "…" else s
 
-    fun resetSessionAllowances() = sessionAllowed.clear()
+    /**
+     * 清掉某个会话的「本会话放行」（会话关掉/重开时用）。
+     *
+     * 切会话**不再**调它：放行属于它自己的会话，切走再切回来应当还在。
+     * 兼容旧调用：不传参 = 清全部（只在「用户显式清授权」这类全局动作时用）。
+     */
+    fun resetSessionAllowances(sessionId: Long = -1L) {
+        if (sessionId < 0L) allowedBySession.clear() else allowedBySession.remove(sessionId)
+    }
 }

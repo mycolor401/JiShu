@@ -105,6 +105,8 @@ class UsageFormatTest {
         assertEquals("999.9k", formatTokens(999_900))
         assertEquals("1.00M", formatTokens(1_000_000))
         assertEquals("1.23M", formatTokens(1_234_567))
+        assertEquals("3.92B", formatTokens(3_917_580_000))
+        assertEquals("1.50T", formatTokens(1_500_000_000_000))
     }
 
     @Test

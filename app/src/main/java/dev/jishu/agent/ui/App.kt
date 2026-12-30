@@ -1,60 +1,58 @@
 package dev.jishu.agent.ui
 
 import android.app.Activity
+import android.graphics.Rect
+import android.os.Build
+import android.os.SystemClock
+import android.view.inputmethod.InputMethodManager
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedDispatcher
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.material3.Surface
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
-private data class Tab(val label: String, val icon: ImageVector)
-
-private val tabs = listOf(
-    Tab("对话", Icons.Outlined.ChatBubbleOutline),
-    Tab("终端", Icons.Outlined.Terminal),
-    Tab("能力", Icons.Outlined.Hub),
-    Tab("设置", Icons.Outlined.Tune),
-)
-
+/**
+ * 应用壳层（1418 之后的单主屏重构）：
+ *
+ * - 唯一一级页是 Home（对话）；没有底栏。
+ * - 会话抽屉从左侧滑出（☰ 或左缘手势）：新对话 / 任务中枢 / 搜索与会话列表 / 管理全部会话 / 管理中心。
+ * - 中枢、设置、能力与工具、子页 4..8、任务审查一律压栈打开；返回键逐级弹栈。
+ * - 外部跳转（通知、分享、提问、团队任务）通过 UiShellState.navIntent 传入，由 AppNavigator 重建确定的返回栈。
+ */
 @Composable
 fun JiShuApp(state: AppState) {
     // 系统状态栏/导航栏与当前主题底色同步。
@@ -62,6 +60,14 @@ fun JiShuApp(state: AppState) {
     // 不同步的话状态栏会停留在旧底色上，和页面之间出现一条色差缝。
     val bgArgb = Bg.toArgb()
     val hostActivity = LocalContext.current as? Activity
+    val context = LocalContext.current
+    val nav = remember { AppNavigator() }
+    // 右侧「常用功能」面板状态提前声明：下面的边缘手势认领要读 quickPanelOpen。
+    // progress 0 = 收在屏幕外，1 = 完全展开；拖动过程中面板跟着手指走。
+    val panelProgress = remember { mutableFloatStateOf(0f) }
+    var quickPanelOpen by remember { mutableStateOf(false) }
+    // 面板打开的时刻：区分「打开面板那一滑尾随的系统返回」与「之后真正的返回手势」。
+    val rightPanelOpenedAt = remember { java.util.concurrent.atomic.AtomicLong(0) }
     androidx.compose.runtime.SideEffect {
         hostActivity?.window?.let { w ->
             @Suppress("DEPRECATION")
@@ -69,77 +75,95 @@ fun JiShuApp(state: AppState) {
             @Suppress("DEPRECATION")
             w.navigationBarColor = bgArgb
         }
+        // 主页上左右两条边都划出来：左边给会话抽屉，右边给常用功能面板，
+        // 两边都是跟手拖动，谁也不比谁差；二级页上还给系统做返回手势。
+        // 面板开着时右缘不再认领：还给系统返回手势，右滑即可收面板
+        // （一直认领的话系统返回根本不发，面板只能靠拖，右缘滑了没反应）。
+        val claimEdges = nav.current == Screen.Home && !state.shell.keyboardOpen
+        hostActivity?.claimEdgeGestures(
+            claimLeft = claimEdges,
+            claimRight = claimEdges && !quickPanelOpen,
+        )
     }
 
-    var tab by remember { mutableStateOf(0) }
-    // 页面返回栈：进子页(>=4) push 当前页，返回 pop，实现逐级返回
-    // (角色→能力→对话)，不再硬编码跳某页。主 tab(0-3)是根，切换即清栈。
-    var backStack by remember { mutableStateOf(listOf<Int>()) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    /*
+     * 右缘落指的时刻。
+     *
+     * 系统的返回手势和这个面板抢同一条边：手指在右边缘移动几像素，系统就发返回，
+     * 比面板自己的 48dp 触发阈值早得多——不记这一笔，用户右滑会被当成「退出 App」。
+     * 用时间戳而不是布尔量：布尔量在"只碰了一下没滑"之后会留成脏值，
+     * 时间戳天然过期。
+     */
+    val rightEdgeDownAt = remember { java.util.concurrent.atomic.AtomicLong(0) }
 
-    // 导航：主 tab(0-3) 直接切并清栈；子页(>=4) push 当前页进栈
-    fun navTo(t: Int) {
-        if (t <= 3) {
-            tab = t
-            backStack = emptyList()
-        } else {
-            backStack = backStack + tab
-            tab = t
-        }
+    // 外部意图：重建返回栈；section 非空时顺带展开对应分区（团队等）。
+    LaunchedEffect(state.shell.navIntent) {
+        val intent = state.shell.navIntent ?: return@LaunchedEffect
+        state.shell.navIntent = null
+        // section 不写展开态：apply 直接拼栈（Settings→SettingsSection / Tools→ToolsSection）
+        nav.apply(intent)
     }
 
-    // 逐级返回：栈非空 pop 回父页；空则由 BackHandler 决定回对话/退出
-    fun navBack() {
-        if (backStack.isNotEmpty()) {
-            tab = backStack.last()
-            backStack = backStack.dropLast(1)
-        }
+    // 回到主屏以外的页面时收起抽屉（从抽屉里点「任务中枢 / 管理中心」也会走到这里）。
+    LaunchedEffect(nav.current) {
+        if (nav.current != Screen.Home && drawerState.isOpen) drawerState.close()
     }
 
-    // 外部请求切页（如系统分享进来要落到对话页）
-    LaunchedEffect(state.shell.tabRequest) {
-        val t = state.shell.tabRequest
-        if (t >= 0) {
-            navTo(t)
-            state.shell.tabRequest = -1
-        }
-    }
-
-    // 根级返回优先级：选区工具条 → 子页/tab → 退出
-    // 选区工具条是独立的 Popup 窗口，它自己不处理返回键，
-    // 之前按返回会直接把 Activity 退到后台（用户感觉"按一下返回就找不着页面了"），
-    // 所以这里先查 LocalTextToolbar.status，Shown 就只收起工具条，不往下走。
+    // 根级返回优先级：抽屉/选区工具条 → 弹栈 → 工作中退出确认 → 退出。
     val activity = LocalContext.current as? Activity
     val textToolbar = LocalTextToolbar.current
     // 「正在工作时返回」的确认弹窗。
     // 为什么必须拦：回合跑在 AppState 的 scope 里，Activity finish 之后 onDestroy 会
-    // dispose 掉这个 scope，正在跑的构建/下载/工具调用全部当场消失，而且没有任何提示
-    // ——用户只是划了一下返回，几分钟的活就没了（实测反馈「正在工作中返回一下就退了」）。
+    // dispose 掉这个 scope，正在跑的构建/下载/工具调用全部当场消失，而且没有任何提示。
     var askExitWhileBusy by remember { mutableStateOf(false) }
     BackHandler(enabled = true) {
+        // 800ms 窗口盖住"手指抬起后系统才把返回发出来"这一种时序
+        val fromRightEdge = SystemClock.uptimeMillis() - rightEdgeDownAt.get() < 800
         when {
+            // 右侧常用功能面板开着时，返回先收面板（和左侧抽屉同一口径）。
+            // 必须排在右缘开面板分支前面：原来开面板分支先命中、内层
+            // if (!quickPanelOpen) 为假什么都不做，返回被吞，面板关不掉。
+            // 唯一例外是打开面板那一滑尾随的系统返回（800ms 内）：那是同一次
+            // 滑动的余波，忽略它，否则面板刚打开就被自己关掉。
+            quickPanelOpen -> {
+                val trailingOpenSwipe = fromRightEdge &&
+                    SystemClock.uptimeMillis() - rightPanelOpenedAt.get() < 800
+                if (!trailingOpenSwipe) {
+                    quickPanelOpen = false
+                    scope.launch { animatePanelProgress(panelProgress, 0f, 180) }
+                }
+            }
+            fromRightEdge && nav.current == Screen.Home && !drawerState.isOpen -> {
+                // 右滑回来的系统返回手势：当成开「常用功能」面板，而不是退出 App。
+                // 连进度一起推上去：只翻标志位的话面板还是 0 进度，等于没开
+                quickPanelOpen = true
+                rightPanelOpenedAt.set(SystemClock.uptimeMillis())
+                scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
+            }
+            drawerState.isOpen -> scope.launch { drawerState.close() }
+            // 键盘开着先把键盘收掉。手势返回被 App 接管之后，系统不再自动收键盘
+            // （以前是系统管的），不自己收的话，在输入框里往里滑一下键盘纹丝不动。
+            state.shell.keyboardOpen -> {
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                imm?.hideSoftInputFromWindow(hostActivity?.window?.decorView?.windowToken, 0)
+            }
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
-            backStack.isNotEmpty() -> navBack()
-            // 逐级返回第三级：能力页/设置页的卡片、Section 展开态先收起，
-            // 再退回对话页，最后才退出——展开态是"新铺开的一层"，返回键该一级级退
-            tab == 2 && state.shell.toolsExpanded != null -> state.shell.toolsExpanded = null
-            // settingsOpen 是非空 String(空串=收起)，必须判 isNotEmpty：
-            // 之前写 != null 恒为 true，返回键被这个分支永远吃掉，设置页再也退不回去
-            tab == 3 && state.shell.settingsOpen.isNotEmpty() -> state.shell.settingsOpen = ""
-            tab != 0 -> navTo(0)
-            // 正在工作：不直接退，先问一句。放在最后一道口子上——
-            // 上面那些「先收一层」的分支仍然优先生效，不会被弹窗抢走。
+            nav.canGoBack -> nav.back()
+            // 正在工作：不直接退，先问一句。放在最后一道口子上。
             state.turn.busy -> askExitWhileBusy = true
             else -> activity?.finish()
         }
     }
 
     if (askExitWhileBusy) {
-        androidx.compose.material3.AlertDialog(
+        JAlertDialog(
             onDismissRequest = { askExitWhileBusy = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
             title = {
-                Text("机枢还在工作", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("机枢还在工作", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
             },
             text = {
                 Column {
@@ -155,114 +179,295 @@ fun JiShuApp(state: AppState) {
                 }
             },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     askExitWhileBusy = false
                     state.stop()
                     activity?.finish()
                 }) { Text("停止并退出", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { askExitWhileBusy = false }) {
+                JDialogTextButton(onClick = { askExitWhileBusy = false }) {
                     Text("继续跑", color = AccentDeep, fontSize = 13.sp)
                 }
             },
         )
     }
 
-    Scaffold(
-        containerColor = Bg,
-        bottomBar = {
-            // 键盘弹出时整条导航隐藏：让键盘直接贴在输入框下面。
-            // 否则「输入框 → 导航栏 → 键盘」三层叠着，打字时视线要多跨一步，
-            // 而且 adjustResize 下导航占的这 60dp 白占掉消息区。
-            if (state.shell.keyboardOpen) return@Scaffold
-            // 导航栏**不要背景板**：图标和文字直接坐在页面灰底上。
-            // 参考主流 IM 的做法——整个界面只有输入框一个白色浮层，
-            // 导航再加一块白底就会出现「白底栏 + 白胶囊」两层白，页面被切成好几段。
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(top = 6.dp, bottom = 8.dp),
-                ) {
-                    tabs.forEachIndexed { i, t ->
-                        val selected = tab == i
-                        val interaction = remember { MutableInteractionSource() }
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                ) { navTo(i) }
-                                .padding(vertical = 9.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            // 不再用浅绿胶囊包住图标：选中态只靠颜色与字重区分，
-                            // 与参考图一致，也让底部保持「图标浮在背景上」的干净感
-                            /*
-                             * 只留图标、删掉下面的文字标签（用户要求）。
-                             * contentDescription 必须保留：TalkBack 靠它念出「对话/终端/能力/设置」，
-                             * 删了文字不等于删无障碍。
-                             * 尺寸维持 22dp 不动（用户明确要求不要放大）。
-                             */
-                            Icon(
-                                t.icon,
-                                contentDescription = t.label,
-                                tint = if (selected) AccentDeep else TextDim,
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
+    /*
+     * 接管系统的返回手势（API 34+）。
+     *
+     * 为什么必须接管：右边缘是系统的返回手势区。手指落进去，系统就一边画自己的
+     * 返回阴影动画，一边在手指只移动几像素时把返回发给 App——右滑开面板会变成
+     * "先闪一下阴影，然后 App 被退出"。
+     *
+     * 接管之后：右边缘滑回来的返回手势改写成「开常用功能面板」；
+     * 其余方向（左侧返回、导航栏返回键）原样交回 Compose 的返回链，
+     * 那边的抽屉/面板/分区/页面栈/退出确认逻辑一个字都不用改。
+     */
+    DisposableEffect(hostActivity) {
+        val act = hostActivity as? ComponentActivity
+        if (act == null || Build.VERSION.SDK_INT < 34) return@DisposableEffect onDispose { }
+        var swipeEdge = 0
+        // OnBackAnimationCallback 是接口（javap 实证：public interface ... extends OnBackInvokedCallback），
+        // 所以是 object : OnBackAnimationCallback { }，带括号会报 "This type does not have a constructor"
+        val cb = object : OnBackAnimationCallback {
+            override fun onBackStarted(backEvent: BackEvent) {
+                swipeEdge = backEvent.swipeEdge
+            }
+
+            override fun onBackInvoked() {
+                val fromRight = swipeEdge == BackEvent.EDGE_RIGHT
+                val fromLeft = swipeEdge == BackEvent.EDGE_LEFT
+                swipeEdge = 0
+                if (fromRight && nav.current == Screen.Home && !drawerState.isOpen) {
+                    // 右滑回来的返回手势 = 开常用功能面板（面板已经开着就保持开着）
+                    // 同样要推进度，否则标志位变了但面板还是 0 进度，等于没开
+                    if (!quickPanelOpen) {
+                        quickPanelOpen = true
+                        scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
+                    }
+                } else if (fromLeft && nav.current == Screen.Home && !drawerState.isOpen) {
+                    // 左缘滑回来 = 拉出左侧会话抽屉，而不是把 App 退到桌面。
+                    // 左边本来就是抽屉的地盘，从边缘往里滑应该是打开抽屉。
+                    scope.launch { drawerState.open() }
+                } else {
+                    // 其余情况交回 Compose 的返回链
+                    try {
+                        act.onBackPressedDispatcher.onBackPressed()
+                    } catch (_: IllegalStateException) {
+                        act.finish()
                     }
                 }
             }
+
+            override fun onBackCancelled() {
+                swipeEdge = 0
+            }
+        }
+        act.onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        onDispose { act.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }
+    }
+
+    /*
+     * 收藏夹里点一下之后的动作：跳页或当场执行。
+     * 面板先收再动导航，免得退出动画和页面切换动画叠在一起。
+     */
+    fun runFeatureAction(action: FeatureAction) {
+        quickPanelOpen = false
+        scope.launch { animatePanelProgress(panelProgress, 0f, 160) }
+        when (action) {
+            is FeatureAction.OpenSettings -> state.shell.navIntent = NavIntent(Screen.Settings, action.section)
+            FeatureAction.OpenTools -> state.shell.navIntent = NavIntent(Screen.Tools)
+            FeatureAction.OpenHub -> state.shell.navIntent = NavIntent(Screen.Hub)
+            is FeatureAction.OpenSub -> state.shell.navIntent = NavIntent(Screen.Sub(action.id))
+            is FeatureAction.Run -> when (action.kind) {
+                FeatureRun.CompressContext -> state.compressNow()
+                FeatureRun.NewChat -> state.newSession()
+                FeatureRun.EphemeralChat -> state.newEphemeralSession()
+            }
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        // 手势只在主屏且键盘收起时生效：设置/中枢页里左滑返回不应误拉出抽屉，输入时也一样。
+        // 面板开着的时候把抽屉手势也关掉：否则在面板上往右拖，左抽屉会被一起带出来
+        gesturesEnabled = nav.current == Screen.Home && !state.shell.keyboardOpen && !quickPanelOpen,
+        drawerContent = {
+            SessionDrawer(
+                state = state,
+                onClose = { scope.launch { drawerState.close() } },
+                onOpenHub = { state.shell.navIntent = NavIntent(Screen.Hub) },
+                onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
+                onOpenManager = { state.shell.navIntent = NavIntent(Screen.Sessions) },
+            )
         },
-    ) { pad ->
+    ) {
         Box(
             Modifier
                 .fillMaxSize()
-                .padding(pad)
-                .background(Bg),
+                .background(Bg)
+                // 右缘往左滑 → 打开常用功能面板。只在主屏、键盘收起、抽屉没开时生效，
+                // 否则会和左侧抽屉手势、二级页的返回手势打架。
+                .panelSwipe(
+                    enabled = nav.current == Screen.Home && !state.shell.keyboardOpen &&
+                        !drawerState.isOpen && !quickPanelOpen,
+                    progress = panelProgress,
+                    scope = scope,
+                    onEdgeDown = { rightEdgeDownAt.set(SystemClock.uptimeMillis()) },
+                    onOpened = {
+                        quickPanelOpen = true
+                        rightPanelOpenedAt.set(SystemClock.uptimeMillis())
+                    },
+                    onClosed = { quickPanelOpen = false },
+                ),
         ) {
             /*
-             * tab 切换加淡入淡出。
+             * 页面切换：不透明滑入滑出（260ms），不用 Crossfade。
              *
-             * 之前是 when 直切，页面在下一帧就整个换掉——用户点底部图标时
-             * 画面是「跳」过去的，没有"我正在切到另一页"的过渡感。
-             *
-             * 用 Crossfade 而不是 AnimatedContent：这里只需要透明度过渡，
-             * AnimatedContent 会额外做 sizeTransform 和 contentTransform，
-             * 对 fillMaxSize 的整页来说那些计算都是白开销。
-             *
-             * 时长 180ms：再长（250ms+）连续点 tab 会觉得钝，
-             * 再短（120ms-）就看不出过渡了。曲线用标准减速，收尾稳。
+             * Crossfade 是两页同时 alpha 混合：管理中心搜索框是白色胶囊带阴影，
+             * 半透明阶段下层页面的行文字透上来、阴影又压暗四周，进二级页和
+             * 返回时搜索框四周都黑一下（真机反馈）。改成 iOS 式推拉：新页
+             * 全不透明从右滑入盖住旧页（旧页轻微视差左移），返回时旧页从
+             * 右滑出露出下层——全程没有半透明叠加，黑晕消失。
+             * 方向按页面层级判断：层级变深=推入，变浅=返回。
+             * 每页外层包不透明 Bg 底，页面自身透明区也不透出下层。
              */
-            Crossfade(
-                targetState = tab,
-                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-                label = "tabSwitch",
+            AnimatedContent(
+                targetState = nav.current,
+                transitionSpec = {
+                    // 方向按页面层级判（不读栈深状态，免得动画中途重组翻转方向）
+                    fun rank(s: Screen): Int = when (s) {
+                        Screen.Home -> 0
+                        Screen.Hub, Screen.Settings, Screen.Sessions -> 1
+                        is Screen.SettingsSection, is Screen.Review -> 2
+                        // 工具类页已并入管理中心一级之下：分区页二级，mcp:<id> 清单三级
+                        is Screen.ToolsSection -> if (s.id.startsWith("mcp:")) 3 else 2
+                        Screen.Tools -> 1
+                        is Screen.Editor, is Screen.Sub -> 3
+                    }
+                    val spec = tween<androidx.compose.ui.unit.IntOffset>(
+                        durationMillis = 260, easing = FastOutSlowInEasing,
+                    )
+                    if (rank(targetState) > rank(initialState)) {
+                        (slideInHorizontally(spec) { it } togetherWith
+                            slideOutHorizontally(spec) { -it / 5 })
+                            .apply { targetContentZIndex = 1f }
+                    } else {
+                        (slideInHorizontally(spec) { -it / 5 } togetherWith
+                            slideOutHorizontally(spec) { it })
+                            .apply { targetContentZIndex = -1f }
+                    }
+                },
+                label = "screenSwitch",
             ) { current ->
+              Box(Modifier.fillMaxSize().background(Bg)) {
                 when (current) {
-                    0 -> ChatScreen(state)
-                    1 -> TerminalScreen(state)
-                    2 -> ToolsScreen(state, onOpenTab = { navTo(it) })
-                    4 -> ScriptsScreen(state, onBack = { navBack() })
-                    5 -> CharactersScreen(state, onBack = { navBack() })
-                    6 -> FilesScreen(state, onBack = { navBack() })
-                    7 -> VirtualDisplayScreen(state, onBack = { navBack() })
-                    else -> SettingsScreen(state)
+                    Screen.Home -> ChatScreen(
+                        state,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenMemory = { nav.open(Screen.Editor("memory", "")) },
+                    )
+                    Screen.Hub -> HubScreen(state, onBack = { nav.back() })
+                    // 管理中心一级（含原工具与能力 8 项 + 全部工具清单，中间层已取消）
+                    Screen.Settings, Screen.Tools -> SettingsScreen(
+                        state,
+                        onOpenTool = { id ->
+                            when (id) {
+                                "tool-script" -> nav.open(Screen.Sub(4))
+                                "tool-character" -> nav.open(Screen.Sub(5))
+                                "tool-file" -> nav.open(Screen.Sub(6))
+                                else -> nav.open(Screen.ToolsSection(id.removePrefix("tool-")))
+                            }
+                        },
+                        onOpenSection = { id -> nav.open(Screen.SettingsSection(id)) },
+                        onBack = { nav.back() },
+                    )
+                    is Screen.SettingsSection -> SettingsSectionPage(
+                        state,
+                        sectionId = current.id,
+                        onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
+                        onBack = { nav.back() },
+                    )
+                    // 工具三级页（批 3）：分区内容整页，mcp:<id> 为单服务工具清单四级页
+                    is Screen.ToolsSection -> ToolsScreen(
+                        state,
+                        section = current.id,
+                        onOpenSection = { id -> nav.open(Screen.ToolsSection(id)) },
+                        onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
+                        onBack = { nav.back() },
+                        onOpenTab = { id -> nav.open(Screen.Sub(id)) },
+                    )
+                    // 编辑页（批 2 管理中心六页 + 批 4 工具页五页，kind 分发见 EditorPage）
+                    is Screen.Editor -> EditorPage(
+                        state,
+                        kind = current.kind,
+                        targetId = current.targetId,
+                        onBack = { nav.back() },
+                    )
+                    Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
+                    is Screen.Sub -> when (current.id) {
+                        4 -> ScriptsScreen(state, onBack = { nav.back() })
+                        5 -> CharactersScreen(state, onBack = { nav.back() })
+                        6 -> FilesScreen(state, onBack = { nav.back() })
+                        7 -> VirtualDisplayScreen(state, onBack = { nav.back() })
+                        8 -> TerminalScreen(state, onBack = { nav.back() })
+                        else -> ChatScreen(
+                            state,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenMemory = { nav.open(Screen.Editor("memory", "")) },
+                        )
+                    }
+                    is Screen.Review -> TaskReviewScreen(state, onBack = { nav.back() })
                 }
+              }
             }
+
+            /*
+             * 右侧「常用功能」面板：右缘往左滑滑出。
+             *
+             * 为什么叠在抽屉之上而不是抽屉里：抽屉管「有哪些会话」，
+             * 这块管「现在最常做的几件事」，两件事不该混在一张列表里。
+             * 面板只挂在主屏：二级页右滑应该是返回，不是开面板。
+             */
+            QuickPanel(
+                state = state,
+                progress = panelProgress,
+                scope = scope,
+                onClose = {
+                    quickPanelOpen = false
+                    scope.launch { animatePanelProgress(panelProgress, 0f, 256) }
+                },
+                onClosed = { quickPanelOpen = false },
+            )
         }
     }
 
     // 挂在根级：不管用户当前停在哪一页，审批请求都必须立刻可见，
     // 否则 Agent 会静默卡在 await() 上，看起来像「没反应」。
+    // 备份 SAF launcher 常驻根级：进了备份二级页一级列表已销毁，launcher 不能挂页面里
+    SettingsSafHost(state)
+    // 技能导入 SAF launcher 同样常驻根级：技能三级页销毁时导入回调写 host 不丢
+    ToolsSafHost(state)
     ApprovalDialog(state)
-    AskDialog(state)
-
+    // 文档全屏阅读 + 批注浮层（P3）：挂根级，任何页都能打开
+    state.shell.docRequest?.let { req ->
+        DocReader(state, req) { state.shell.docRequest = null }
+    }
+    // ask_user 的提问卡片不在这里：它已经搬进对话页的流内（消息流下方、输入框上方）。
     // 更新公告：升级/首次安装后进 App 弹一次，看过即记版本号，同版本不再弹。
-    // 同样挂根级——挂在对话页会随切页丢掉，挂设置页则用户根本发现不了。
     UpdateAnnounceDialog(state)
+}
+
+/**
+ * 把屏幕左右两条边从系统返回手势里划出来，交给 App 自己用。
+ *
+ * 主页上：左边归会话抽屉、右边归常用功能面板——两边都跟手拖动，方向完全对称。
+ * 二级页上：不划，系统返回手势照旧，从任意一条边往里滑都是返回。
+ *
+ * 不做这一步，手指落在系统手势区（左右各约 24dp）会被系统直接判成「返回」，
+ * App 连 down 事件都收不到：右边缘的表现是"怎么滑都没反应"；
+ * 左边缘更糟——想拉出会话抽屉，结果 App 被退到桌面。
+ */
+private fun Activity.claimEdgeGestures(
+    claimLeft: Boolean,
+    claimRight: Boolean,
+    widthDp: Int = 26,
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+    val dv = window.decorView
+    val applyRect = {
+        val w = dv.width
+        val h = dv.height
+        if (w > 0 && h > 0) {
+            val px = (widthDp * dv.resources.displayMetrics.density).toInt()
+            val rects = ArrayList<Rect>(2)
+            if (claimLeft) rects.add(Rect(0, 0, px, h))
+            if (claimRight) rects.add(Rect(w - px, 0, w, h))
+            dv.systemGestureExclusionRects = rects
+        }
+    }
+    applyRect()
+    // 首帧 decorView 可能还没量出宽高，补一次
+    dv.post { applyRect() }
 }

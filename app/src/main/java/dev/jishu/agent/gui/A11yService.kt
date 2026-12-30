@@ -370,7 +370,11 @@ class A11yService : AccessibilityService() {
         ).let { if (it) "已长按 ($x,$y) ${ms}ms" else "手势注入失败" }
     }
 
-    /** 启动应用：优先用 launch intent，退化为 monkey（monkey 在部分 ROM 被禁，故优先前者） */
+    /**
+     * 启动应用：只用 launch intent。
+     * 这里不走 monkey 兜底——实测 `monkey -p X -c LAUNCHER 1` 注入的事件会让 WindowManager
+     * 认为用户旋转了屏幕，系统随之把 accelerometer_rotation 写成 1（自动旋转被打开）。
+     */
     fun launchApp(pkg: String): String {
         val pm = packageManager
         val intent = pm.getLaunchIntentForPackage(pkg)

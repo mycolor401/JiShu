@@ -58,6 +58,120 @@ fun toolRunRanges(roles: List<Role>): List<IntRange> {
 }
 
 /**
+ * 把一轮的过程切成「步」：一步 = 一条消息 + 它后面紧跟的连续 TOOL。
+ *
+ * 为什么需要它：助手每迭代一次就产出一条消息（可能带思考）加一批工具结果，
+ * 界面上要按「步」聚合才能折叠——按消息条数切会把同一步的思考与工具拆到两处。
+ *
+ * 不变量：返回的区间按序、无重叠、并集覆盖 [0, size)；空输入返回空表。
+ */
+fun stepRanges(roles: List<Role>): List<IntRange> {
+    val out = ArrayList<IntRange>()
+    var i = 0
+    while (i < roles.size) {
+        var j = i + 1
+        // 本步吃掉后面紧跟的所有工具结果（并行批次会有多条）
+        while (j < roles.size && roles[j] == Role.TOOL) j++
+        out.add(i until j)
+        i = j
+    }
+    return out
+}
+
+/**
+ * 过程区的一段：要么是一张折叠卡（覆盖若干步），要么是一步平铺。
+ *
+ * 为什么要分段而不是像以前那样「折前 N 步、剩下平铺」：
+ * 用户要求**带正文的助手消息一律不收**（那是「关键信息」）。正文消息夹在过程中间时
+ * （很常见：说一句进展 → 再跑一批工具），只能按连续的「无正文步」成段折叠，
+ * 否则折叠卡会把中间那段正文也吞进去，或者出现「卡里装着后发生的步、正文却排在卡前面」
+ * 的时序错乱。
+ */
+sealed class ProcSegment {
+    /** 折叠卡：过程下标 [start, end)，共 [steps] 步 */
+    data class Folded(val start: Int, val end: Int, val steps: Int) : ProcSegment()
+    /** 平铺的一步：过程下标 [start, end) */
+    data class Flat(val start: Int, val end: Int) : ProcSegment()
+}
+
+/**
+ * 排布过程区：哪些步折进卡片、哪些步平铺。
+ *
+ * 规则（纯函数，可单测）：
+ *  1. **带正文的步永不折叠**——正文是模型说的话，用户要能直接读到；
+ *  2. 连续的「无正文步」（只有思考 + 工具）成段处理：段内 ≥ [minFold] 步才折，
+ *     且**留最后一步平铺**，让「正在发生的那步」始终看得见；
+ *  3. 段内不足 [minFold] 步则整段平铺——卡片标题行本身就有 ~40dp，
+ *     为省一两行套一层卡反而多一次点击。
+ *
+ * @param steps 步区间（来自 [stepRanges]），按序、无重叠、覆盖全部下标
+ * @param stepHasText 与 [steps] 等长：该步里是否有带正文的助手消息
+ */
+fun planProcess(
+    steps: List<IntRange>,
+    stepHasText: List<Boolean>,
+    minFold: Int = 3,
+): List<ProcSegment> {
+    require(steps.size == stepHasText.size) { "steps 与 stepHasText 长度必须一致" }
+    val out = ArrayList<ProcSegment>()
+    var i = 0
+    while (i < steps.size) {
+        if (stepHasText[i]) {
+            val r = steps[i]
+            out.add(ProcSegment.Flat(r.first, r.last + 1))
+            i++
+            continue
+        }
+        // 收集一段连续的无正文步
+        var j = i
+        while (j < steps.size && !stepHasText[j]) j++
+        val run = j - i
+        if (run >= minFold) {
+            // 折前 run-1 步，最后一步平铺
+            val foldedLast = steps[j - 2]
+            out.add(ProcSegment.Folded(steps[i].first, foldedLast.last + 1, run - 1))
+            val tail = steps[j - 1]
+            out.add(ProcSegment.Flat(tail.first, tail.last + 1))
+        } else {
+            for (k in i until j) {
+                val r = steps[k]
+                out.add(ProcSegment.Flat(r.first, r.last + 1))
+            }
+        }
+        i = j
+    }
+    return out
+}
+
+/**
+ * 折叠卡的标题行（纯逻辑，可单测）。
+ *
+ * 几处取舍都是被实测数据逼出来的：
+ *  - **耗时 = 思考耗时 + 工具耗时**。原先只累加工具耗时，于是卡片上写着「0.9s」、
+ *    点开每一步都是十几秒——4 次思考的四十多秒全被漏掉，数字明显对不上；
+ *  - 「思考 N」只在 N 与步数不等时才写：一步一次思考是常态，写出来就是同一个数字
+ *    重复两遍（「4 步 · 思考 4」）；
+ *  - 耗时排在数量前面：它是最想看的数字，放最后会被省略号切掉；
+ *  - 失败数只在真的有失败时附在末尾。
+ */
+fun processSummaryTitle(
+    steps: Int,
+    thinkCount: Int,
+    toolCount: Int,
+    failCount: Int,
+    spentMs: Long,
+    running: Boolean = false,
+): String = buildString {
+    append(if (running) "工作中" else "过程")
+    if (steps > 0) append(" · $steps 步")
+    if (spentMs > 0) append(" · ").append(formatSpentMs(spentMs))
+    // 思考数与步数不同才有信息量（不同 = 有步没思考，或有步思考了两次）
+    if (thinkCount > 0 && thinkCount != steps) append(" · 思考 $thinkCount")
+    if (toolCount > 0) append(" · 工具 $toolCount")
+    if (failCount > 0) append(" · $failCount 失败")
+}
+
+/**
  * 「重新编辑」时这条提问在数据库里是第几条 USER 消息（0 起）。
  * 界面允许改任意一条历史提问，落库必须按同一口径定位锚点，
  * 否则内存删干净了、DB 还留着旧内容，重发后历史会重复。

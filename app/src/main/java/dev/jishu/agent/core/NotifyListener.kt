@@ -34,16 +34,22 @@ class NotifyListener : NotificationListenerService() {
             packageManager.getApplicationLabel(ai).toString()
         }.getOrDefault(s.packageName)
 
-        NotifyBus.add(
-            NotifyBus.N(
-                pkg = s.packageName,
-                app = app,
-                title = title,
-                text = text,
-                ts = if (s.postTime > 0) s.postTime else System.currentTimeMillis(),
-                ongoing = s.isOngoing,
-            )
+        // 变量名不能用 n：上面 s.notification 已占用，同名会编译冲突
+        val entry = NotifyBus.N(
+            pkg = s.packageName,
+            app = app,
+            title = title,
+            text = text,
+            ts = if (s.postTime > 0) s.postTime else System.currentTimeMillis(),
+            ongoing = s.isOngoing,
         )
+        NotifyBus.add(entry)
+        // 场景自动化：通知触发型规则在这里分发。fireAsync 内部只做匹配判断，
+        // 命中才起前台服务，不命中零成本；异常绝不能影响通知缓存本身。
+        // 常驻通知（音乐进度/下载）不触发：它们每秒更新，会把规则打成筛子。
+        if (!entry.ongoing) {
+            runCatching { dev.jishu.agent.runtime.RuleEngine.onNotification(this, entry) }
+        }
     }
 
     override fun onListenerConnected() {

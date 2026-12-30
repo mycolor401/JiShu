@@ -100,6 +100,30 @@ object Updater {
     fun isNewer(remote: RemoteRelease, localCode: Int): Boolean =
         remote.code > 0 && localCode > 0 && remote.code > localCode
 
+    /** 发布信息的缓存有效期（毫秒）。 */
+    const val RELEASE_CACHE_TTL_MS: Long = 60_000L
+
+    /**
+     * 要不要重新拉一次发布信息。
+     *
+     * 出过的事故：`UpdateCenter` 把拉到的发布信息**永久**缓存（进程不重启就一直留着），
+     * 而「在线更新」按钮调 `check()` 时没传 force。于是装完 1406 后点过一次，
+     * 缓存里就钉着「最新 = 1406」；之后 1407 发出来，再点按钮命中缓存直接返回
+     * 「已是最新版本」——连网络请求都不发，看着就是「点了啥都没发生」。
+     *
+     * 所以两条路都不允许再走回老逻辑：
+     *  1. 用户手动点（force）→ 必查；
+     *  2. 自动/程序化调用 → 缓存只在 [ttlMs] 内算数，过期就重查。
+     *
+     * @param cacheAgeMs 距上次成功检查的毫秒数；负值（时钟回拨/未检查）按过期处理
+     */
+    fun shouldRefetch(
+        hasCache: Boolean,
+        cacheAgeMs: Long,
+        force: Boolean = false,
+        ttlMs: Long = RELEASE_CACHE_TTL_MS,
+    ): Boolean = force || !hasCache || cacheAgeMs < 0 || cacheAgeMs >= ttlMs
+
     /**
      * 把 GitHub release 的 Markdown 正文解析成分组公告。
      *
@@ -193,7 +217,8 @@ object Updater {
             if (resp == null) { lastMsg = "网络不通"; continue }
             resp.use {
                 if (!it.isSuccessful) { lastMsg = "服务器返回 HTTP ${it.code}"; return@use }
-                val text = it.body?.string().orEmpty()
+                // 有上限地读（见 BodyLimit）：body.string() 会把整份响应吃进内存
+                val text = BodyLimit.readResponse(it).text
                 val rel = parseRelease(text)
                 if (rel != null) return rel
                 lastMsg = "返回内容里没有发布信息"
@@ -234,9 +259,25 @@ object Updater {
     }
 
     /**
+     * 当前在跑的下载连接。
+     *
+     * 只置 `cancelled` 标记位是不够的：线程可能正阻塞在 `input.read(buf)` 上
+     * （Http.download 的 readTimeout 是 60 秒），那一整段时间里「取消下载」点了
+     * 也不会有任何反应。把 Call 存下来，[abortDownload] 一 cancel 就能立刻让 read 抛异常。
+     */
+    @Volatile
+    private var currentCall: okhttp3.Call? = null
+
+    /** 立刻掐断正在进行的下载连接。调用方先置自己的 cancelled 标记，再调这个。 */
+    fun abortDownload() {
+        runCatching { currentCall?.cancel() }
+    }
+
+    /**
      * 下载 APK 到 [dest]，带镜像测速、进度回调、大小与 sha256 校验。
      *
-     * @param cancelled 由调用方持有：置 true 即中止（删掉 .part，不留垃圾）
+     * @param cancelled 由调用方持有：置 true 即中止（删掉 .part，不留垃圾）；
+     *                  想「立刻」中止还要配合 [abortDownload]
      * @param onProgress 百分比 0..100 + 人类可读细节（含实时速度）
      */
     fun downloadApk(
@@ -250,11 +291,15 @@ object Updater {
         if (parent != null && !parent.exists()) parent.mkdirs()
         val tmp = File(dest.parentFile, dest.name + ".part")
 
-        // 按实测首段速度排序：慢镜像不浪费时间先跑一遍
+        // 测速也逐段检查取消：两个候选地址各探 8 秒，用户点了取消不该再等下一个
         val ranked = candidates(asset.url)
-            .map { it to probe(it) }
+            .map {
+                if (cancelled.get()) return@map (it to Long.MAX_VALUE)
+                it to probe(it)
+            }
             .sortedBy { it.second }
             .map { it.first }
+        if (cancelled.get()) return Outcome(false, "已取消")
 
         var lastMsg = ""
         for ((i, u) in ranked.withIndex()) {
@@ -263,6 +308,9 @@ object Updater {
             val r = downloadOnce(u, tmp, dest, asset, cancelled, onProgress)
             if (r.ok) return r
             lastMsg = r.message
+            // 用户点了取消就别再切下一个地址重来一遍（旧代码只查循环头，
+            // 但本轮已经因为取消中断、lastMsg 会变成取消文案，语义上要立刻收手）
+            if (cancelled.get()) return Outcome(false, "已取消")
         }
         return Outcome(false, lastMsg.ifBlank { "下载失败：所有地址都不通" })
     }
@@ -277,7 +325,10 @@ object Updater {
     ): Outcome {
         val t0 = System.currentTimeMillis()
         return try {
-            Http.download.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+            val call = Http.download.newCall(Request.Builder().url(url).build())
+            // 挂上当前连接：abortDownload() 靠它把阻塞中的 read 立刻掐断（否则要等 60s 读超时）
+            currentCall = call
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return Outcome(false, "下载失败：HTTP ${resp.code}")
                 val body = resp.body ?: return Outcome(false, "下载失败：响应为空")
                 val len = body.contentLength()
@@ -346,7 +397,12 @@ object Updater {
             }
         } catch (e: Exception) {
             tmp.delete()
-            Outcome(false, "下载异常：${e.message ?: e.javaClass.simpleName}")
+            // 用户点取消时连接被掐断，read 抛的是 IOException("Canceled")——
+            // 那不是「下载异常」，得报回「已取消」，否则界面显示一句看不懂的英文。
+            if (cancelled.get()) Outcome(false, "已取消")
+            else Outcome(false, "下载异常：${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            currentCall = null
         }
     }
 

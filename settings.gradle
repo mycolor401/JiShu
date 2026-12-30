@@ -1,32 +1,28 @@
-// 仓库顺序：国内镜像优先 → 官方源兜底。
-// 为什么镜像在前：dl.google.com / repo.maven.apache.org 在部分网络环境下
-// 会 "Temporary failure in name resolution" 或 Read timed out，AGP 那一大批
-// jar 全部下载失败时，构建在配置阶段就死了、连错误都看不清。
-// 阿里云镜像走 IPv4，实测稳定；官方源留在最后，镜像缺某个 artifact 时仍能兜住。
-//
-// 【别在 pluginManagement 之前写任何语句】Gradle 强制要求 pluginManagement 是
-// 脚本里的第一个语句（注释不算），提前放 `def` 会直接报
-// "The pluginManagement {} block must appear before any other statements"。
-// 所以本地离线仓的存在性判断只能内联到每个 repositories 里，别提成顶部变量。
+// 仓库顺序：本地 /opt/maven-repo（离线预置）→ 官方源 → 阿里云镜像兜底。
+// 官方优先：CI 海外 runner 直连官方最稳，阿里云 502 会让 Gradle 禁用该仓拖垮解析（#68 实证）；
+// 本机容器官方不通时自动落到阿里云。
+// 为什么不用 google()/mavenCentral() 打头：dl.google.com 在本机容器内频繁
+// "Temporary failure in name resolution" / Read timed out，AGP 那一大批 jar
+// 全部下载失败，构建在配置阶段就死了。阿里云镜像走 IPv4，实测稳定。
+// 官方源留在最后：镜像缺某个 artifact 时仍能兜住，不至于直接失败。
 pluginManagement {
     repositories {
-        // 本地离线仓只在「手机本地自举构建」环境里存在，没有就跳过而不是报错
-        if (new File('/opt/maven-repo').isDirectory()) { maven { url '/opt/maven-repo' } }
+        maven { url '/opt/maven-repo' }
+        google()
+        mavenCentral()
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/public' }
         maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-        google()
-        mavenCentral()
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        if (new File('/opt/maven-repo').isDirectory()) { maven { url '/opt/maven-repo' } }
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/public' }
+        maven { url '/opt/maven-repo' }
         google()
         mavenCentral()
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
     }
 }
 rootProject.name = "JiShu"

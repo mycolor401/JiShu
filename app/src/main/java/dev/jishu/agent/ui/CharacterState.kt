@@ -13,7 +13,11 @@ import dev.jishu.agent.core.Prefs
  * 这也是这里保留完整方法而不是只留裸字段的理由：任何一处只改内存不改盘，
  * 重启后用户的编辑就没了。
  */
-class CharacterState(private val prefs: Prefs) {
+class CharacterState(
+    private val prefs: Prefs,
+    /** 迁移时把会话绑定改指向新角色 id（原 AppState 直调 repo.rebindCharacter，拆分第二轮第 3 步改为回调注入）。 */
+    private val rebindSessionCharacter: (String, String) -> Unit = { _, _ -> },
+) {
 
     /* ---------------- 角色卡 ---------------- */
 
@@ -110,4 +114,68 @@ class CharacterState(private val prefs: Prefs) {
         characters = list
         prefs.charactersJson = CharacterCard.listToJson(list)
     }
+
+    /* ---------------- 拆分第二轮第 3 步搬入：迁移与单卡导入导出 ---------------- */
+
+    /**
+     * 旧内置预设合并迁移：把早期 6 个硬编码预设换成对应的专家条目。
+     *
+     * 为什么不能直接删：老用户可能已经把它设成会话角色、或调过启用/委派开关。
+     * 所以先把开关与绑定关系搬到新 id 上，再删旧条目；新条目不存在（用户自己删过专家）
+     * 就整体跳过，绝不凭空删掉用户还在用的角色。
+     *
+     * 幂等：迁完旧 id 就不在库里了，重复调用什么都不做。
+     */
+    fun migrateLegacyPresets() {
+        val list = CharacterCard.listFromJson(prefs.charactersJson).toMutableList()
+        val byId = list.associateBy { it.id }
+        var changed = false
+
+        LEGACY_PRESET_ALIASES.forEach { (legacyId, expertId) ->
+            val legacy = byId[legacyId] ?: return@forEach
+            val expert = byId[expertId]
+            if (expert == null) {
+                // 对应专家不在库里（用户删过），保留旧条目，用户自己决定
+                return@forEach
+            }
+            // 开关：用户在旧条目上的选择优先（旧条目是用户实际在用的那个）
+            val merged = expert.copy(
+                enabled = expert.enabled || legacy.enabled,
+                delegatable = expert.delegatable || legacy.delegatable,
+                // 会话绑定稍后统一改指向新 id，这里只搬开关
+            )
+            val idx = list.indexOfFirst { it.id == expertId }
+            list[idx] = merged
+            list.removeAll { it.id == legacyId }
+            changed = true
+
+            // 绑定关系改指向新 id：全局选用、会话
+            if (prefs.activeCharacterId == legacyId) prefs.activeCharacterId = expertId
+            runCatching { rebindSessionCharacter(legacyId, expertId) }
+        }
+
+        if (changed) {
+            replaceCharacters(list)
+            rebindActiveCharacter(prefs.activeCharacterId)
+        }
+    }
+
+    /** 导入单张角色卡：PNG 字节（SillyTavern 标准 tEXt chara 块） */
+    fun importCardBytes(bytes: ByteArray): CharacterCard? {
+        val c = CharacterCardIO.readPngCard(bytes) ?: return null
+        val fresh = c.copy(id = java.util.UUID.randomUUID().toString())
+        saveCharacter(fresh)
+        return fresh
+    }
+
+    /** 导入单张角色卡：JSON 文本 */
+    fun importCardJson(text: String): CharacterCard? {
+        val c = CharacterCard.fromJson(text.trim()) ?: return null
+        val fresh = c.copy(id = java.util.UUID.randomUUID().toString())
+        saveCharacter(fresh)
+        return fresh
+    }
+
+    /** 导出角色卡为 PNG 字节（内嵌 chara 数据） */
+    fun exportCardPng(card: CharacterCard): ByteArray? = CharacterCardIO.writePngCard(card)
 }

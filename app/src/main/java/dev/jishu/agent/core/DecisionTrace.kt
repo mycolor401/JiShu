@@ -55,15 +55,42 @@ object DecisionTrace {
         autoApproveLevel: Int,
         alwaysAllowed: Boolean,
         sessionAllowed: Boolean,
+        /** 命令前缀白名单（永久）命中：只放行这一条命令前缀，不是整个工具 */
+        prefixAllowed: Boolean = false,
+        /** 命令前缀白名单（本会话）命中 */
+        prefixSessionAllowed: Boolean = false,
+        /** 整条命令白名单（永久）命中：逐字相同才命中（复合命令的授权粒度） */
+        fullAllowed: Boolean = false,
+        /** 整条命令白名单（本会话）命中 */
+        fullSessionAllowed: Boolean = false,
     ): Decision {
+        /*
+         * 工具级白名单要过 [ApprovalPolicy.allowToolLevelGrant] 这道门：
+         * 高危 shell 的裸 key（sh#HIGH）1432 起已经不算数了。
+         *
+         * 这里必须**直接调同一个函数**，不能由调用方传一个「被允许了没」的布尔进来 ——
+         * 调用方传的是 `prefs.alwaysAllow.contains(key)`，那条历史遗留的 sh#HIGH 条目
+         * 会得到 true，日志就会写成 allow，而真实行为是弹窗。日志和行为背离比不记还坏。
+         */
+        val toolLevelOk = ApprovalPolicy.allowToolLevelGrant(toolName, risk)
         val (verdict, reason) = when {
             // 只读工具从不打扰用户
             risk == Risk.LOW -> "allow" to "LOW_READONLY"
             // 中风险按档位放行
             risk == Risk.MEDIUM && autoApproveLevel >= 1 -> "allow" to "MEDIUM_AUTO_LEVEL"
             // HIGH 永不因档位放行，只有显式白名单能豁免
-            alwaysAllowed -> "allow" to "ALWAYS_WHITELIST"
-            sessionAllowed -> "allow" to "SESSION_ALLOWED"
+            toolLevelOk && alwaysAllowed -> "allow" to "ALWAYS_WHITELIST"
+            toolLevelOk && sessionAllowed -> "allow" to "SESSION_ALLOWED"
+            // 历史遗留的 sh#HIGH 这类「工具级授权但不被认可」的条目：单独给个理由 token，
+            // 这样事后看日志能一眼看出「不是没配白名单，而是这个白名单对高危 shell 无效」
+            !toolLevelOk && (alwaysAllowed || sessionAllowed) ->
+                "ask" to if (risk == Risk.HIGH) "HIGH_TOOL_GRANT_BLOCKED" else "HIGH_NOT_WHITELISTED"
+            // 命令前缀白名单：比整工具放行窄一档，只有同前缀才命中
+            prefixAllowed -> "allow" to "PREFIX_WHITELIST"
+            prefixSessionAllowed -> "allow" to "PREFIX_SESSION_ALLOWED"
+            // 整条命令白名单：比前缀更窄，逐字相同才命中
+            fullAllowed -> "allow" to "FULL_CMD_WHITELIST"
+            fullSessionAllowed -> "allow" to "FULL_CMD_SESSION_ALLOWED"
             risk == Risk.HIGH -> "ask" to "HIGH_NOT_WHITELISTED"
             else -> "ask" to "MEDIUM_NOT_WHITELISTED"
         }
