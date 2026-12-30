@@ -31,6 +31,10 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
+import io.github.suqi8.coui.kmp.basic.InputField
+import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.unit.DpSize
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ThemeController
@@ -116,6 +120,29 @@ fun CouiProbeScreen() {
                         label = "probe",
                         backgroundMode = TextFieldMode.Rectangle,
                         singleLine = true,
+                        maxLines = 1,
+                        minLines = 1,
+                        minHeight = 54.dp,
+                        cornerRadius = 16.dp,
+                        insideMargin = DpSize(14.dp, 10.dp),
+                        colors = TextFieldDefaults.textFieldColors(
+                            labelColor = Color.Gray,
+                            borderColor = Color.Green,
+                            unfocusedBorderColor = Color.LightGray,
+                            errorColor = Color.Red,
+                        ),
+                        showPasswordToggle = true,
+                        isError = false,
+                        cursorBrush = SolidColor(Color.Green),
+                    )
+                    InputField(
+                        query = text,
+                        onQueryChange = { text = it },
+                        onSearch = {},
+                        expanded = false,
+                        onExpandedChange = {},
+                        label = "search",
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     TextButton(text = "Dialog", onClick = { showDialog = true })
                     OverlayDialog(

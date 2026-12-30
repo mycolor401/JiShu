@@ -26,8 +26,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -397,39 +395,33 @@ private fun ScriptEditorDialog(
         },
         text = {
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                JInput(
                     value = name,
-                    onValueChange = { name = it },
+                    onChange = { name = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("脚本名字，如「微信发消息」", color = TextDim, fontSize = 13.sp) },
+                    placeholder = "脚本名字，如「微信发消息」",
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     singleLine = true,
-                    shape = FieldShape,
-                    colors = fieldColors(),
                 )
-                OutlinedTextField(
+                JInput(
                     value = desc,
-                    onValueChange = { desc = it },
+                    onChange = { desc = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    placeholder = { Text("一句话说明（可留空）", color = TextDim, fontSize = 13.sp) },
+                    placeholder = "一句话说明（可留空）",
                     textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
                     singleLine = true,
-                    shape = FieldShape,
-                    colors = fieldColors(),
                 )
-                OutlinedTextField(
+                JInput(
                     value = body,
-                    onValueChange = { body = it; error = "" },
+                    onChange = { body = it; error = "" },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 220.dp),
-                    placeholder = { Text("click_text(\"发送\")", color = TextDim, fontSize = 13.sp) },
+                    placeholder = "click_text(\"发送\")",
                     textStyle = TextStyle(
                         color = TextMain,
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         fontFamily = FontFamily.Monospace,
                     ),
-                    shape = FieldShape,
-                    colors = fieldColors(),
                 )
                 when {
                     error.isNotBlank() -> Text(error, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
@@ -453,14 +445,6 @@ private fun ScriptEditorDialog(
     )
 }
 
-@Composable
-private fun fieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = AccentDeep,
-    unfocusedBorderColor = Line,
-    cursorColor = AccentDeep,
-    focusedContainerColor = CardAlt,
-    unfocusedContainerColor = CardAlt,
-)
 
 private val TEMPLATE = """
 # 打开设置看电池电量示例

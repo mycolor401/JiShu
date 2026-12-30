@@ -44,8 +44,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
@@ -66,7 +64,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -79,6 +76,12 @@ import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.SwitchDefaults
+import io.github.suqi8.coui.kmp.basic.InputField
+import io.github.suqi8.coui.kmp.basic.TextField
+import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
+import io.github.suqi8.coui.kmp.basic.TextFieldMode
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.unit.DpSize
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.ThemeController
@@ -162,6 +165,7 @@ fun JiShuTheme(
             override val density: Float = androidx.compose.ui.platform.LocalDensity.current.density
             override val fontScale: Float = fontScale
         },
+        shape = RoundedCornerShape(999.dp),
     ) {
         MaterialTheme(colorScheme = scheme) {
             COUITheme(controller = couiController) {
@@ -594,6 +598,67 @@ fun JIconButton(
 }
 /* ---------------- 输入 ---------------- */
 
+/**
+ * COUI 迁移批2：内部输入框统一走 COUI TextField（Rectangle 描边式）。
+ * JField 与各页直用处都收编到这里，保签名、调用点零改动。
+ * minHeight 压到 54dp（COUI 默认 62）贴近原 M3 高度，防表单跳高；
+ * label 走框外小字（与 JField 原形态一致），placeholder 作框内提示。
+ */
+@Composable
+fun JInput(
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String = "",
+    placeholder: String = "",
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+    minLines: Int = 1,
+    textStyle: androidx.compose.ui.text.TextStyle =
+        androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = TextMain),
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    password: Boolean = false,
+    mode: TextFieldMode = TextFieldMode.Rectangle,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+) {
+    Column(modifier) {
+        if (label.isNotEmpty()) {
+            Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+        }
+        TextField(
+            value = value,
+            onValueChange = onChange,
+            modifier = Modifier.fillMaxWidth(),
+            backgroundMode = mode,
+            insideMargin = DpSize(14.dp, 10.dp),
+            colors = TextFieldDefaults.textFieldColors(
+                labelColor = TextDim,
+                borderColor = Accent,
+                unfocusedBorderColor = Line,
+                errorColor = Danger,
+            ),
+            cornerRadius = LocalJiShuColors.current.fieldRadius,
+            minHeight = if (mode == TextFieldMode.None) 0.dp else 54.dp,
+            label = placeholder,
+            enabled = enabled,
+            isError = isError,
+            // 密码框用 COUI 自带眼睛切换（批2 新增，原 M3 版无可见切换）
+            showPasswordToggle = password,
+            textStyle = if (textStyle.color == Color.Unspecified)
+                textStyle.copy(color = TextMain) else textStyle,
+            keyboardOptions = keyboardOptions,
+            singleLine = singleLine,
+            maxLines = maxLines,
+            minLines = minLines,
+            visualTransformation = if (password) VisualTransformation.None else visualTransformation,
+            cursorBrush = SolidColor(Accent),
+        )
+    }
+}
+
 @Composable
 fun JField(
     label: String,
@@ -605,39 +670,30 @@ fun JField(
     singleLine: Boolean = true,
     maxLines: Int = 1,
     modifier: Modifier = Modifier,
+    // 原灰填充色参数：COUI Rectangle 无填充，保留签名兼容调用点，不再生效
     fill: Color = CardAlt,
 ) {
-    Column(modifier.fillMaxWidth()) {
-        Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        OutlinedTextField(
-            value = value,
-            // 数字框在入口就过滤：只留数字与 k/m/万 倍率。
-            // 以前不过滤，用户填 "128k"（提示里就是这么写的）能存进 state，
-            // 但保存时 toIntOrNull() 解析失败回落成「自动」，表现为「填了存不住」。
-            // 过滤 + parseCount 两头发力：输入时就拿不到非法字符，保存时又认得倍率。
-            onValueChange = { onChange(if (number) sanitizeCountInput(it) else it) },
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-            placeholder = { Text(placeholder, fontSize = 14.sp, color = TextDim) },
-            singleLine = singleLine,
-            maxLines = maxLines,
-            shape = FieldShape,
-            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = TextMain),
-            visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(
-                keyboardType = if (number) KeyboardType.Number else KeyboardType.Text
-            ),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = fill,
-                unfocusedContainerColor = fill,
-                focusedBorderColor = Color.Transparent,
-                unfocusedBorderColor = Color.Transparent,
-                cursorColor = Accent,
-            ),
-        )
-    }
+    JInput(
+        value = value,
+        // 数字框在入口就过滤：只留数字与 k/m/万 倍率（原逻辑保留）
+        onChange = { onChange(if (number) sanitizeCountInput(it) else it) },
+        modifier = modifier.fillMaxWidth(),
+        label = label,
+        placeholder = placeholder,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        password = password,
+        keyboardOptions = KeyboardOptions(
+            keyboardType = when {
+                password -> KeyboardType.Password
+                number -> KeyboardType.Number
+                else -> KeyboardType.Text
+            }
+        ),
+    )
 }
 
-/** ChatGPT 风格搜索框：无描边、白底胶囊，左侧放大镜、有内容时右侧一键清空。 */
+/** 搜索框：COUI SearchBar 的 InputField 胶囊（40dp，含清除钮）；全量 SearchBar 的展开结果语义不合内联过滤场景，不用。 */
 @Composable
 fun JSearchField(
     value: String,
@@ -645,30 +701,13 @@ fun JSearchField(
     modifier: Modifier = Modifier,
     placeholder: String = "搜索",
 ) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onChange,
-        singleLine = true,
-        placeholder = { Text(placeholder, color = TextDim, fontSize = 14.sp) },
-        leadingIcon = { Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(18.dp)) },
-        trailingIcon = {
-            if (value.isNotEmpty()) {
-                IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp), material = false, backgroundColor = Color.Transparent) {
-                    Icon(Icons.Filled.Close, "清空", tint = TextDim, modifier = Modifier.size(17.dp))
-                }
-            }
-        },
-        shape = RoundedCornerShape(999.dp),
-        textStyle = androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = TextMain),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = Card,
-            unfocusedContainerColor = Card,
-            focusedBorderColor = Color.Transparent,
-            unfocusedBorderColor = Color.Transparent,
-            cursorColor = Accent,
-            focusedTextColor = TextMain,
-            unfocusedTextColor = TextMain,
-        ),
+    InputField(
+        query = value,
+        onQueryChange = onChange,
+        onSearch = {},
+        expanded = false,
+        onExpandedChange = {},
+        label = placeholder,
         modifier = modifier.fillMaxWidth(),
     )
 }

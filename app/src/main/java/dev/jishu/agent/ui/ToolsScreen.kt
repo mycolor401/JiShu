@@ -77,8 +77,6 @@ import dev.jishu.agent.core.McpServerConfig
 import dev.jishu.agent.store.TeamTask
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.AccountTree
@@ -1303,19 +1301,17 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 JHint("每个子 Agent 在独立 git 分支 + worktree 工作，完成后进待审查队列由你逐个合并。")
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = goal, onValueChange = { goal = it }, singleLine = true,
-                    label = { Text("总体目标") },
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentDeep, cursorColor = AccentDeep),
+                JInput(
+                    value = goal, onChange = { goal = it }, singleLine = true,
+                    label = "总体目标",
                 )
                 Spacer(Modifier.height(8.dp))
                 rows.forEachIndexed { i, title ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = title, onValueChange = { rows[i] = it }, singleLine = true,
-                            label = { Text("子任务 ${i + 1} 标题") },
+                        JInput(
+                            value = title, onChange = { rows[i] = it }, singleLine = true,
+                            label = "子任务 ${i + 1} 标题",
                             modifier = Modifier.weight(1f),
-                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AccentDeep, cursorColor = AccentDeep),
                         )
                         if (rows.size > 1) {
                             IconButton(onClick = { rows.removeAt(i) }) {

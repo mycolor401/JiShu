@@ -24,8 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.SwitchDefaults
@@ -315,26 +313,19 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                OutlinedTextField(
+                JInput(
                     value = input,
-                    onValueChange = { input = it },
+                    onChange = { input = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("输入命令，如 ls -la /sdcard", color = TextDim, fontSize = 13.sp) },
+                    placeholder = "输入命令，如 ls -la /sdcard",
                     singleLine = false,
                     maxLines = 4,
-                    shape = FieldShape,
                     textStyle = TextStyle(fontSize = 13.sp, fontFamily = FontFamily.Monospace, color = TextMain),
                     // 回车键只换行（ImeAction.Default + singleLine=false → 键盘右下角为换行键）
                     // 执行命令请点右侧发送按钮
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        // 融进外层白胶囊：输入框自身不要底色和边框
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        cursorColor = Accent,
-                    ),
+                    // 融进外层白胶囊：无装饰模式，不要描边/底色
+                    mode = io.github.suqi8.coui.kmp.basic.TextFieldMode.None,
                 )
                 Box(Modifier.width(10.dp))
                 val enabled = !term.running && input.isNotBlank()

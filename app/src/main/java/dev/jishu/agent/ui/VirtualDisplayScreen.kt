@@ -30,8 +30,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -731,16 +729,12 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                 "不会打断你正在放的歌。"
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
+                            JInput(
                                 value = isoPkg,
-                                onValueChange = { isoPkg = it.trim() },
+                                onChange = { isoPkg = it.trim() },
                                 singleLine = true,
-                                placeholder = { Text("包名，如 com.tencent.mm", fontSize = 13.sp, color = TextDim) },
+                                placeholder = "包名，如 com.tencent.mm",
                                 textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = Accent,
-                                    unfocusedBorderColor = Line,
-                                ),
                                 modifier = Modifier.weight(1f),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -837,16 +831,12 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             title = { Text("选一个应用丢进虚拟屏", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column {
-                    OutlinedTextField(
+                    JInput(
                         value = query,
-                        onValueChange = { query = it },
+                        onChange = { query = it },
                         singleLine = true,
-                        placeholder = { Text("搜应用名或包名", fontSize = 13.sp, color = TextDim) },
+                        placeholder = "搜应用名或包名",
                         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Accent,
-                            unfocusedBorderColor = Line,
-                        ),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))

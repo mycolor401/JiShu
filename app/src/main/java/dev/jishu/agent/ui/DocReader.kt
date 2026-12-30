@@ -26,8 +26,6 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -195,31 +193,23 @@ private fun AnnotationDialog(
         title = { Text("添加批注", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                JInput(
                     value = quote,
-                    onValueChange = { quote = it },
-                    label = { Text("原文引用（可修改）") },
+                    onChange = { quote = it },
+                    label = "原文引用（可修改）",
                     minLines = 2,
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = TextMain.copy(alpha = 0.35f),
-                        cursorColor = Accent,
-                    ),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                JInput(
                     value = note,
-                    onValueChange = { note = it },
-                    label = { Text("你的批注") },
-                    placeholder = { Text("例如：这段数据过期了 / 请展开说明") },
+                    onChange = { note = it },
+                    label = "你的批注",
+                    placeholder = "例如：这段数据过期了 / 请展开说明",
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = TextMain.copy(alpha = 0.35f),
-                        cursorColor = Accent,
-                    ),
                 )
             }
         },

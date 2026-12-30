@@ -27,8 +27,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -260,15 +258,11 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
             shape = CardShape,
             title = { Text("重命名会话", fontSize = 15.sp) },
             text = {
-                OutlinedTextField(
+                JInput(
                     value = renameText,
-                    onValueChange = { renameText = it },
+                    onChange = { renameText = it },
                     singleLine = true,
-                    label = { Text("会话标题") },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentDeep,
-                        cursorColor = AccentDeep,
-                    ),
+                    label = "会话标题",
                 )
             },
             confirmButton = {

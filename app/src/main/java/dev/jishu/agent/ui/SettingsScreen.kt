@@ -8,8 +8,6 @@ import android.widget.Toast
 import dev.jishu.agent.store.BackupManager
 import dev.jishu.agent.store.TeamTask
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
@@ -74,7 +72,6 @@ import androidx.compose.foundation.border
 import androidx.compose.material3.Surface
 import io.github.suqi8.coui.kmp.basic.Switch
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
 import dev.jishu.agent.core.PromptAssets
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
@@ -1506,17 +1503,13 @@ private fun VoiceSettingsSection(
                 }
             }
             Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
+            JInput(
                 value = voiceAsrModel,
-                onValueChange = { voiceAsrModel = it; p.voiceAsrModel = it },
+                onChange = { voiceAsrModel = it; p.voiceAsrModel = it },
                 singleLine = true,
-                label = { Text("转写模型名") },
-                placeholder = { Text("whisper-1") },
+                label = "转写模型名",
+                placeholder = "whisper-1",
                 modifier = Modifier.fillMaxWidth(),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentDeep,
-                    cursorColor = AccentDeep,
-                ),
             )
             JHint("不同服务商模型名可能不同（如 whisper-1 / FunAudioLLM/SenseVoiceSmall），留空按 whisper-1 发送。")
         }
@@ -3271,20 +3264,11 @@ private fun PromptLayersSection(app: AppState) {
             shape = RoundedCornerShape(24.dp),
             title = { Text(layers.firstOrNull { it.name == name }?.title ?: name, fontSize = 15.sp) },
             text = {
-                OutlinedTextField(
+                JInput(
                     value = editText,
-                    onValueChange = { editText = it },
+                    onChange = { editText = it },
                     modifier = Modifier.fillMaxWidth().height(340.dp),
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, lineHeight = 16.sp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = CardAlt,
-                        unfocusedContainerColor = CardAlt,
-                        focusedBorderColor = AccentLine,
-                        unfocusedBorderColor = Line,
-                        focusedTextColor = TextMain,
-                        unfocusedTextColor = TextMain,
-                        cursorColor = AccentDeep,
-                    ),
                 )
             },
             confirmButton = {

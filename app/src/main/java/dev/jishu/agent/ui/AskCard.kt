@@ -12,8 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -201,31 +199,17 @@ internal fun AskCard(
             // ---- 自定义回答：点「其他…」才展开，平时不占地方 ----
             if (q.allowCustom && customOpen) {
                 Spacer(Modifier.height(9.dp))
-                OutlinedTextField(
+                JInput(
                     value = state.approvalState.askCustom,
-                    onValueChange = { state.approvalState.askCustom = it },
+                    onChange = { state.approvalState.askCustom = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = {
-                        Text(
-                            if (q.options.isEmpty()) "输入你的回答" else "或者自己写一个答案",
-                            color = TextDim,
-                            fontSize = 13.sp,
-                        )
-                    },
+                    placeholder = if (q.options.isEmpty()) "输入你的回答" else "或者自己写一个答案",
                     textStyle = androidx.compose.ui.text.TextStyle(
                         color = TextMain,
                         fontSize = 14.sp,
                     ),
                     singleLine = false,
                     maxLines = 3,
-                    shape = RoundedCornerShape(11.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = TextMain.copy(alpha = 0.35f),
-                        unfocusedBorderColor = Line,
-                        cursorColor = Accent,
-                        focusedContainerColor = CardAlt,
-                        unfocusedContainerColor = CardAlt,
-                    ),
                 )
             }
 
