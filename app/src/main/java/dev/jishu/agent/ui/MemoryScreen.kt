@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,16 +41,18 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 记忆宫殿管理弹窗：长期记忆的查看 / 搜索 / 编辑 / 删除 / 导出。
+ * 记忆宫殿管理页（批 4，原 MemoryManagerDialog 整页化）：长期记忆的查看 / 搜索 /
+ * 编辑 / 删除 / 导出。入口两处：工具页「技能与记忆」与对话页顶栏菜单，
+ * 都经 Editor(kind=memory) 压栈，返回逐级弹栈。
  *
- * 为什么是弹窗而不是独立页：记忆是低频管理动作（看一眼、删一条、导个份），
- * 不值得占一个底部 tab；入口在能力页「技能与记忆」卡里，与技能管理同一层级。
+ * 单条编辑不再套一层弹窗：同页切换成表单（页底 删除/取消/保存 等宽，
+ * 有改动返回先确认），删完/存完切回列表。删除仍是两段式确认。
  *
  * 数据口径：直接读 MemoryStore（文件型存储，几十条量级），每次变更 bumpMemoryVersion
  * 让 LaunchedEffect 重读——不做增量同步，文件就是唯一事实源。
  */
 @Composable
-fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
+internal fun MemoryManagerPage(app: AppState, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -61,6 +62,11 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
     var editing by remember { mutableStateOf<MemoryStore.Entry?>(null) }
     var msg by remember { mutableStateOf("") }
     var msgErr by remember { mutableStateOf(false) }
+    // 编辑表单草稿（上提到页面层：dirty 要喂给骨架的返回确认）
+    var editKey by remember { mutableStateOf("") }
+    var editValue by remember { mutableStateOf("") }
+    var editKind by remember { mutableStateOf("other") }
+    var confirmingDelete by remember { mutableStateOf(false) }
 
     // memoryVersion 变化（本页改完 / 别处自动沉淀）都重读
     LaunchedEffect(app.memoryVersion) {
@@ -104,21 +110,74 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
         }
     }
 
-    JAlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "记忆宫殿",
-                    color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Normal,
-                    modifier = Modifier.weight(1f),
-                )
-                JChip("${entries.size} 条", TextSub, CardAlt)
+    val origin = editing
+    // 与 MemoryTool.save 同一套限制，两个入口写出来的数据口径一致
+    val editReady = editKey.trim().length in 2..60 && editValue.trim().length in 4..600
+    val editDirty = origin != null &&
+        (editKey != origin.key || editValue != origin.value || editKind != origin.kind)
+
+    EditorPageScaffold(
+        app = app,
+        title = if (origin == null) "记忆宫殿" else "编辑记忆",
+        subtitle = if (origin == null) "${entries.size} 条" else origin.key,
+        dirty = editDirty,
+        // 编辑态返回 = 切回列表（dirty 时骨架已先弹放弃确认）；列表态返回 = 弹栈
+        onBack = { if (editing != null) editing = null else onBack() },
+        bottomBar = { requestBack ->
+            if (origin == null) {
+                JButton("关闭", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { onBack() }
+                JButton(
+                    "导出", modifier = Modifier.weight(1f), small = true,
+                    enabled = entries.isNotEmpty(),
+                ) {
+                    exportLauncher.launch(
+                        "jishu-memory-${SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())}.json"
+                    )
+                }
+            } else {
+                JButton(
+                    if (confirmingDelete) "确认删除" else "删除",
+                    modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true,
+                ) {
+                    if (!confirmingDelete) {
+                        confirmingDelete = true
+                    } else {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) {
+                                runCatching { app.memory.delete(origin.key) }.getOrDefault(false)
+                            }
+                            msgErr = !ok
+                            msg = if (ok) "已删除「${origin.key}」" else "删除失败"
+                            editing = null
+                            if (ok) app.bumpMemoryVersion()
+                        }
+                    }
+                }
+                JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+                JButton("保存", modifier = Modifier.weight(1f), small = true, enabled = editReady) {
+                    val key = editKey.trim()
+                    val value = editValue.trim()
+                    val kind = editKind
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching {
+                                // 改名 = 先存新再删旧：反过来若 save 失败，旧条目已被删，事实就丢了
+                                // save 现在返回 Entry?：写盘失败会返回 null，不能再当「已保存」
+                                val saved = app.memory.save(key, value, kind, source = origin.source, sid = origin.sid)
+                                if (saved == null) return@runCatching false
+                                if (key != origin.key) app.memory.delete(origin.key)
+                                true
+                            }.getOrDefault(false)
+                        }
+                        msgErr = !ok
+                        msg = if (ok) "已保存「$key」" else "保存失败"
+                        if (ok) { editing = null; app.bumpMemoryVersion() }
+                    }
+                }
             }
         },
-        text = {
+    ) {
+        if (origin == null) {
             Column(Modifier.fillMaxWidth()) {
                 JField("搜索", search, { search = it }, placeholder = "按名字 / 内容 / 类别过滤")
                 Spacer(Modifier.height(8.dp))
@@ -127,14 +186,20 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
                     entries.isEmpty() -> JHint("还没有长期记忆。对话里让我「记住…」，或开启自动沉淀。", maxLines = 2)
                     shown.isEmpty() -> JHint("没有匹配「$search」的记忆")
                     else -> LazyColumn(
-                        Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                        Modifier.fillMaxWidth().heightIn(max = 560.dp),
                         verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         items(shown, key = { it.key }) { e ->
                             MemoryRow(
                                 entry = e,
                                 timeText = fmt.format(Date(e.ts)),
-                                onClick = { editing = e },
+                                onClick = {
+                                    editing = e
+                                    editKey = e.key
+                                    editValue = e.value
+                                    editKind = e.kind
+                                    confirmingDelete = false
+                                },
                             )
                         }
                     }
@@ -143,49 +208,38 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
                     JMonoHint(msg, color = if (msgErr) Danger else AccentDeep, modifier = Modifier.padding(top = 6.dp))
                 }
             }
-        },
-        confirmButton = {
-            JDialogTextButton(
-                onClick = { exportLauncher.launch("jishu-memory-${SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())}.json") },
-                enabled = entries.isNotEmpty(),
-            ) { Text("导出", color = if (entries.isNotEmpty()) AccentDeep else TextDim, fontSize = 13.sp) }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
-        },
-    )
-
-    editing?.let { origin ->
-        MemoryEditDialog(
-            entry = origin,
-            onClose = { editing = null },
-            onSave = { key, value, kind ->
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        runCatching {
-                            // 改名 = 先存新再删旧：反过来若 save 失败，旧条目已被删，事实就丢了
-                            // save 现在返回 Entry?：写盘失败会返回 null，不能再当「已保存」
-                            val saved = app.memory.save(key, value, kind, source = origin.source, sid = origin.sid)
-                            if (saved == null) return@runCatching false
-                            if (key != origin.key) app.memory.delete(origin.key)
-                            true
-                        }.getOrDefault(false)
+        } else {
+            Column(Modifier.fillMaxWidth()) {
+                JField("记忆名", editKey, { editKey = it }, placeholder = "短而有辨识度，2~60 字")
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("preference", "fact", "project", "other").forEach { k ->
+                        JChip(
+                            kindLabel(k),
+                            if (editKind == k) TextMain else TextSub,
+                            if (editKind == k) Line else CardAlt,
+                            onClick = { editKind = k },
+                        )
                     }
-                    msgErr = !ok
-                    msg = if (ok) "已保存「$key」" else "保存失败"
-                    if (ok) { editing = null; app.bumpMemoryVersion() }
                 }
-            },
-            onDelete = {
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) { runCatching { app.memory.delete(origin.key) }.getOrDefault(false) }
-                    msgErr = !ok
-                    msg = if (ok) "已删除「${origin.key}」" else "删除失败"
-                    editing = null
-                    if (ok) app.bumpMemoryVersion()
+                Spacer(Modifier.height(8.dp))
+                JField(
+                    "内容", editValue, { editValue = it },
+                    singleLine = false, maxLines = 8,
+                    modifier = Modifier.heightIn(min = 120.dp),
+                    editor = true,
+                )
+                if (origin.source == "auto") {
+                    JMonoHint(
+                        "这条是自动沉淀的（来自会话 #${origin.sid}）。改错了我下次会按新内容来。",
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
                 }
-            },
-        )
+                if (confirmingDelete) {
+                    JMonoHint("删掉后我就忘了这条事实。不可撤销。", color = Danger, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
     }
 }
 
@@ -245,73 +299,4 @@ private fun kindLabel(kind: String): String = when (kind) {
     "fact" -> "事实"
     "project" -> "项目"
     else -> "其它"
-}
-
-/** 编辑弹窗：名字 / 类别 / 内容 + 删除（两段式确认，与技能删除同一交互）。 */
-@Composable
-private fun MemoryEditDialog(
-    entry: MemoryStore.Entry,
-    onClose: () -> Unit,
-    onSave: (key: String, value: String, kind: String) -> Unit,
-    onDelete: () -> Unit,
-) {
-    var key by remember { mutableStateOf(entry.key) }
-    var value by remember { mutableStateOf(entry.value) }
-    var kind by remember { mutableStateOf(entry.kind) }
-    var confirming by remember { mutableStateOf(false) }
-
-    // 与 MemoryTool.save 同一套限制，两个入口写出来的数据口径一致
-    val ready = key.trim().length in 2..60 && value.trim().length in 4..600
-
-    JAlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("编辑记忆", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                JField("记忆名", key, { key = it }, placeholder = "短而有辨识度，2~60 字")
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("preference", "fact", "project", "other").forEach { k ->
-                        JChip(
-                            kindLabel(k),
-                            if (kind == k) TextMain else TextSub,
-                            if (kind == k) Line else CardAlt,
-                            onClick = { kind = k },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                JField(
-                    "内容", value, { value = it },
-                    singleLine = false, maxLines = 8,
-                    modifier = Modifier.heightIn(min = 120.dp),
-                    editor = true,
-                )
-                if (entry.source == "auto") {
-                    JMonoHint(
-                        "这条是自动沉淀的（来自会话 #${entry.sid}）。改错了我下次会按新内容来。",
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                }
-                if (confirming) {
-                    JMonoHint("删掉后我就忘了这条事实。不可撤销。", color = Danger, modifier = Modifier.padding(top = 6.dp))
-                }
-            }
-        },
-        confirmButton = {
-            JDialogTextButton(onClick = { onSave(key.trim(), value.trim(), kind) }, enabled = ready) {
-                Text("保存", color = if (ready) AccentDeep else TextDim, fontSize = 13.sp)
-            }
-        },
-        secondaryButton = {
-            JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
-                Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp, maxLines = 1)
-            }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-        },
-    )
 }

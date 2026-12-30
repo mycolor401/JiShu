@@ -20,11 +20,11 @@ import kotlinx.coroutines.withContext
 /**
  * 工具与能力 host 状态（设置改二级页批 3，照 SettingsHostState 先例）。
  *
- * 为什么上提：一级列表与三级页是两个组合，切页即销毁。编辑弹窗状态
- * （editMcp/技能查看新建/记忆管理/团队派发）、技能导入进度与结果、
- * 无障碍自检报告若留在页面 remember 里，进三级页再返回就全部重建；
- * 技能导入的 SAF 回调更是异步的，页面销毁后回调无处落。
+ * 为什么上提：一级列表与三级页是两个组合，切页即销毁。MCP 编辑 origin、
+ * 技能导入进度与结果、无障碍自检报告若留在页面 remember 里，
+ * 进三级页再返回就全部重建；技能导入的 SAF 回调更是异步的，页面销毁后回调无处落。
  * host 由 AppState 持有、随 App 存活，页面只读 host。
+ * （批 4：技能查看/新建、记忆、团队派发已改 Editor 页，打开态随路由走，不再存 host。）
  */
 class ToolsHostState(
     private val p: Prefs,
@@ -38,11 +38,9 @@ class ToolsHostState(
     // MCP 服务器管理：工具页是唯一入口（添加/编辑/停用都在这，设置页不再留一份）
     val editMcpState = mutableStateOf<McpServerConfig?>(null)
     var editMcp by editMcpState
-    // 多 Agent 团队弹窗状态：原先提升到页面级防滚出屏幕被带走，现随 host 跨页存活
+    // 多 Agent 团队模型分档选择弹层状态：随 host 跨页存活，防滚出屏幕被带走
     val teamMapPickerState = mutableStateOf<String?>(null)
     var teamMapPicker by teamMapPickerState
-    val teamShowDispatchState = mutableStateOf(false)
-    var teamShowDispatch by teamShowDispatchState
     val probeState = mutableStateOf("")
     var probe by probeState
     // 技能导入：SAF 选文件是异步的，落盘后要刷新计数；失败原因就地回显在技能页里
@@ -52,18 +50,9 @@ class ToolsHostState(
     var skillMsg by skillMsgState
     val skillMsgErrState = mutableStateOf(false)
     var skillMsgErr by skillMsgErrState
-    val viewSkillNameState = mutableStateOf("")
-    var viewSkillName by viewSkillNameState
-    val viewSkillOpenState = mutableStateOf(false)
-    var viewSkillOpen by viewSkillOpenState
-    val newSkillOpenState = mutableStateOf(false)
-    var newSkillOpen by newSkillOpenState
     // 技能超过 6 个时默认只铺前 6 格，其余折成一行「另有 N 个」
     val showAllSkillsState = mutableStateOf(false)
     var showAllSkills by showAllSkillsState
-    // 记忆宫殿管理弹窗（查看/编辑/删除/导出长期记忆）
-    val memoryOpenState = mutableStateOf(false)
-    var memoryOpen by memoryOpenState
     // 自动沉淀开关的界面态：直接写 prefs 不触发重组，本地 state 让开关立刻跟手
     val autoMemoryState = mutableStateOf(p.autoMemoryExtract)
     var autoMemory by autoMemoryState

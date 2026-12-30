@@ -29,8 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Bolt
@@ -120,12 +118,6 @@ private object SectionTint {
     @get:Composable val Data: Color get() = tintFor(3)      // 备份、权限
     @get:Composable val Look: Color get() = tintFor(1)      // 主题外观
 }
-
-/**
- * 二级页模式标记：true 时 SettingSection 只渲染内容、不渲染行头与展开箭头
- * （行头已在一级列表，二级页顶栏就是标题）。Section 组件签名因此不用动。
- */
-private val LocalSettingsPageMode = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /**
  * 打开编辑三级页（批 2）：分区里的编辑入口先把 origin 写进 host.editX，
@@ -348,8 +340,6 @@ fun SettingsSectionPage(
     val host = app.settingsHost
     SettingsHostEffects(app)
     val meta = settingsRows(app, host).firstOrNull { it.id == sectionId }
-    val granted = host.perms.count { it.granted }
-    val a11yOff = host.perms.any { it.key == "a11y" && !it.granted }
 
     SettingsPageScaffold(
         app = app,
@@ -359,18 +349,17 @@ fun SettingsSectionPage(
         onBack = onBack,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
-            LocalSettingsPageMode provides true,
             LocalOpenEditor provides onOpenEditor,
         ) {
             when (sectionId) {
-                "model" -> ModelSettingsSection(app = app, expanded = true, profiles = host.profiles, cfgCount = host.cfgCount, activeIdState = host.activeIdState, editModelState = host.editModelState, testResultState = host.testResultState, thinkLvlState = host.thinkLvlState)
-                "agent" -> AgentSettingsSection(app = app, expanded = true, profiles = host.profiles, persist = { host.persist() }, rootDefaultState = host.rootDefaultState, allowLocalNetState = host.allowLocalNetState, unrestrictedState = host.unrestrictedState, prootState = host.prootState, autoLevelState = host.autoLevelState, stepModeState = host.stepModeState, maxIterState = host.maxIterState, compactState = host.compactState, shellToState = host.shellToState, superviseOnState = host.superviseOnState, stuckLimitState = host.stuckLimitState, noProgLimitState = host.noProgLimitState, buildFailLimitState = host.buildFailLimitState, ctxWarnPctState = host.ctxWarnPctState, superviseExpertOnState = host.superviseExpertOnState, expertProfileIdState = host.expertProfileIdState)
-                "prompts" -> PromptsSettingsSection(app = app, expanded = true, promptListState = host.promptListState, editPromptState = host.editPromptState)
-                "quick" -> QuickSettingsSection(app = app, expanded = true, quickListState = host.quickListState, editQuickState = host.editQuickState)
+                "model" -> ModelSettingsSection(app = app, profiles = host.profiles, activeIdState = host.activeIdState, editModelState = host.editModelState, testResultState = host.testResultState, thinkLvlState = host.thinkLvlState)
+                "agent" -> AgentSettingsSection(app = app, profiles = host.profiles, persist = { host.persist() }, rootDefaultState = host.rootDefaultState, allowLocalNetState = host.allowLocalNetState, unrestrictedState = host.unrestrictedState, prootState = host.prootState, autoLevelState = host.autoLevelState, stepModeState = host.stepModeState, maxIterState = host.maxIterState, compactState = host.compactState, shellToState = host.shellToState, superviseOnState = host.superviseOnState, stuckLimitState = host.stuckLimitState, noProgLimitState = host.noProgLimitState, buildFailLimitState = host.buildFailLimitState, ctxWarnPctState = host.ctxWarnPctState, superviseExpertOnState = host.superviseExpertOnState, expertProfileIdState = host.expertProfileIdState)
+                "prompts" -> PromptsSettingsSection(app = app, promptListState = host.promptListState, editPromptState = host.editPromptState)
+                "quick" -> QuickSettingsSection(app = app, quickListState = host.quickListState, editQuickState = host.editQuickState)
                 "theme" -> ThemeSection(app)
-                "notify" -> NotifySettingsSection(app = app, expanded = true, notifyFirstState = host.notifyFirstState, notifyNeedsYouState = host.notifyNeedsYouState, notifyDoneState = host.notifyDoneState, notifyTeamState = host.notifyTeamState)
-                "voice" -> VoiceSettingsSection(app = app, expanded = true, profiles = host.profiles, voiceAutoSpeakState = host.voiceAutoSpeakState, voiceAsrEngineState = host.voiceAsrEngineState, voiceAsrProfileIdState = host.voiceAsrProfileIdState, voiceAsrModelState = host.voiceAsrModelState, voiceLangState = host.voiceLangState)
-                "auto" -> AutoSettingsSection(app = app, expanded = true, schedListState = host.schedListState, editSchedState = host.editSchedState, logSchedIdState = host.logSchedIdState, runningIdState = host.runningIdState, allowListState = host.allowListState, uiHandler = host.uiHandler)
+                "notify" -> NotifySettingsSection(app = app, notifyFirstState = host.notifyFirstState, notifyNeedsYouState = host.notifyNeedsYouState, notifyDoneState = host.notifyDoneState, notifyTeamState = host.notifyTeamState)
+                "voice" -> VoiceSettingsSection(app = app, profiles = host.profiles, voiceAutoSpeakState = host.voiceAutoSpeakState, voiceAsrEngineState = host.voiceAsrEngineState, voiceAsrProfileIdState = host.voiceAsrProfileIdState, voiceAsrModelState = host.voiceAsrModelState, voiceLangState = host.voiceLangState)
+                "auto" -> AutoSettingsSection(app = app, schedListState = host.schedListState, editSchedState = host.editSchedState, logSchedIdState = host.logSchedIdState, runningIdState = host.runningIdState, allowListState = host.allowListState, uiHandler = host.uiHandler)
                 "tools" -> JumpSection(
                     icon = Icons.Outlined.Extension,
                     title = "工具与能力",
@@ -379,14 +368,14 @@ fun SettingsSectionPage(
                     onClick = onOpenTools,
                 )
                 "env" -> BuildEnvSection(app = app)
-                "perm" -> PermSettingsSection(app = app, expanded = true, granted = granted, a11yOff = a11yOff, a11yScope = host.scope, persist = { host.persist() }, permsState = host.permsState, rootOkState = host.rootOkState, busyKeyState = host.busyKeyState, permMsgState = host.permMsgState, autoHealState = host.autoHealState, capsuleOnState = host.capsuleOnState, autoReturnState = host.autoReturnState)
+                "perm" -> PermSettingsSection(app = app, a11yScope = host.scope, persist = { host.persist() }, permsState = host.permsState, rootOkState = host.rootOkState, busyKeyState = host.busyKeyState, permMsgState = host.permMsgState, autoHealState = host.autoHealState, capsuleOnState = host.capsuleOnState, autoReturnState = host.autoReturnState)
                 "backup" -> BackupSettingsSection(
-                    app = app, expanded = true, backupMsg = host.backupMsg,
+                    app = app, backupMsg = host.backupMsg,
                     onExport = { host.launchExport?.invoke() },
                     onImport = { host.launchImport?.invoke() },
                 )
                 "media" -> MediaSection(app)
-                "diag" -> DiagSettingsSection(app = app, expanded = true)
+                "diag" -> DiagSettingsSection(app = app)
                 "about" -> AboutSettingsCard(verName = host.verName, verCode = host.verCode, showChangelogState = host.showChangelogState)
                 else -> JHint("未知分区：$sectionId")
             }
@@ -416,7 +405,7 @@ private fun SettingsChangelogDialog(app: AppState) {
 }
 
 /**
- * 编辑三级页骨架（批 2）：顶栏 + 滚动表单 + 页底固定按钮栏。
+ * 编辑页骨架（批 2 建、批 4 工具页五页共用）：顶栏 + 滚动表单 + 页底固定按钮栏。
  *
  * 与弹窗时代的差别：整页表单误触返回丢草稿的代价比弹窗大，
  * 所以 dirty 时顶栏返回 / 系统返回 / 取消都先弹「放弃修改」确认；
@@ -424,7 +413,7 @@ private fun SettingsChangelogDialog(app: AppState) {
  * 按钮在 RowScope 里用 weight 等宽（沿用三按钮等宽规则）。
  */
 @Composable
-private fun EditorPageScaffold(
+internal fun EditorPageScaffold(
     app: AppState,
     title: String,
     subtitle: String = "",
@@ -503,7 +492,8 @@ private fun EditorPageScaffold(
 }
 
 /**
- * 编辑三级页分发（批 2）：kind=model/quick/schedule/scheduleLog/promptItem/promptLayer。
+ * 编辑页分发（批 2 管理中心六页 + 批 4 工具页五页）：
+ * kind=model/quick/schedule/scheduleLog/promptItem/promptLayer/mcp/skillView/skillNew/teamDispatch/memory。
  *
  * origin 优先取 host.editX（入口点按时写入，含新建的默认对象），
  * 找不到再按 targetId 查列表（进程重建/直达时兜底）；两者都没有按新建处理。
@@ -635,6 +625,40 @@ fun EditorPage(app: AppState, kind: String, targetId: String, onBack: () -> Unit
             )
         }
         "promptLayer" -> PromptLayerEditorPage(app = app, name = targetId, onBack = onBack)
+        // 批 4：工具与能力五页。origin 口径同批 2（入口先写 host.editMcp 再压页，
+        // 查不到按 targetId 查列表兜底，都没有按新建）。
+        "mcp" -> {
+            val toolsHost = app.toolsHost
+            val origin = toolsHost.editMcp?.takeIf { it.id == targetId }
+                ?: p.mcpServers.firstOrNull { it.id == targetId }
+                ?: McpServerConfig(id = targetId.ifBlank { McpServerConfig().id })
+            McpEditorPage(
+                app = app,
+                initial = origin,
+                isNew = p.mcpServers.none { it.id == origin.id },
+                onSave = { edited ->
+                    p.upsertMcp(edited)
+                    app.mcp.invalidate(edited.id)
+                    app.refreshMcp()
+                    toolsHost.editMcp = null
+                    onBack()
+                },
+                onDelete = if (p.mcpServers.any { it.id == origin.id }) {
+                    {
+                        p.deleteMcp(origin.id)
+                        app.mcp.invalidate(origin.id)
+                        app.refreshMcp()
+                        toolsHost.editMcp = null
+                        onBack()
+                    }
+                } else null,
+                onBack = { toolsHost.editMcp = null; onBack() },
+            )
+        }
+        "skillView" -> SkillViewPage(app = app, name = targetId, onBack = onBack)
+        "skillNew" -> SkillNewPage(app = app, onBack = onBack)
+        "teamDispatch" -> TeamDispatchPage(app = app, onBack = onBack)
+        "memory" -> MemoryManagerPage(app = app, onBack = onBack)
         else -> EditorPageScaffold(
             app = app, title = "编辑", dirty = false, onBack = onBack,
             bottomBar = { JButton("关闭", modifier = Modifier.weight(1f), small = true) { onBack() } },
@@ -647,9 +671,7 @@ fun EditorPage(app: AppState, kind: String, targetId: String, onBack: () -> Unit
 @Composable
 private fun ModelSettingsSection(
     app: AppState,
-    expanded: Boolean,
     profiles: List<ModelProfile>,
-    cfgCount: Int,
     activeIdState: MutableState<String>,
     editModelState: MutableState<ModelProfile?>,
     testResultState: MutableState<String>,
@@ -661,15 +683,7 @@ private fun ModelSettingsSection(
     var testResult by testResultState
     var thinkLvl by thinkLvlState
     val openEditor = LocalOpenEditor.current
-    SettingSection(
-        icon = Icons.Outlined.Psychology,
-        title = "模型",
-        tint = SectionTint.Core,
-        summary = if (cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${cfgCount} 个可用",
-        warn = cfgCount == 0,
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "model") "" else "model" },
-    ) {
+    SettingsSectionContent {
     JCard {
         JCardTitle("我的模型") {
             JTextButton(onClick = {
@@ -844,7 +858,6 @@ private fun ModelSettingsSection(
 @Composable
 private fun AgentSettingsSection(
     app: AppState,
-    expanded: Boolean,
     profiles: List<ModelProfile>,
     persist: () -> Unit,
     rootDefaultState: MutableState<Boolean>,
@@ -881,14 +894,7 @@ private fun AgentSettingsSection(
     var ctxWarnPct by ctxWarnPctState
     var superviseExpertOn by superviseExpertOnState
     var expertProfileId by expertProfileIdState
-    SettingSection(
-        icon = Icons.Outlined.Terminal,
-        title = "智能体与 Shell",
-        tint = SectionTint.Runtime,
-        summary = "审批 · 单步 · root · 网络 · 质量监督",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "agent") "" else "agent" },
-    ) {
+    SettingsSectionContent {
     JGroupLabel("审批与轮次")
     JCard {
         JCardTitle("审批级别")
@@ -1060,7 +1066,6 @@ private fun AgentSettingsSection(
 @Composable
 private fun PromptsSettingsSection(
     app: AppState,
-    expanded: Boolean,
     promptListState: MutableState<List<PromptItem>>,
     editPromptState: MutableState<PromptItem?>,
 ) {
@@ -1068,14 +1073,7 @@ private fun PromptsSettingsSection(
     var promptList by promptListState
     var editPrompt by editPromptState
     val openEditor = LocalOpenEditor.current
-    SettingSection(
-        icon = Icons.Outlined.Article,
-        title = "提示词",
-        tint = SectionTint.Core,
-        summary = "内置规则十层 + 我的追加",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "prompts") "" else "prompts" },
-    ) {
+    SettingsSectionContent {
         PromptLayersSection(app)
     JCard {
         JCardTitle("长期生效的额外要求")
@@ -1134,7 +1132,6 @@ private fun PromptsSettingsSection(
 @Composable
 private fun QuickSettingsSection(
     app: AppState,
-    expanded: Boolean,
     quickListState: MutableState<List<QuickCommand>>,
     editQuickState: MutableState<QuickCommand?>,
 ) {
@@ -1142,15 +1139,7 @@ private fun QuickSettingsSection(
     var quickList by quickListState
     var editQuick by editQuickState
     val openEditor = LocalOpenEditor.current
-    SettingSection(
-        icon = Icons.Outlined.Bolt,
-        title = "快捷指令",
-        tint = SectionTint.Auto,
-        // 必须读 quickList（State）而不是 p.quickCommands：后者不是 State，开关改了不会触发重组
-        summary = "${quickList.size} 条 · 显示 ${quickList.count { it.enabled }} 条",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "quick") "" else "quick" },
-    ) {
+    SettingsSectionContent {
     JCard {
         JCardTitle("对话页常用指令（${quickList.size} 条）") {
             JButton("添加", kind = JBtn.Secondary, small = true) {
@@ -1206,7 +1195,6 @@ private fun QuickSettingsSection(
 @Composable
 private fun NotifySettingsSection(
     app: AppState,
-    expanded: Boolean,
     notifyFirstState: MutableState<Boolean>,
     notifyNeedsYouState: MutableState<Boolean>,
     notifyDoneState: MutableState<Boolean>,
@@ -1218,14 +1206,7 @@ private fun NotifySettingsSection(
     var notifyNeedsYou by notifyNeedsYouState
     var notifyDone by notifyDoneState
     var notifyTeam by notifyTeamState
-    SettingSection(
-        icon = Icons.Outlined.Notifications,
-        title = "通知与中枢",
-        tint = SectionTint.Auto,
-        summary = "后台提醒 · 审批 / 完成 / 团队",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "notify") "" else "notify" },
-    ) {
+    SettingsSectionContent {
         JCard {
             JCardTitle("通知优先") {}
             JSwitchRow(
@@ -1288,7 +1269,6 @@ private fun NotifySettingsSection(
 @Composable
 private fun VoiceSettingsSection(
     app: AppState,
-    expanded: Boolean,
     profiles: List<ModelProfile>,
     voiceAutoSpeakState: MutableState<Boolean>,
     voiceAsrEngineState: MutableState<String>,
@@ -1302,14 +1282,7 @@ private fun VoiceSettingsSection(
     var voiceAsrProfileId by voiceAsrProfileIdState
     var voiceAsrModel by voiceAsrModelState
     var voiceLang by voiceLangState
-    SettingSection(
-        icon = Icons.Outlined.Mic,
-        title = "语音",
-        tint = SectionTint.Auto,
-        summary = "语音输入 · 朗读 · 转写",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "voice") "" else "voice" },
-    ) {
+    SettingsSectionContent {
         JCard {
             JCardTitle("朗读") {}
             JSwitchRow(
@@ -1430,7 +1403,6 @@ private fun VoiceSettingsSection(
 @Composable
 private fun AutoSettingsSection(
     app: AppState,
-    expanded: Boolean,
     schedListState: MutableState<List<Schedule>>,
     editSchedState: MutableState<Schedule>,
     logSchedIdState: MutableState<String>,
@@ -1450,14 +1422,7 @@ private fun AutoSettingsSection(
     // 已经切走再把人拽回来是弹窗时代没有的新打扰（旧版弹窗只挂在本页组合里）。
     val sectionAlive = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
     DisposableEffect(Unit) { onDispose { sectionAlive.set(false) } }
-    SettingSection(
-        icon = Icons.Outlined.Schedule,
-        title = "自动化",
-        tint = SectionTint.Auto,
-        summary = "${schedList.size} 个定时任务 · ${allowList.size} 条永久授权",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
-    ) {
+    SettingsSectionContent {
     JCard {
         JCardTitle("定时任务") {
             JTextButton(onClick = {
@@ -1557,9 +1522,6 @@ private fun AutoSettingsSection(
 @Composable
 private fun PermSettingsSection(
     app: AppState,
-    expanded: Boolean,
-    granted: Int,
-    a11yOff: Boolean,
     a11yScope: kotlinx.coroutines.CoroutineScope,
     persist: () -> Unit,
     permsState: MutableState<List<PermState>>,
@@ -1579,16 +1541,7 @@ private fun PermSettingsSection(
     var autoHeal by autoHealState
     var capsuleOn by capsuleOnState
     var autoReturn by autoReturnState
-    SettingSection(
-        icon = Icons.Outlined.Security,
-        title = "权限",
-        tint = SectionTint.Data,
-        summary = if (a11yOff) "$granted/${perms.size} 项已开启 · 无障碍未开"
-                  else "$granted/${perms.size} 项已开启",
-        warn = a11yOff,
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "perm") "" else "perm" },
-    ) {
+    SettingsSectionContent {
         JCard {
             JCardTitle("应用权限") {
                 // 一键全开：把还没开、且 root 能补的项一次性补齐，末了给一条汇总
@@ -1715,19 +1668,11 @@ private fun PermSettingsSection(
 @Composable
 private fun BackupSettingsSection(
     app: AppState,
-    expanded: Boolean,
     backupMsg: String,
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
-    SettingSection(
-        icon = Icons.Outlined.Folder,
-        title = "备份",
-        tint = SectionTint.Data,
-        summary = "导出 / 导入会话与模型配置",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
-    ) {
+    SettingsSectionContent {
         JCard {
             JCardTitle("会话备份") {}
             JHint("导出全部会话与模型配置，可跨设备恢复；同名会话跳过不覆盖。")
@@ -1760,16 +1705,8 @@ private fun BackupSettingsSection(
 @Composable
 private fun DiagSettingsSection(
     app: AppState,
-    expanded: Boolean,
 ) {
-    SettingSection(
-        icon = Icons.Outlined.Description,
-        title = "运行与诊断",
-        tint = SectionTint.Core,
-        summary = "评测报告 · 原始日志",
-        expanded = expanded,
-        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "diag") "" else "diag" },
-    ) {
+    SettingsSectionContent {
         JCard {
             JCardTitle("评测报告")
             JHint("统计工具成功率、平均轮次、缓存命中率、上下文压缩率，并附当前会话的任务完成情况。")
@@ -2380,56 +2317,38 @@ private fun ModelEditorPage(
 
 /* ---------------- MCP 编辑 ---------------- */
 
+/**
+ * MCP 服务器编辑页（批 4，原 McpEditorDialog 整页化）：表单与保存口径不变，
+ * 按钮改页底固定栏等宽，有改动返回先确认（EditorPageScaffold）。
+ */
 @Composable
-internal fun McpEditorDialog(
+private fun McpEditorPage(
+    app: AppState,
     initial: McpServerConfig,
     isNew: Boolean,
-    onDismiss: () -> Unit,
     onSave: (McpServerConfig) -> Unit,
     onDelete: (() -> Unit)?,
+    onBack: () -> Unit,
 ) {
     var name by remember { mutableStateOf(if (isNew) "" else initial.name) }
     var url by remember { mutableStateOf(initial.url) }
     var headers by remember { mutableStateOf(initial.headers) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    JAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                if (isNew) "添加 MCP 服务器" else "编辑 MCP 服务器",
-                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
-            )
-        },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                JField("名称", name, { name = it }, "我的工具库")
-                Spacer(Modifier.height(10.dp))
-                JField("地址（Streamable HTTP）", url, { url = it }, "https://example.com/mcp")
-                Spacer(Modifier.height(10.dp))
-                JField(
-                    "请求头（每行一个）", headers, { headers = it },
-                    placeholder = "Authorization: Bearer xxx",
-                    singleLine = false, maxLines = 4,
-                )
-                Spacer(Modifier.height(10.dp))
-                JSwitchRow(
-                    title = "启用",
-                    subtitle = "停用后不会连接，也不会占用工具名",
-                    checked = enabled,
-                    onChange = { enabled = it },
-                )
-                JHint(
-                    "只支持远程 HTTP 形态（MCP 的 Streamable HTTP 传输）。" +
-                        "手机上跑不了 stdio 子进程型 MCP，那是桌面端的玩法。"
-                )
-                JHint("保存后会立刻尝试握手并拉取工具列表，成败显示在卡片上。")
+    val dirty = name != (if (isNew) "" else initial.name) || url != initial.url ||
+        headers != initial.headers || enabled != initial.enabled
+    EditorPageScaffold(
+        app = app,
+        title = if (isNew) "添加 MCP 服务器" else "编辑 MCP 服务器",
+        subtitle = "MCP 外部工具",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            if (onDelete != null) {
+                JButton("删除", modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true) { onDelete() }
             }
-        },
-        confirmButton = {
-            JButton("保存并连接", small = true) {
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton("保存并连接", modifier = Modifier.weight(1f), small = true) {
                 onSave(
                     initial.copy(
                         name = name.trim().ifBlank { "未命名 MCP" },
@@ -2440,13 +2359,31 @@ internal fun McpEditorDialog(
                 )
             }
         },
-        secondaryButton = if (onDelete != null) {
-            { JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) } }
-        } else null,
-        dismissButton = {
-            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-        },
-    )
+    ) {
+        Column {
+            JField("名称", name, { name = it }, "我的工具库")
+            Spacer(Modifier.height(10.dp))
+            JField("地址（Streamable HTTP）", url, { url = it }, "https://example.com/mcp")
+            Spacer(Modifier.height(10.dp))
+            JField(
+                "请求头（每行一个）", headers, { headers = it },
+                placeholder = "Authorization: Bearer xxx",
+                singleLine = false, maxLines = 4,
+            )
+            Spacer(Modifier.height(10.dp))
+            JSwitchRow(
+                title = "启用",
+                subtitle = "停用后不会连接，也不会占用工具名",
+                checked = enabled,
+                onChange = { enabled = it },
+            )
+            JHint(
+                "只支持远程 HTTP 形态（MCP 的 Streamable HTTP 传输）。" +
+                    "手机上跑不了 stdio 子进程型 MCP，那是桌面端的玩法。"
+            )
+            JHint("保存后会立刻尝试握手并拉取工具列表，成败显示在上一页的服务行上。")
+        }
+    }
 }
 
 @Composable
@@ -2631,85 +2568,20 @@ private fun fmtWindow(win: Int): String = when {
     else -> "$win"
 }
 
+/**
+ * 二级页分区内容容器（批 4 收尾）：折叠时代的行头/展开逻辑已删，
+ * 分区只在二级页里渲染，标题与摘要在顶栏，这里只排内容。
+ */
 @Composable
-private fun SettingSection(
-    icon: ImageVector,
-    title: String,
-    summary: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    warn: Boolean = false,
-    // 分区图标按语义分组着色：8 张卡全是同一个绿色时，扫读只能靠读字
-    tint: Color = Accent,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    // 二级页模式：行头已在一级列表、标题在顶栏，这里只渲染内容（expanded 恒 true 传入）
-    if (LocalSettingsPageMode.current) {
-        Column(
-            Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            content = content,
-        )
-        return
-    }
-    // ChatGPT 式扁平分组：一行一个设置分区，不再套大描边卡片；仅保留细分割线
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { onToggle() }
-                .padding(horizontal = 4.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, tint = if (warn) Warn else TextMain, modifier = Modifier.size(22.dp))
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(
-                    title,
-                    color = if (warn) Warn else TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    summary,
-                    color = if (warn) Warn else TextDim,
-                    fontSize = 13.sp,
-                    lineHeight = 17.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            if (warn) {
-                JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
-                Spacer(Modifier.width(6.dp))
-            }
-            Icon(
-                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                null,
-                tint = TextDim,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        if (expanded) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                content = content,
-            )
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 40.dp, end = 4.dp)
-                .height(1.dp)
-                .background(Line.copy(alpha = 0.7f)),
-        )
-    }
+private fun SettingsSectionContent(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        content = content,
+    )
 }
 
-/** 管理中心里「直达功能页」的入口卡：和 SettingSection 同一套视觉，但不展开，点一下直接跳转。 */
+/** 管理中心一级列表行：图标+标题+摘要+›，点一下进二级页（工具与能力行直达工具页）。 */
 @Composable
 private fun JumpSection(
     icon: ImageVector,
@@ -2913,8 +2785,8 @@ private fun BuildEnvSection(app: AppState) {
     // 2) 这个值只在「安装结束」或「用户点手动校正」时才可能变，压根不需要每 400ms 重算。
     //    改成只在 running 状态翻转、以及 manualOk 变化时算一次。
     //
-    // 注意 BuildEnvSection 是无条件调用的（不受 settingsOpen 门控），所以这段代码
-    // 在设置页可见期间一直活着——更要把重活挪走。
+    // 注意 BuildEnvSection 只在 env 二级页组合里活着，但轮询每 400ms 一轮，
+    // 重活仍要挪走，别在页可见期间烧主线程。
     LaunchedEffect(Unit) {
         var lastFinished = EnvInstallState.finishedAt
         var lastRunning = EnvInstallState.running
@@ -2946,21 +2818,7 @@ private fun BuildEnvSection(app: AppState) {
         }
     }
 
-    SettingSection(
-        icon = Icons.Outlined.Build,
-        title = "Linux 工具环境",
-                tint = SectionTint.Runtime,
-        summary = when {
-            running -> "下载/安装中 $pct% · $detail"
-            buildToolsReady -> "已就绪 · 可编译 APK"
-            ready == true -> "基础环境就绪 · 待装构建工具"
-            ready == false -> "未安装 · 可在线下载"
-            else -> "检测中…"
-        },
-        warn = ready == false && !running,
-        expanded = app.envOpenEnv,
-        onToggle = { app.envOpenEnv = !app.envOpenEnv },
-    ) {
+    SettingsSectionContent {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // ① 主状态卡(图1/2：Debian 13 + 普通模式·PRoot + 状态 + 大按钮)
             JCard {

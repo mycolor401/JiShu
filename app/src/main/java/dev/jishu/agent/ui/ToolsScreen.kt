@@ -93,6 +93,8 @@ fun ToolsScreen(
     /** null=一级列表；非空=三级页分区 id（ui/team/fs/skill/mcp/all），mcp:<id>=单服务工具清单四级页 */
     section: String? = null,
     onOpenSection: (String) -> Unit = {},
+    /** 编辑四级页入口（批 4）：kind=mcp/skillView/skillNew/teamDispatch/memory */
+    onOpenEditor: (String, String) -> Unit = { _, _ -> },
     onOpenTab: (Int) -> Unit = {},
     onBack: (() -> Unit)? = null,
 ) {
@@ -105,16 +107,11 @@ fun ToolsScreen(
     var busyA11y by host.busyA11yState
     var editMcp by host.editMcpState
     var teamMapPicker by host.teamMapPickerState
-    var teamShowDispatch by host.teamShowDispatchState
     var probe by host.probeState
     var importingSkill by host.importingSkillState
     var skillMsg by host.skillMsgState
     var skillMsgErr by host.skillMsgErrState
-    var viewSkillName by host.viewSkillNameState
-    var viewSkillOpen by host.viewSkillOpenState
-    var newSkillOpen by host.newSkillOpenState
     var showAllSkills by host.showAllSkillsState
-    var memoryOpen by host.memoryOpenState
     var autoMemory by host.autoMemoryState
     var memoryCount by host.memoryCountState
     var skills by host.skillsState
@@ -134,52 +131,6 @@ fun ToolsScreen(
 
     val uiTools = app.registry.specs.filter { it.name.startsWith("ui_") }
 
-    val reloadSkills = { host.reloadSkills(app) }
-
-    if (memoryOpen) {
-        MemoryManagerDialog(app = app, onClose = { memoryOpen = false })
-    }
-
-    if (viewSkillOpen) {
-        val target = viewSkillName
-        SkillViewDialog(
-            name = target,
-            onClose = { viewSkillOpen = false },
-            onDelete = {
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        runCatching { SkillImporter.delete(app.ctx, target) }.getOrDefault(false)
-                    }
-                    skillMsgErr = !ok
-                    skillMsg = if (ok) "已删除技能：$target" else "删除失败：$target"
-                    reloadSkills()
-                    viewSkillOpen = false
-                }
-            },
-        )
-    }
-
-    if (newSkillOpen) {
-        SkillNewDialog(
-            onClose = { newSkillOpen = false },
-            onSave = { n, body ->
-                newSkillOpen = false
-                scope.launch {
-                    val res = withContext(Dispatchers.IO) {
-                        runCatching { SkillImporter.create(app.ctx, n, body) }
-                    }
-                    res.onSuccess {
-                        skillMsgErr = false
-                        skillMsg = if (it.overwrote) "已更新技能：${it.name}" else "已创建技能：${it.name}"
-                        reloadSkills()
-                    }.onFailure {
-                        skillMsgErr = true
-                        skillMsg = "保存失败：${it.message ?: it.javaClass.simpleName}"
-                    }
-                }
-            },
-        )
-    }
 
     // 伪玻璃叠层：内容占满整页、从半透明顶栏下面滚过；顶栏 zIndex 浮在上层。
     // 顶部留白 = 实测栏高 + 10dp 呼吸位（contentPadding 跟着内容滚，不留死区）。
@@ -264,9 +215,8 @@ fun ToolsScreen(
                         else -> JChip("未开启", Warn, WarnSoft)
                     }
                 },
-                expanded = section == "ui",
                 pageMode = section == "ui",
-                onToggle = { onOpenSection("ui") },
+                onClick = { onOpenSection("ui") },
             ) {
                 if (!app.shell.a11yReady) {
                     if (app.shell.a11yEnabled) {
@@ -392,7 +342,8 @@ fun ToolsScreen(
         if (section == null) {
         item {
             // 之前藏在「界面操作」展开菜单的最后一行，没人会翻到那儿。
-            // 卡片右上角直接给脚本数，展开就能跑最近用过的脚本。
+            // 一级行右侧给脚本数，点行直达脚本库页（批 3 起；卡内快捷跑脚本的
+            // 展开内容自那时起不可达，批 4 删除）。
             val list = remember(app.script.scriptsVersion) { app.scripts.list() }
             CapabilityCard(
                 icon = Icons.Outlined.PlayCircle,
@@ -400,40 +351,8 @@ fun ToolsScreen(
                 tint = CapTint.Action,
                 desc = "把点击流程存成脚本，点一下就重放",
                 badge = { JChip(if (list.isEmpty()) "暂无脚本" else "${list.size} 个脚本", TextSub, CardAlt) },
-                expanded = false,
-                onToggle = { onOpenTab(4) },
-            ) {
-                if (list.isEmpty()) {
-                    MenuRow("还没有脚本", "进脚本库手写一套，或让模型用 script_save 存下来") { onOpenTab(4) }
-                } else {
-                    val idle = app.script.runningScript == null
-                    Column(Modifier.fillMaxWidth()) {
-                        list.sortedByDescending { it.lastRunAt }.take(6).forEach { sc ->
-                            val running = app.script.runningScript == sc.name
-                            val ok = sc.lastStatus.startsWith("ok")
-                            CapFlatRow(
-                                title = sc.name,
-                                desc = when {
-                                    running -> "运行中…"
-                                    sc.runCount <= 0 -> "还没跑过"
-                                    else -> "跑 ${sc.runCount} 次"
-                                },
-                                trailing = when {
-                                    running -> "▶"
-                                    sc.runCount <= 0 -> null
-                                    ok -> "成功"
-                                    else -> "失败"
-                                },
-                                trailingColor = if (ok || running) AccentDeep else Danger,
-                                selected = running,
-                                // 有脚本在跑时不给点：并发跑两套点击流程会互相抢屏幕
-                                onClick = if (idle) ({ app.runScript(sc) }) else null,
-                            )
-                        }
-                    }
-                    MenuRow("打开脚本库", "管理 / 编辑 / 查看运行日志") { onOpenTab(4) }
-                }
-            }
+                onClick = { onOpenTab(4) },
+            ) {}
         }
         }
 
@@ -446,35 +365,8 @@ fun ToolsScreen(
                 tint = CapTint.Persona,
                 desc = "角色卡：人设 / 世界书 / 剧情记忆，会话可绑定",
                 badge = { JChip(if (app.chars.characters.isEmpty()) "暂无角色" else "${app.chars.characters.size} 个角色", TextSub, CardAlt) },
-                expanded = false,
-                onToggle = { onOpenTab(5) },
-            ) {
-                if (app.chars.characters.isEmpty()) {
-                    MenuRow("还没有角色", "新建一张角色卡，或从剪贴板导入 JSON") { onOpenTab(5) }
-                } else {
-                    Column(Modifier.fillMaxWidth()) {
-                        app.chars.characters.take(6).forEach { c ->
-                            val active = app.chars.activeCharacterId == c.id
-                            CapFlatRow(
-                                title = c.avatar + " " + c.name,
-                                desc = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
-                                trailing = if (active) "✓ 已绑定" else null,
-                                trailingColor = AccentDeep,
-                                selected = active,
-                                onClick = { app.chars.setActiveCharacter(if (active) "" else c.id) },
-                            )
-                        }
-                    }
-                    // 这里原来有两条都跳角色页（「另有 N 个角色」和「打开角色管理」），
-                    // 点了结果一样，纯重复。合并成一条，多的数量并进副标题。
-                    MenuRow(
-                        "打开角色管理",
-                        if (app.chars.characters.size > 6)
-                            "另有 ${app.chars.characters.size - 6} 个 · 新建 / 编辑 / 导入导出"
-                        else "新建 / 编辑 / 导入导出",
-                    ) { onOpenTab(5) }
-                }
-            }
+                onClick = { onOpenTab(5) },
+            ) {}
         }
         }
 
@@ -497,16 +389,14 @@ fun ToolsScreen(
                         if (teamActive == 0) CardAlt else AccentSoft,
                     )
                 },
-                expanded = section == "team",
                 pageMode = section == "team",
-                onToggle = { onOpenSection("team") },
+                onClick = { onOpenSection("team") },
             ) {
                 TeamSection(
                     app = app,
                     mapPicker = teamMapPicker,
                     onMapPicker = { teamMapPicker = it },
-                    showDispatch = teamShowDispatch,
-                    onShowDispatch = { teamShowDispatch = it },
+                    onDispatch = { onOpenEditor("teamDispatch", "") },
                 )
             }
         }
@@ -522,8 +412,7 @@ fun ToolsScreen(
                 desc = "图形化管理私有目录：工作区项目 + 容器 Rootfs 双根浏览，" +
                     "支持搜索、文本预览、APK 安装、重命名 / 删除、新建文件夹。",
                 badge = { JChip("双根", TextSub, CardAlt) },
-                expanded = false,
-                onToggle = { onOpenTab(6) },
+                onClick = { onOpenTab(6) },
             ) {}
         }
         }
@@ -541,9 +430,8 @@ fun ToolsScreen(
                 tint = CapTint.Sys,
                 desc = "改错了能退回去。每次写文件前自动备份，一键恢复成本轮之前的样子。",
                 badge = { JChip("本会话", TextSub, CardAlt) },
-                expanded = section == "fs",
                 pageMode = section == "fs",
-                onToggle = { onOpenSection("fs") },
+                onClick = { onOpenSection("fs") },
             ) {
                 MenuRow(
                     "回滚最近一批改动",
@@ -566,9 +454,8 @@ fun ToolsScreen(
                 tint = CapTint.Skill,
                 desc = "把做法写成 SKILL.md 放进目录，我下次遇到同类任务就按你的写法来。",
                 badge = { JChip("${skills.size} 个技能", TextSub, CardAlt) },
-                expanded = section == "skill",
                 pageMode = section == "skill",
-                onToggle = { onOpenSection("skill") },
+                onClick = { onOpenSection("skill") },
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -586,7 +473,7 @@ fun ToolsScreen(
                         modifier = Modifier.weight(1f),
                         kind = JBtn.Ghost,
                         small = true,
-                    ) { newSkillOpen = true }
+                    ) { onOpenEditor("skillNew", "") }
                 }
                 if (skillMsg.isNotBlank()) {
                     JMonoHint(
@@ -607,7 +494,7 @@ fun ToolsScreen(
                             CapFlatRow(
                                 title = name,
                                 desc = desc.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
-                                onClick = { viewSkillName = name; viewSkillOpen = true },
+                                onClick = { onOpenEditor("skillView", name) },
                             )
                         }
                     }
@@ -623,7 +510,7 @@ fun ToolsScreen(
                 MenuRow(
                     "长期记忆（$memoryCount 条）",
                     "我记下的偏好、事实与项目约定。点开可搜索、编辑、删除、导出备份",
-                ) { memoryOpen = true }
+                ) { onOpenEditor("memory", "") }
                 JSwitchRow(
                     title = "自动沉淀",
                     subtitle = "回合结束后自动提炼稳定事实入库（角色会话不记，敏感内容不记）。" +
@@ -654,9 +541,8 @@ fun ToolsScreen(
                         if (mcpNames.isEmpty()) CardAlt else AccentSoft,
                     )
                 },
-                expanded = section == "mcp",
                 pageMode = section == "mcp",
-                onToggle = { onOpenSection("mcp") },
+                onClick = { onOpenSection("mcp") },
             ) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -666,7 +552,11 @@ fun ToolsScreen(
                         fontSize = 11.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    JTextButton(onClick = { editMcp = McpServerConfig() }) {
+                    JTextButton(onClick = {
+                        val fresh = McpServerConfig()
+                        editMcp = fresh
+                        onOpenEditor("mcp", fresh.id)
+                    }) {
                         Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
                     }
                 }
@@ -684,7 +574,7 @@ fun ToolsScreen(
                                     st == null -> JChip("待连", Warn, WarnSoft)
                                     else -> JChip("失败", Danger, DangerSoft)
                                 }
-                                JTextButton(onClick = { editMcp = cfg }) {
+                                JTextButton(onClick = { editMcp = cfg; onOpenEditor("mcp", cfg.id) }) {
                                     Text("编辑", color = TextSub, fontSize = 11.5.sp)
                                 }
                                 if (names.isNotEmpty()) {
@@ -816,28 +706,6 @@ fun ToolsScreen(
     }
 }
 
-    // MCP 服务器编辑弹窗：能力页唯一管理入口（设置页的同名 Section 已删）
-    editMcp?.let { origin ->
-        McpEditorDialog(
-            initial = origin,
-            isNew = app.prefs.mcpServers.none { it.id == origin.id },
-            onDismiss = { editMcp = null },
-            onSave = { edited ->
-                app.prefs.upsertMcp(edited)
-                app.mcp.invalidate(edited.id)
-                app.refreshMcp()
-                editMcp = null
-            },
-            onDelete = if (app.prefs.mcpServers.any { it.id == origin.id }) {
-                {
-                    app.prefs.deleteMcp(origin.id)
-                    app.mcp.invalidate(origin.id)
-                    app.refreshMcp()
-                    editMcp = null
-                }
-            } else null,
-        )
-    }
 }
 
 /* ---------------- 展开区扁平行 ---------------- */
@@ -915,15 +783,18 @@ private object CapTint {
     @get:Composable val Skill: Color get() = tintFor(4)     // 技能与记忆
 }
 
+/**
+ * 能力入口行 / 三级页内容容器（批 4 收尾，折叠逻辑已删）：
+ * 一级列表里是图标+标题+摘要+徽标+› 的行，点按进三级页（或直达 Sub 页）；
+ * pageMode（三级页内）只渲染 content，标题已在页顶栏。
+ */
 @Composable
 private fun CapabilityCard(
     icon: ImageVector,
     title: String,
     desc: String,
     badge: @Composable () -> Unit,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    /** 三级页模式（批 3）：只渲染内容，行头/分割线不画——标题已在页顶栏 */
+    onClick: () -> Unit,
     pageMode: Boolean = false,
     /** 图标分组色：6 张卡全绿时扫读只能靠读字，和设置页一样按用途分色 */
     tint: Color = Accent,
@@ -933,7 +804,7 @@ private fun CapabilityCard(
         if (!pageMode) Row(
             Modifier
                 .fillMaxWidth()
-                .clickable { onToggle() }
+                .clickable { onClick() }
                 .padding(horizontal = 4.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -963,7 +834,7 @@ private fun CapabilityCard(
                 modifier = Modifier.padding(start = 4.dp).size(20.dp),
             )
         }
-        if (expanded) {
+        if (pageMode) {
             Column(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1036,12 +907,14 @@ private const val SKILL_TEMPLATE = """# 技能名
 """
 
 /**
- * 看全文 + 删除。
+ * 技能查看页（批 4，原 SkillViewDialog 整页化）：看全文 + 删除（两段式确认保留）。
  * 用 SelectionContainer 包【文本本身】而不是整行：外面没有输入框抢焦点，这里可以正常长按选中。
+ * 删除结果写回 toolsHost.skillMsg，返回技能页就地回显（与弹窗时代同口径）。
  */
 @Composable
-private fun SkillViewDialog(name: String, onClose: () -> Unit, onDelete: () -> Unit) {
+internal fun SkillViewPage(app: AppState, name: String, onBack: () -> Unit) {
     val ctx = LocalContext.current
+    val host = app.toolsHost
     var body by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     var confirming by remember { mutableStateOf(false) }
@@ -1052,104 +925,113 @@ private fun SkillViewDialog(name: String, onClose: () -> Unit, onDelete: () -> U
             .onFailure { err = it.message ?: "读不到这个技能的内容" }
     }
 
-    JAlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    name,
-                    color = TextMain,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Normal,
-                    modifier = Modifier.weight(1f),
-                )
-                JChip("SKILL.md", TextSub, CardAlt)
-            }
-        },
-        text = {
-            Column(Modifier.fillMaxWidth()) {
-                when {
-                    err.isNotBlank() -> JHint(err)
-                    body.isBlank() -> JHint("读取中…")
-                    else -> SelectionContainer {
-                        Text(
-                            body,
-                            color = TextMain,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 420.dp)
-                                .verticalScroll(rememberScrollState()),
-                        )
+    EditorPageScaffold(
+        app = app,
+        title = name,
+        subtitle = "SKILL.md",
+        dirty = false,
+        onBack = onBack,
+        bottomBar = { _ ->
+            JButton(
+                if (confirming) "确认删除" else "删除",
+                modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true,
+            ) {
+                if (!confirming) {
+                    confirming = true
+                } else {
+                    host.scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            runCatching { SkillImporter.delete(app.ctx, name) }.getOrDefault(false)
+                        }
+                        host.skillMsgErr = !ok
+                        host.skillMsg = if (ok) "已删除技能：$name" else "删除失败：$name"
+                        host.reloadSkills(app)
                     }
-                }
-                if (confirming) {
-                    Spacer(Modifier.height(10.dp))
-                    JHint("删掉后这个技能不再出现在技能列表，模型也看不到它。不可撤销。")
+                    onBack()
                 }
             }
+            JButton(
+                if (confirming) "取消" else "关闭",
+                modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true,
+            ) { if (confirming) confirming = false else onBack() }
         },
-        confirmButton = {
-            JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
-                Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp)
+    ) {
+        when {
+            err.isNotBlank() -> JHint(err)
+            body.isBlank() -> JHint("读取中…")
+            else -> SelectionContainer {
+                Text(
+                    body,
+                    color = TextMain,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = { if (confirming) confirming = false else onClose() }) {
-                Text(if (confirming) "取消" else "关闭", color = TextSub, fontSize = 13.sp)
-            }
-        },
-    )
+        }
+        if (confirming) {
+            Spacer(Modifier.height(10.dp))
+            JHint("删掉后这个技能不再出现在技能列表，模型也看不到它。不可撤销。")
+        }
+    }
 }
 
+/** 新建技能页（批 4，原 SkillNewDialog 整页化）：保存结果写回 host，返回技能页回显。 */
 @Composable
-private fun SkillNewDialog(onClose: () -> Unit, onSave: (String, String) -> Unit) {
+internal fun SkillNewPage(app: AppState, onBack: () -> Unit) {
+    val host = app.toolsHost
     var name by remember { mutableStateOf("") }
     var body by remember { mutableStateOf(SKILL_TEMPLATE) }
     val ready = name.isNotBlank() && body.isNotBlank()
+    val dirty = name.isNotEmpty() || body != SKILL_TEMPLATE
 
-    JAlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("新建技能", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Normal) },
-        text = {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                JField("技能名", name, { name = it }, placeholder = "如：weekly-backup")
-                Spacer(Modifier.height(10.dp))
-                JField(
-                    "SKILL.md 内容",
-                    body,
-                    { body = it },
-                    singleLine = false,
-                    maxLines = 14,
-                    modifier = Modifier.heightIn(min = 180.dp),
-                    editor = true,
-                )
-                JMonoHint(
-                    "第一行写「# 技能名」。模型只看名字和首段描述，需要时才读全文",
-                    modifier = Modifier.padding(top = 6.dp),
-                )
+    EditorPageScaffold(
+        app = app,
+        title = "新建技能",
+        subtitle = "技能与记忆",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton("保存", modifier = Modifier.weight(1f), small = true, enabled = ready) {
+                val n = name
+                val b = body
+                host.scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching { SkillImporter.create(app.ctx, n, b) }
+                    }
+                    res.onSuccess {
+                        host.skillMsgErr = false
+                        host.skillMsg = if (it.overwrote) "已更新技能：${it.name}" else "已创建技能：${it.name}"
+                        host.reloadSkills(app)
+                    }.onFailure {
+                        host.skillMsgErr = true
+                        host.skillMsg = "保存失败：${it.message ?: it.javaClass.simpleName}"
+                    }
+                }
+                onBack()
             }
         },
-        confirmButton = {
-            JDialogTextButton(onClick = { onSave(name, body) }, enabled = ready) {
-                Text("保存", color = if (ready) AccentDeep else TextDim, fontSize = 13.sp)
-            }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
-        },
-    )
+    ) {
+        Column {
+            JField("技能名", name, { name = it }, placeholder = "如：weekly-backup")
+            Spacer(Modifier.height(10.dp))
+            JField(
+                "SKILL.md 内容",
+                body,
+                { body = it },
+                singleLine = false,
+                maxLines = 14,
+                modifier = Modifier.heightIn(min = 180.dp),
+                editor = true,
+            )
+            JMonoHint(
+                "第一行写「# 技能名」。模型只看名字和首段描述，需要时才读全文",
+                modifier = Modifier.padding(top = 6.dp),
+            )
+        }
+    }
 }
 
 /* ---------------- 多 Agent 团队看板（CodeForge 移植） ---------------- */
@@ -1255,116 +1137,117 @@ private fun TeamTaskRow(task: TeamTask, app: AppState) {
     }
 }
 
-/** 派遣表单弹层：goal + 若干任务行（标题/类型/指令），派遣后关窗。 */
+/** 派遣表单页（批 4，原 TeamDispatchDialog 整页化）：goal + 若干任务行，派遣后弹栈。 */
 @Composable
-private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
+internal fun TeamDispatchPage(app: AppState, onBack: () -> Unit) {
     var goal by remember { mutableStateOf("") }
     val rows = remember { mutableStateListOf("", "", "") }
     var type by remember { mutableStateOf(TeamTask.TYPE_CODE) }
     // 专家角色（可选）：选了子 Agent 就以该人设干活，不选则是无人设的工程师
     var characterId by remember { mutableStateOf("") }
     val roles = remember { app.chars.characters.filter { it.delegatable && it.enabled } }
-    JAlertDialog(
-        onDismissRequest = onClose,
-        containerColor = Card,
-        title = { Text("派遣子 Agent 团队", fontSize = 15.sp) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                JHint("每个子 Agent 在独立 git 分支 + worktree 工作，完成后进待审查队列由你逐个合并。")
-                Spacer(Modifier.height(8.dp))
-                JInput(
-                    value = goal, onChange = { goal = it }, singleLine = true,
-                    label = "总体目标",
-                )
-                Spacer(Modifier.height(8.dp))
-                rows.forEachIndexed { i, title ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        JInput(
-                            value = title, onChange = { rows[i] = it }, singleLine = true,
-                            label = "子任务 ${i + 1} 标题",
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (rows.size > 1) {
-                            IconButton(onClick = { rows.removeAt(i) }, backgroundColor = Color.Transparent, cornerRadius = 20.dp, minWidth = 40.dp, minHeight = 40.dp) {
-                                Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(16.dp))
-                            }
+    val dirty = goal.isNotEmpty() || rows.any { it.isNotEmpty() } ||
+        type != TeamTask.TYPE_CODE || characterId.isNotEmpty()
+    EditorPageScaffold(
+        app = app,
+        title = "派遣子 Agent 团队",
+        subtitle = "多 Agent 团队与 Git",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton(
+                "派遣",
+                modifier = Modifier.weight(1f), small = true,
+                enabled = goal.isNotBlank() && rows.any { it.isNotBlank() },
+            ) {
+                val specs = rows.filter { it.isNotBlank() }.map {
+                    TeamTaskSpec(title = it, instruction = it, type = type, characterId = characterId)
+                }
+                app.dispatchTeamFromUi(goal, specs)
+                onBack()
+            }
+        },
+    ) {
+        Column {
+            JHint("每个子 Agent 在独立 git 分支 + worktree 工作，完成后进待审查队列由你逐个合并。")
+            Spacer(Modifier.height(8.dp))
+            JInput(
+                value = goal, onChange = { goal = it }, singleLine = true,
+                label = "总体目标",
+            )
+            Spacer(Modifier.height(8.dp))
+            rows.forEachIndexed { i, title ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    JInput(
+                        value = title, onChange = { rows[i] = it }, singleLine = true,
+                        label = "子任务 ${i + 1} 标题",
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (rows.size > 1) {
+                        IconButton(onClick = { rows.removeAt(i) }, backgroundColor = Color.Transparent, cornerRadius = 20.dp, minWidth = 40.dp, minHeight = 40.dp) {
+                            Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(16.dp))
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(TeamTask.TYPE_CODE, TeamTask.TYPE_TEST, TeamTask.TYPE_DOCS, TeamTask.TYPE_RESEARCH).forEach { t ->
-                        val sel = type == t
+                Spacer(Modifier.height(4.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(TeamTask.TYPE_CODE, TeamTask.TYPE_TEST, TeamTask.TYPE_DOCS, TeamTask.TYPE_RESEARCH).forEach { t ->
+                    val sel = type == t
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (sel) Line else CardAlt,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { type = t },
+                    ) {
+                        Text(
+                            t, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+            if (roles.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text("专家角色（可选）", color = TextSub, fontSize = 11.sp)
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val chips = listOf("" to "无人设") + roles.map { it.id to "${it.avatar}${it.name}" }
+                    chips.forEach { (cid, label) ->
+                        val sel = characterId == cid
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = if (sel) Line else CardAlt,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { type = t },
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { characterId = cid },
                         ) {
                             Text(
-                                t, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
+                                label, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             )
                         }
                     }
                 }
-                if (roles.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("专家角色（可选）", color = TextSub, fontSize = 11.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        val chips = listOf("" to "无人设") + roles.map { it.id to "${it.avatar}${it.name}" }
-                        chips.forEach { (cid, label) ->
-                            val sel = characterId == cid
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (sel) Line else CardAlt,
-                                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { characterId = cid },
-                            ) {
-                                Text(
-                                    label, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                JTextButton(onClick = { rows.add("") }) {
-                    Text("+ 再加一个子任务", color = AccentDeep, fontSize = 13.sp)
-                }
             }
-        },
-        confirmButton = {
-            JDialogTextButton(
-                enabled = goal.isNotBlank() && rows.any { it.isNotBlank() },
-                onClick = {
-                    val specs = rows.filter { it.isNotBlank() }.map {
-                        TeamTaskSpec(title = it, instruction = it, type = type, characterId = characterId)
-                    }
-                    app.dispatchTeamFromUi(goal, specs)
-                    onClose()
-                },
-            ) { Text("派遣", color = AccentDeep) }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = onClose) { Text("取消", color = TextDim) }
-        },
-    )
+            JTextButton(onClick = { rows.add("") }) {
+                Text("+ 再加一个子任务", color = AccentDeep, fontSize = 13.sp)
+            }
+        }
+    }
 }
 
 /**
  * 多 Agent 团队看板内容：总览 + 模型分档映射 + 并行配额 + 任务看板（逐个审查合并）。
- * 弹窗状态由调用方（ToolsScreen）提升持有：卡片展开内容随滚动离开组合时 Dialog 不该被带走。
+ * 模型分档选择弹层状态由调用方提升持有；派遣已改四级页（批 4），经 onDispatch 压栈。
  */
 @Composable
 private fun TeamSection(
     app: AppState,
     mapPicker: String?,
     onMapPicker: (String?) -> Unit,
-    showDispatch: Boolean,
-    onShowDispatch: (Boolean) -> Unit,
+    onDispatch: () -> Unit,
 ) {
     val prefs = app.prefs
     val profiles = prefs.profiles
@@ -1435,7 +1318,7 @@ private fun TeamSection(
         TeamStepper("单任务最大回退次数", prefs.teamMaxRetries, 0..5) { prefs.teamMaxRetries = it }
     }
 
-    JFlatSection(title = "团队任务", trailing = { JButton("+ 新派遣", small = true, kind = JBtn.Primary) { onShowDispatch(true) } }) {
+    JFlatSection(title = "团队任务", trailing = { JButton("+ 新派遣", small = true, kind = JBtn.Primary) { onDispatch() } }) {
         if (app.teamTasks.isEmpty()) {
             JHint("还没有任务。点「+ 新派遣」，或直接在对话里让我派遣团队（我会调用 dispatch_team 工具）。")
         } else {
@@ -1593,10 +1476,6 @@ private fun TeamSection(
                 JDialogTextButton(onClick = { onMapPicker(null) }) { Text("取消", color = TextDim) }
             },
         )
-    }
-
-    if (showDispatch) {
-        TeamDispatchDialog(app) { onShowDispatch(false) }
     }
 
     // 冲突文件三方 diff + 用我的/用它的

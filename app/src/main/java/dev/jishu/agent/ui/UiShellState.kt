@@ -13,14 +13,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 界面壳状态（AppState 拆分第 8 块）：展开分区、切页请求、提示条、各类开关。
+ * 界面壳状态（AppState 拆分第 8 块）：切页请求、提示条、各类开关。
  *
  * 这批字段的共同点：**它们只影响「界面现在长什么样」，不影响业务判断**。
  * 之前散在 AppState 各处，读它们的 Composable 会被业务状态的变化牵连重组；
  * 集中到一个对象后，改业务状态不再让展开面板失效。
  *
- * 设置页 Linux 分区的 6 个展开开关（envOpen*）拆分第二轮第 5 步已归位到这里，
- * AppState 留同名转发，SettingsScreen/App 的既有读写写法不变。
+ * （设置分区展开态 settingsOpen/envOpen* 已随设置改二级页批 1/4 删除：
+ * 分区即页面，展开态由导航栈表达。）
  */
 class UiShellState(
     private val ctx: Context,
@@ -28,19 +28,8 @@ class UiShellState(
     private val scope: CoroutineScope,
 ) {
 
-    /** 设置页当前展开的分区 id（空=全收起） */
-    var settingsOpen by mutableStateOf("")
-
     /** 中枢页「状态与自动化」旧卡片折叠区的展开态（切 tab 回来保持） */
     var hubLegacyOpen by mutableStateOf(false)
-
-    /** 设置页 Linux 环境卡各分区展开态：环境总览 / Linux 环境 / apt 换源 / 构建工具 / 插件 / 工具 */
-    var envOpenEnv by mutableStateOf(false)
-    var envOpenLinux by mutableStateOf(false)
-    var envOpenApt by mutableStateOf(false)
-    var envOpenBuild by mutableStateOf(false)
-    var envOpenPlugin by mutableStateOf(false)
-    var envOpenTool by mutableStateOf(false)
 
     /**
      * 跨页面跳转意图（取代旧的 tabRequest 数字约定）：App.kt 消费后置回 null。

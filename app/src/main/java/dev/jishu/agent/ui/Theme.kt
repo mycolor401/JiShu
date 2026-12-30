@@ -382,7 +382,7 @@ fun JCardTitle(text: String, trailing: @Composable (() -> Unit)? = null) {
 /**
  * 二级页扁平分组：一行标题 + 内容 + 1dp 细分割线。
  *
- * 替代「一屏十几个 JCard 叠在一起」的旧布局，和设置/工具页的 SettingSection 同一套视觉：
+ * 替代「一屏十几个 JCard 叠在一起」的旧布局，和设置/工具页分区同一套视觉：
  * 标题 15sp Medium，内容直接落在页面底色上，不再有整块白卡圆角。
  */
 @Composable

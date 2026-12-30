@@ -345,6 +345,7 @@ fun JiShuApp(state: AppState) {
                     Screen.Home -> ChatScreen(
                         state,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onOpenMemory = { nav.open(Screen.Editor("memory", "")) },
                     )
                     Screen.Hub -> HubScreen(state, onBack = { nav.back() })
                     Screen.Settings -> SettingsScreen(
@@ -365,10 +366,11 @@ fun JiShuApp(state: AppState) {
                         state,
                         section = current.id,
                         onOpenSection = { id -> nav.open(Screen.ToolsSection(id)) },
+                        onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
                         onBack = { nav.back() },
                         onOpenTab = { id -> nav.open(Screen.Sub(id)) },
                     )
-                    // 编辑三级页（批 2）：模型/快捷/定时/日志/提示词条目/十层单层
+                    // 编辑页（批 2 管理中心六页 + 批 4 工具页五页，kind 分发见 EditorPage）
                     is Screen.Editor -> EditorPage(
                         state,
                         kind = current.kind,
@@ -379,6 +381,7 @@ fun JiShuApp(state: AppState) {
                     Screen.Tools -> ToolsScreen(
                         state,
                         onOpenSection = { id -> nav.open(Screen.ToolsSection(id)) },
+                        onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
                         onBack = { nav.back() },
                         onOpenTab = { id -> nav.open(Screen.Sub(id)) },
                     )
@@ -391,6 +394,7 @@ fun JiShuApp(state: AppState) {
                         else -> ChatScreen(
                             state,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenMemory = { nav.open(Screen.Editor("memory", "")) },
                         )
                     }
                     is Screen.Review -> TaskReviewScreen(state, onBack = { nav.back() })

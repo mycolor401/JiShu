@@ -206,6 +206,8 @@ internal fun ContinueRow(onContinue: () -> Unit) {
 fun ChatScreen(
     state: AppState,
     onOpenDrawer: () -> Unit = {},
+    /** 顶栏菜单「记忆」：压 Editor(memory) 页（批 4，原弹窗） */
+    onOpenMemory: () -> Unit = {},
 ) {
     // 输入框文字提升到 AppState(state.composer.chatInput)，切页面/切 tab 不再丢
     var attachMenu by remember { mutableStateOf(false) }
@@ -215,8 +217,6 @@ fun ChatScreen(
     val scope = rememberCoroutineScope()
     val attachDir = remember { File(ctx.filesDir, "attachments") }
     val listState = state.chatList
-    // 记忆管理弹窗（顶栏菜单「记忆」打开）
-    var showMemory by remember { mutableStateOf(false) }
     // 语音输入：转写结果只追加进输入框，不自动发送
     val voice = rememberVoiceInput(state) { text ->
         state.composer.chatInput = if (state.composer.chatInput.isBlank()) text
@@ -655,7 +655,7 @@ fun ChatScreen(
                 onShowSessions = onOpenDrawer,
                 onAddTask = { showAddTask = true },
                 onShowUsageDetail = { showUsageDetail = true },
-                onOpenMemory = { showMemory = true },
+                onOpenMemory = onOpenMemory,
                 onOpenDrawer = onOpenDrawer,
                 vdPreviewOn = vdPreviewOn,
                 onToggleVdPreview = {
@@ -1253,11 +1253,6 @@ fun ChatScreen(
                 }
             },
         )
-    }
-
-    // 记忆管理弹窗（对话页菜单「记忆」进入，不必切到设置）
-    if (showMemory) {
-        MemoryManagerDialog(state) { showMemory = false }
     }
 
     // 添加未来任务：只收一个标题。步骤留给模型后续用 task_update 补——

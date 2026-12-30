@@ -522,33 +522,12 @@ class AppState(val ctx: Context) {
     val toolsList = LazyListState()
     val scriptsList = LazyListState()
     val chatList = LazyListState()
-    // 设置页/能力页/机枢环境卡的展开分区：提升到 AppState，切 tab 再回来
-    // 不再重置成折叠(原来 remember 在页内，页 Composable 销毁即丢，切走再回全收了)
     /** 界面壳状态（重构第 8 块，见 UiShellState.kt）。 */
     val shell = UiShellState(ctx, prefs, scope)
     /** 管理中心 host 状态（设置改二级页批 1，见 SettingsHost.kt）：随 App 存活，切页不丢。 */
     val settingsHost = SettingsHostState(ctx, prefs, scope)
     /** 工具与能力 host 状态（设置改二级页批 3，见 ToolsHost.kt）：随 App 存活，切页不丢。 */
     val toolsHost = ToolsHostState(prefs, scope)
-    /** 设置页 Linux 环境卡各分区展开态已归位 UiShellState（拆分第二轮第 5 步），此处只转发。 */
-    var envOpenEnv: Boolean
-        get() = shell.envOpenEnv
-        set(v) { shell.envOpenEnv = v }
-    var envOpenLinux: Boolean
-        get() = shell.envOpenLinux
-        set(v) { shell.envOpenLinux = v }
-    var envOpenApt: Boolean
-        get() = shell.envOpenApt
-        set(v) { shell.envOpenApt = v }
-    var envOpenBuild: Boolean
-        get() = shell.envOpenBuild
-        set(v) { shell.envOpenBuild = v }
-    var envOpenPlugin: Boolean
-        get() = shell.envOpenPlugin
-        set(v) { shell.envOpenPlugin = v }
-    var envOpenTool: Boolean
-        get() = shell.envOpenTool
-        set(v) { shell.envOpenTool = v }
     /**
      * 回合执行领域（重构第 2 步，见 TurnState.kt）。17 个字段整体迁出。
      *

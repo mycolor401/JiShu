@@ -28,9 +28,6 @@ import kotlinx.coroutines.withContext
  * 也从 AppState 搬入本类（原靠 probe 回调桥接，现直接注入 ctx/prefs 与
  * runtimeProvider lambda——runtime() 要读当前 sessionId，必须延迟求值，
  * 沿用 PluginState 的写法）。AppState 只留同名薄转发，调用点零改动。
- *
- * 环境面板的 6 个展开开关（envOpen*）不在这里：它们是纯 UI 壳状态，
- * 已归位 [UiShellState]，混进来会让这个类开始依赖 Compose 布局语义。
  */
 class EnvState(
     private val ctx: Context,

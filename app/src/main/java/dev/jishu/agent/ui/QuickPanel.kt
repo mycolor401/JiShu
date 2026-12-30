@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -52,7 +53,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
@@ -402,20 +406,20 @@ fun QuickPanel(
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp),
             ) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
                             "消耗洞察",
                             color = TextMain,
                             fontSize = 24.sp,
-                            fontWeight = FontWeight.Normal,
+                            fontWeight = FontWeight.Medium,
                         )
                         Text(
                             "$dateText · 本地账本",
                             color = TextDim,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(top = 2.dp),
+                            fontSize = 11.5.sp,
+                            modifier = Modifier.padding(top = 3.dp),
                         )
                     }
                     JIconButton(Icons.Outlined.Refresh, "刷新消耗数据", bg = CardAlt) { tick++ }
@@ -423,40 +427,77 @@ fun QuickPanel(
                     JIconButton(Icons.Outlined.Close, "关闭消耗洞察", bg = CardAlt) { onClose() }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(16.dp))
 
-                /* ---- 今日消耗总览 ---- */
-                Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                    Text("今日消耗", color = TextDim, fontSize = 13.sp)
-                    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 2.dp)) {
+                /* ---- 今日消耗总览：浅灰 hero 卡，大数字是全屏第一层级 ---- */
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(CardShape)
+                        .background(CardAlt)
+                        .padding(horizontal = 16.dp, vertical = 15.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            formatTokens(snap.todayTokens),
-                            color = TextMain,
-                            fontSize = 36.sp,
-                            fontWeight = FontWeight.Normal,
-                        )
-                        Text(
-                            " tokens",
-                            color = TextDim,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(bottom = 7.dp),
+                            "今日消耗",
+                            color = TextSub,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
                         )
                         val todayT = daily.lastOrNull()?.second ?: 0L
                         val yestT = daily.dropLast(1).lastOrNull()?.second ?: 0L
                         if (yestT > 0L) {
                             val pct = (((todayT - yestT) * 100) / yestT).toInt()
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                "较昨日 " + (if (pct >= 0) "+" else "") + pct + "%",
-                                color = when {
-                                    pct > 0 -> AccentDeep
-                                    pct < 0 -> Warn
-                                    else -> TextDim
-                                },
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(bottom = 8.dp),
-                            )
+                            // 涨跌胶囊：软底 + 深字，和大数字同行会挤，挂在标签行右端
+                            val fg = when {
+                                pct > 0 -> AccentDeep
+                                pct < 0 -> Warn
+                                else -> TextSub
+                            }
+                            val bg = when {
+                                pct > 0 -> AccentSoft
+                                pct < 0 -> WarnSoft
+                                else -> Line.copy(alpha = 0.55f)
+                            }
+                            val arrow = when {
+                                pct > 0 -> "↑"
+                                pct < 0 -> "↓"
+                                else -> ""
+                            }
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(bg)
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                            ) {
+                                Text(
+                                    "较昨日 " + arrow + abs(pct) + "%",
+                                    color = fg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
                         }
+                    }
+                    Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
+                        Text(
+                            formatTokens(snap.todayTokens),
+                            color = TextMain,
+                            fontSize = 40.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.5).sp,
+                            lineHeight = 44.sp,
+                            maxLines = 1,
+                        )
+                        Text(
+                            "tokens",
+                            color = TextDim,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(start = 5.dp, bottom = 7.dp),
+                        )
                     }
                     Text(
                         buildString {
@@ -465,21 +506,20 @@ fun QuickPanel(
                             if (snap.toolFails > 0) append(" · 工具失败率 " + failRateText(snap.toolFails, snap.toolCalls))
                         },
                         color = TextSub,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(top = 4.dp),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 5.dp),
                     )
                     UsageMixBar(snap.todayPrompt, snap.todayCached, snap.todayCompletion, enter.value)
                 }
 
-                Spacer(Modifier.height(10.dp))
-
                 /* ---- 近 7 天趋势 ---- */
-                JFlatSection(title = "近 7 天") {
+                PanelSection(title = "近 7 天") {
                     TrendAreaChart(daily, enter.value)
                 }
 
                 /* ---- 按供应商 ---- */
-                JFlatSection(title = "按供应商") {
+                PanelSection(title = "按供应商") {
                     if (vendorUsage.isEmpty()) {
                         JHint("还没有调用记录。发一条消息后，这里会按供应商和模型画出消耗图。")
                     } else {
@@ -494,149 +534,103 @@ fun QuickPanel(
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             DonutChart(slices, formatTokens(totalAll), "累计 tokens", enter.value)
-                            Spacer(Modifier.width(14.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 slices.forEach { sl ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(Modifier.size(8.dp).clip(RoundedCornerShape(999.dp)).background(sl.color))
-                                        Spacer(Modifier.width(6.dp))
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
                                             sl.label,
                                             color = TextSub,
-                                            fontSize = 12.sp,
-                                            maxLines = 2,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
+                                        // 百分比定宽右对齐成列，9% / 100% 右缘齐平
                                         Text(
                                             "${sl.value * 100 / totalAll}%",
                                             color = TextMain,
-                                            fontSize = 12.sp,
+                                            fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.End,
+                                            maxLines = 1,
+                                            modifier = Modifier.width(42.dp),
                                         )
                                     }
                                 }
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(18.dp))
                         val maxV = vendorUsage.maxOf { it.total }.coerceAtLeast(1L)
-                        vendorUsage.take(4).forEach { v ->
+                        vendorUsage.take(4).forEachIndexed { vi, v ->
+                            if (vi > 0) Spacer(Modifier.height(16.dp))
                             val cache = if (v.prompt > 0L) (v.cached * 100 / v.prompt).toInt() else -1
                             val barColor = slices.firstOrNull { it.label == v.label }?.color ?: Accent
-                            Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        v.label,
-                                        color = TextMain,
-                                        fontSize = 15.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        formatTokens(v.total),
-                                        color = TextMain,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(start = 8.dp),
-                                    )
-                                }
-                                Spacer(Modifier.height(5.dp))
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .background(Line.copy(alpha = 0.6f), RoundedCornerShape(999.dp)),
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth(((v.total.toFloat() / maxV.toFloat()).coerceIn(0.02f, 1f)) * enter.value.coerceIn(0.02f, 1f))
-                                            .height(6.dp)
-                                            .background(barColor, RoundedCornerShape(999.dp)),
-                                    )
-                                }
-                                Text(
-                                    buildString {
-                                        append("" + v.requests + " 次请求 · 占比 " + (v.total * 100 / totalAll) + "%")
-                                        if (v.today > 0L) append(" · 今日 " + formatTokens(v.today))
-                                        if (cache >= 0) append(" · 缓存 " + cache + "%")
-                                        if (v.cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", v.cost))
-                                    },
-                                    color = TextDim,
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
-                                )
-                            }
+                            UsageRankRow(
+                                label = v.label,
+                                value = formatTokens(v.total),
+                                fraction = v.total.toFloat() / maxV.toFloat(),
+                                barColor = barColor,
+                                barHeight = 6.dp,
+                                labelSize = 14.5.sp,
+                                valueSize = 14.sp,
+                                valueColor = TextMain,
+                                meta = buildString {
+                                    append("" + v.requests + " 次请求 · 占比 " + (v.total * 100 / totalAll) + "%")
+                                    if (v.today > 0L) append(" · 今日 " + formatTokens(v.today))
+                                    if (cache >= 0) append(" · 缓存 " + cache + "%")
+                                    if (v.cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", v.cost))
+                                },
+                                progress = enter.value,
+                            )
                         }
                     }
                 }
 
                 /* ---- 按模型 ---- */
-                JFlatSection(title = "按模型") {
+                PanelSection(title = "按模型") {
                     if (models.isEmpty()) {
                         JHint("暂无模型消耗数据")
                     } else {
                         val top = models.take(8)
                         val maxM = top.maxOf { it.totalTokens }.coerceAtLeast(1L)
-                        top.forEach { m ->
+                        top.forEachIndexed { mi, m ->
+                            if (mi > 0) Spacer(Modifier.height(14.dp))
                             val hostLabel = vendorLabel(profiles, m.host)
                             val cache = if (m.promptTokens > 0L) (m.cachedTokens * 100 / m.promptTokens).toInt() else -1
                             val pricing = profiles.firstOrNull { usageHostOf(it.baseUrl) == m.host && it.hasPricing }
                             val cost = pricing?.estimateCost(m.promptTokens, m.completionTokens)
-                            Column(Modifier.fillMaxWidth()) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        dev.jishu.agent.core.ModelName.stripVendor(m.model).ifBlank { "未知模型" },
-                                        color = TextMain,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        formatTokens(m.totalTokens),
-                                        color = TextSub,
-                                        fontSize = 12.5.sp,
-                                        modifier = Modifier.padding(start = 8.dp),
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .background(Line.copy(alpha = 0.5f), RoundedCornerShape(999.dp)),
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth(((m.totalTokens.toFloat() / maxM.toFloat()).coerceIn(0.02f, 1f)) * enter.value.coerceIn(0.02f, 1f))
-                                            .height(5.dp)
-                                            .background(TextMain.copy(alpha = 0.7f), RoundedCornerShape(999.dp)),
-                                    )
-                                }
-                                Text(
-                                    buildString {
-                                        append(hostLabel)
-                                        append(" · ${m.requests} 次")
-                                        if (m.todayTokens > 0L) append(" · 今日 ${formatTokens(m.todayTokens)}")
-                                        if (cache >= 0) append(" · 缓存 $cache%")
-                                        if (cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", cost))
-                                    },
-                                    color = TextDim,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 2,
-                                    modifier = Modifier.padding(top = 3.dp, bottom = 2.dp),
-                                )
-                            }
+                            UsageRankRow(
+                                label = dev.jishu.agent.core.ModelName.stripVendor(m.model).ifBlank { "未知模型" },
+                                value = formatTokens(m.totalTokens),
+                                fraction = m.totalTokens.toFloat() / maxM.toFloat(),
+                                barColor = TextMain.copy(alpha = 0.55f),
+                                barHeight = 5.dp,
+                                labelSize = 13.5.sp,
+                                valueSize = 12.5.sp,
+                                valueColor = TextSub,
+                                meta = buildString {
+                                    append(hostLabel)
+                                    append(" · ${m.requests} 次")
+                                    if (m.todayTokens > 0L) append(" · 今日 ${formatTokens(m.todayTokens)}")
+                                    if (cache >= 0) append(" · 缓存 $cache%")
+                                    if (cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", cost))
+                                },
+                                progress = enter.value,
+                            )
                         }
                         if (models.size > top.size) {
-                            JHint("另有 ${models.size - top.size} 个模型未显示")
+                            Box(Modifier.padding(top = 12.dp)) {
+                                JHint("另有 ${models.size - top.size} 个模型未显示")
+                            }
                         }
                     }
                 }
 
                 /* ---- 账户余量 ---- */
-                JFlatSection(title = "账户余量", trailing = {
+                PanelSection(title = "账户余量", trailing = {
                     JTextButton(onClick = { tick++ }, enabled = !loading) {
                         Text(if (loading) "查询中…" else "刷新", color = TextSub, fontSize = 12.sp)
                     }
@@ -645,7 +639,7 @@ fun QuickPanel(
                         JHint("还没有配置模型档案")
                     } else {
                         vendors.forEachIndexed { vi, v ->
-                            if (vi > 0) JDivider(Modifier.padding(vertical = 2.dp))
+                            if (vi > 0) PanelHairline()
                             val res = v.result
                             val sub = when {
                                 res == null -> "待查询"
@@ -669,24 +663,25 @@ fun QuickPanel(
                                 else -> res.exceptionOrNull()?.message?.take(40) ?: "查询失败"
                             }
                             Row(
-                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                Modifier.fillMaxWidth().padding(top = if (vi == 0) 0.dp else 10.dp, bottom = if (vi == vendors.lastIndex) 0.dp else 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         v.label,
                                         color = TextMain,
-                                        fontSize = 15.sp,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         sub,
                                         color = if (res?.isFailure == true) Warn else TextDim,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
+                                        modifier = Modifier.padding(top = 3.dp),
                                     )
                                 }
                                 val ok = res?.isSuccess == true
@@ -704,7 +699,9 @@ fun QuickPanel(
                                         else -> TextDim
                                     },
                                     fontSize = 17.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(start = 12.dp),
                                 )
                             }
                         }
@@ -712,32 +709,43 @@ fun QuickPanel(
                 }
 
                 /* ---- 账本明细（原工具页「用量」分区独有项，统计主场统一到右侧） ---- */
-                JFlatSection(title = "账本明细") {
-                    JInfoRow(
-                        "工具调用",
-                        "累计 ${formatTokens(snap.toolCalls)} 次 · 今日 ${formatTokens(snap.todayTools)} 次" +
-                            if (snap.toolFails > 0) {
-                                "\n失败 ${formatTokens(snap.toolFails)} 次（${failRateText(snap.toolFails, snap.toolCalls)}）"
-                            } else "",
-                    )
-                    JInfoRow(
-                        "累计输入 · 输出",
-                        buildString {
-                            append("累计 ${formatTokens(snap.totalTokens)} · 输入 ${formatTokens(snap.promptTokens)} · 输出 ${formatTokens(snap.completionTokens)}")
-                            if (snap.cacheHitRate < 0) {
-                                append("\n端点未返回缓存字段")
-                            } else {
-                                append("\n缓存命中 累计 ${snap.cacheHitRate}%")
-                                if (snap.todayCacheHitRate >= 0) append(" · 今日 ${snap.todayCacheHitRate}%")
-                            }
-                        },
-                    )
-                    JNavRow(
-                        title = "清空统计",
-                        subtitle = "只清本地账本，不影响会话和设置",
-                        trailing = { JChip("重置", Danger, DangerSoft) },
-                        onClick = { confirmReset = true },
-                    )
+                PanelSection(title = "账本明细") {
+                    // 浅灰圆角分组卡：和 hero 同一套表面，明细数据比标签更醒目
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(CardShape)
+                            .background(CardAlt)
+                            .padding(horizontal = 14.dp),
+                    ) {
+                        LedgerRow(
+                            "工具调用",
+                            "累计 ${formatTokens(snap.toolCalls)} 次 · 今日 ${formatTokens(snap.todayTools)} 次" +
+                                if (snap.toolFails > 0) {
+                                    "\n失败 ${formatTokens(snap.toolFails)} 次（${failRateText(snap.toolFails, snap.toolCalls)}）"
+                                } else "",
+                        )
+                        PanelHairline()
+                        LedgerRow(
+                            "累计输入 · 输出",
+                            buildString {
+                                append("累计 ${formatTokens(snap.totalTokens)} · 输入 ${formatTokens(snap.promptTokens)} · 输出 ${formatTokens(snap.completionTokens)}")
+                                if (snap.cacheHitRate < 0) {
+                                    append("\n端点未返回缓存字段")
+                                } else {
+                                    append("\n缓存命中 累计 ${snap.cacheHitRate}%")
+                                    if (snap.todayCacheHitRate >= 0) append(" · 今日 ${snap.todayCacheHitRate}%")
+                                }
+                            },
+                        )
+                        PanelHairline()
+                        JNavRow(
+                            title = "清空统计",
+                            subtitle = "只清本地账本，不影响会话和设置",
+                            trailing = { JChip("重置", Danger, DangerSoft) },
+                            onClick = { confirmReset = true },
+                        )
+                    }
                 }
 
                 Text(
@@ -745,9 +753,9 @@ fun QuickPanel(
                     color = TextDim,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(top = 20.dp),
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(24.dp))
             }
         }
     }
@@ -864,24 +872,141 @@ private fun hostOr(url: String): String =
 
 /* ---------------- 图形化小组件 ---------------- */
 
+/**
+ * 面板分区：统一留白节奏——分区上方 24dp、标题到内容 12dp，不再用分割线切分
+ * （ColorOS 靠留白和标题字重分组；JFlatSection 的标题/内容/分割线间距和面板
+ * hero 卡节奏对不上，所以面板内自备一份，不动设置页共用的那份）。
+ */
+@Composable
+private fun PanelSection(
+    title: String,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 24.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                title,
+                color = TextMain,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            trailing?.invoke()
+        }
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+/** 行间发丝线：比 JDivider 淡一档，落在浅灰卡/白底上都只是暗示分组。 */
+@Composable
+private fun PanelHairline() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Line.copy(alpha = 0.55f)))
+}
+
+/** 账本明细行：小标签在上、数据在下且更醒目（旧 JInfoRow 是标题大、数据小而灰，层级反了）。 */
+@Composable
+private fun LedgerRow(label: String, value: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 11.dp)) {
+        Text(label, color = TextDim, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Text(
+            value,
+            color = TextMain,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp,
+            modifier = Modifier.padding(top = 3.dp),
+        )
+    }
+}
+
+/**
+ * 供应商/模型排行行（共用一份保证节奏一致）：名称+数值一行、圆头进度条、副行。
+ * 旧实现两处各写一份，模型条轨道 4dp / 填充 5dp 还对不齐。
+ */
+@Composable
+private fun UsageRankRow(
+    label: String,
+    value: String,
+    fraction: Float,
+    barColor: Color,
+    barHeight: Dp,
+    labelSize: TextUnit,
+    valueSize: TextUnit,
+    valueColor: Color,
+    meta: String,
+    progress: Float,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                color = TextMain,
+                fontSize = labelSize,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                value,
+                color = valueColor,
+                fontSize = valueSize,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(barHeight)
+                .background(Line.copy(alpha = 0.55f), RoundedCornerShape(999.dp)),
+        ) {
+            Box(
+                Modifier
+                    // 最小 2% 保证小占比也留一个圆头；入场时随 progress 长出
+                    .fillMaxWidth(fraction.coerceIn(0.02f, 1f) * progress.coerceIn(0f, 1f))
+                    .height(barHeight)
+                    .background(barColor, RoundedCornerShape(999.dp)),
+            )
+        }
+        Text(
+            meta,
+            color = TextDim,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp,
+            maxLines = 2,
+            modifier = Modifier.padding(top = 5.dp),
+        )
+    }
+}
+
 private data class DonutSlice(val label: String, val value: Long, val color: Color)
 
-/** 近 7 天消耗面积折线：平滑曲线 + 渐变填充 + 均线 + 今日高亮。 */
+/** 近 7 天消耗面积折线：平滑曲线 + 柔和渐变填充 + 弱网格 + 均线 + 峰值/今日标注。 */
 @Composable
 private fun TrendAreaChart(daily: List<Pair<String, Long>>, progress: Float) {
     val maxDay = daily.maxOfOrNull { it.second } ?: 0L
     val total7 = daily.sumOf { it.second }
     val avg = if (daily.isNotEmpty()) total7 / daily.size else 0L
+    // 峰值点只做一圈光晕 + 日期加深，不挂浮动数值（峰值数已在标题行右端）
+    val peakIdx = if (maxDay > 0L) daily.indices.maxByOrNull { daily[it].second } ?: -1 else -1
     val accent = Accent
     val grid = Line
     val dim = TextDim
+    val ring = Card
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("7 天合计 ", color = TextSub, fontSize = 12.sp)
             Text(
-                "7 天合计 " + formatTokens(total7),
+                formatTokens(total7),
                 color = TextMain,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.weight(1f))
             if (maxDay > 0L) {
@@ -893,31 +1018,39 @@ private fun TrendAreaChart(daily: List<Pair<String, Long>>, progress: Float) {
                 )
             }
         }
-        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(116.dp)) {
             val w = size.width
             val h = size.height
-            val top = 16.dp.toPx()
-            val bottom = 10.dp.toPx()
+            val top = 18.dp.toPx()
+            val bottom = 8.dp.toPx()
+            // 左右内缩半个日期标签宽：首尾点落在标签中心正上方，不贴边
+            val inset = 16.dp.toPx()
             val plotH = h - top - bottom
+            // 网格只留三条极淡横线（基线略深），不抢折线
             for (i in 0..2) {
                 val y = top + plotH * i / 2f
-                drawLine(grid.copy(alpha = 0.7f), Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
+                drawLine(
+                    grid.copy(alpha = if (i == 2) 0.75f else 0.45f),
+                    Offset(inset, y),
+                    Offset(w - inset, y),
+                    strokeWidth = 0.8.dp.toPx(),
+                )
             }
             if (daily.isEmpty()) return@Canvas
             val n = daily.size
             val maxV = if (maxDay <= 0L) 1L else maxDay
-            fun px(i: Int): Float = if (n <= 1) w / 2f else w * i / (n - 1).toFloat()
+            fun px(i: Int): Float = if (n <= 1) w / 2f else inset + (w - inset * 2f) * i / (n - 1).toFloat()
             fun py(v: Long): Float = top + plotH - (v.toFloat() / maxV.toFloat()) * plotH
             val pts = daily.mapIndexed { i, pair -> Offset(px(i), py(pair.second)) }
             // 均线：虚线横贯图表，一眼看出今天是高于还是低于日均
             if (maxDay > 0L && avg > 0L) {
                 val ay = py(avg)
                 drawLine(
-                    dim.copy(alpha = 0.5f),
-                    Offset(0f, ay),
-                    Offset(w, ay),
+                    dim.copy(alpha = 0.45f),
+                    Offset(inset, ay),
+                    Offset(w - inset, ay),
                     strokeWidth = 1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f),
                 )
             }
             val line = Path()
@@ -934,42 +1067,57 @@ private fun TrendAreaChart(daily: List<Pair<String, Long>>, progress: Float) {
             }
             fill.lineTo(pts.last().x, h - bottom)
             fill.close()
+            // 三段渐变：顶部一层薄色，向下化到全透明，避免整块实色压住网格
             drawPath(
                 fill,
                 Brush.verticalGradient(
-                    listOf(accent.copy(alpha = 0.28f * progress), accent.copy(alpha = 0.02f * progress)),
+                    0f to accent.copy(alpha = 0.20f * progress),
+                    0.55f to accent.copy(alpha = 0.07f * progress),
+                    1f to accent.copy(alpha = 0f),
                     startY = top,
                     endY = h - bottom,
                 ),
             )
-            drawPath(line, accent, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
+            drawPath(line, accent, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
             pts.forEachIndexed { i, pt ->
-                val last = i == pts.lastIndex
-                if (last) {
-                    drawCircle(accent.copy(alpha = 0.18f * progress), radius = 8.dp.toPx() * progress, center = pt)
-                    drawCircle(accent, radius = 4.6.dp.toPx(), center = pt)
-                    drawCircle(Color.White, radius = 1.9.dp.toPx(), center = pt)
-                } else {
-                    drawCircle(Color.White, radius = 3.2.dp.toPx(), center = pt)
-                    drawCircle(accent, radius = 2.2.dp.toPx(), center = pt)
+                when {
+                    i == pts.lastIndex -> {
+                        drawCircle(accent.copy(alpha = 0.16f * progress), radius = 9.dp.toPx() * progress, center = pt)
+                        drawCircle(accent, radius = 4.8.dp.toPx(), center = pt)
+                        // 点心用面板底色而非纯白，深色下不扎眼
+                        drawCircle(ring, radius = 2.dp.toPx(), center = pt)
+                    }
+                    i == peakIdx -> {
+                        drawCircle(accent.copy(alpha = 0.14f * progress), radius = 7.5.dp.toPx() * progress, center = pt)
+                        drawCircle(accent, radius = 3.6.dp.toPx(), center = pt)
+                        drawCircle(ring, radius = 1.6.dp.toPx(), center = pt)
+                    }
+                    else -> {
+                        drawCircle(ring, radius = 3.4.dp.toPx(), center = pt)
+                        drawCircle(accent, radius = 2.2.dp.toPx(), center = pt)
+                    }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             daily.forEachIndexed { i, pair ->
                 val last = i == daily.lastIndex
                 Text(
                     if (last) "今天" else pair.first.takeLast(5).replace("-", "/"),
-                    color = if (last) TextMain else dim,
-                    fontSize = 10.sp,
-                    fontWeight = if (last) FontWeight.Medium else FontWeight.Normal,
+                    color = when {
+                        last -> TextMain
+                        i == peakIdx -> AccentDeep
+                        else -> dim
+                    },
+                    fontSize = 10.5.sp,
+                    fontWeight = if (last || i == peakIdx) FontWeight.Medium else FontWeight.Normal,
                 )
             }
         }
     }
 }
 
-/** 今日消耗结构条：缓存命中 / 新增输入 / 输出 三段比例。 */
+/** 今日消耗结构条：缓存命中 / 新增输入 / 输出 三段比例，分段胶囊 + 2dp 间隔。 */
 @Composable
 private fun UsageMixBar(prompt: Long, cached: Long, completion: Long, progress: Float = 1f) {
     if (prompt + completion <= 0L) return
@@ -979,45 +1127,49 @@ private fun UsageMixBar(prompt: Long, cached: Long, completion: Long, progress: 
     val uncachedP = ((prompt - hit).toFloat() / total).coerceIn(0f, 1f)
     val outP = (completion.toFloat() / total).coerceIn(0f, 1f)
     fun pct(v: Float): String = (v * 100f + 0.5f).toInt().toString() + "%"
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+    val cachedColor = Accent
+    val inputColor = Accent.copy(alpha = 0.38f)
+    val outputColor = TextMain.copy(alpha = 0.45f)
+    Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .height(10.dp)
                 .graphicsLayer { alpha = 0.35f + 0.65f * progress.coerceIn(0f, 1f) },
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (cachedP > 0f) Box(Modifier.weight(cachedP).fillMaxHeight().background(Accent))
-            if (uncachedP > 0f) Box(Modifier.weight(uncachedP).fillMaxHeight().background(Accent.copy(alpha = 0.32f)))
-            if (outP > 0f) Box(Modifier.weight(outP).fillMaxHeight().background(TextMain.copy(alpha = 0.42f)))
+            // 每段独立胶囊圆角：小占比段也是圆头，不再是方角切块
+            if (cachedP > 0f) Box(Modifier.weight(cachedP).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(cachedColor))
+            if (uncachedP > 0f) Box(Modifier.weight(uncachedP).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(inputColor))
+            if (outP > 0f) Box(Modifier.weight(outP).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(outputColor))
         }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            MixLegend("缓存 " + pct(cachedP), Accent)
-            MixLegend("输入 " + pct(uncachedP), Accent.copy(alpha = 0.32f))
-            MixLegend("输出 " + pct(outP), TextMain.copy(alpha = 0.42f))
+        // 图例三列与条同宽对齐：左贴左缘、中居中、右贴右缘
+        Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
+            Box(Modifier.weight(1f)) { MixLegend("缓存", pct(cachedP), cachedColor) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { MixLegend("输入", pct(uncachedP), inputColor) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { MixLegend("输出", pct(outP), outputColor) }
         }
     }
 }
 
 @Composable
-private fun MixLegend(label: String, color: Color) {
+private fun MixLegend(name: String, pct: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(7.dp).clip(RoundedCornerShape(999.dp)).background(color))
+        Spacer(Modifier.width(5.dp))
+        Text(name, color = TextDim, fontSize = 11.sp, maxLines = 1)
         Spacer(Modifier.width(4.dp))
-        Text(label, color = TextDim, fontSize = 10.5.sp, maxLines = 1)
+        Text(pct, color = TextSub, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
 /** 环形占比图：中心放总量，弧段按占比切分，入场时从 12 点方向依次张开。 */
 @Composable
 private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom: String, progress: Float = 1f) {
-    val track = Line.copy(alpha = 0.65f)
-    Box(Modifier.size(136.dp), contentAlignment = Alignment.Center) {
+    val track = Line.copy(alpha = 0.5f)
+    Box(Modifier.size(128.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 19.dp.toPx()
+            val stroke = 17.dp.toPx()
             val r = (size.minDimension - stroke) / 2f
             val c = Offset(size.width / 2f, size.height / 2f)
             val arcSize = Size(r * 2f, r * 2f)
@@ -1025,7 +1177,7 @@ private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom
             drawArc(track, 0f, 360f, false, topLeft, arcSize, style = Stroke(stroke))
             val total = slices.sumOf { it.value }.coerceAtLeast(1L)
             var start = -90f
-            val gap = if (slices.size > 1) 3f else 0f
+            val gap = if (slices.size > 1) 2.5f else 0f
             val visible = 360f * progress.coerceIn(0f, 1f)
             slices.forEach { sl ->
                 val sweep = (sl.value.toFloat() / total) * 360f
@@ -1047,8 +1199,8 @@ private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(centerTop, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-            Text(centerBottom, color = TextDim, fontSize = 10.5.sp, modifier = Modifier.padding(top = 1.dp))
+            Text(centerTop, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp, maxLines = 1)
+            Text(centerBottom, color = TextDim, fontSize = 10.5.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }
