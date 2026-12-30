@@ -18,7 +18,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material3.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -128,16 +128,15 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                     }
 
                     LinearProgressIndicator(
-                        progress = { frac },
+                        progress = frac,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
                             .clip(RoundedCornerShape(999.dp)),
-                        color = Accent,
-                        trackColor = Track,
-                        strokeCap = StrokeCap.Round,
-                        gapSize = 0.dp,
-                        drawStopIndicator = {},
+                        height = 6.dp,
+                        colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                            foregroundColor = Accent,
+                            backgroundColor = Track,
+                        ),
                     )
 
                     // 技能清单：每项一行浅底圆角格，装了打勾

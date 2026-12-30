@@ -12,7 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -237,9 +238,12 @@ private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
         if (prog != null) {
             LinearProgressIndicator(
                 progress = prog,
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                color = Accent,
-                trackColor = CardAlt,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)),
+                height = 6.dp,
+                colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                    foregroundColor = Accent,
+                    backgroundColor = CardAlt,
+                ),
             )
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

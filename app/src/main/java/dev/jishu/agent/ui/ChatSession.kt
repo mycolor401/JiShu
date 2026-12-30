@@ -77,7 +77,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -769,9 +770,12 @@ internal fun TaskCard(
             ) {
                 LinearProgressIndicator(
                     progress = task.progress,
-                    modifier = Modifier.weight(1f).height(4.dp),
-                    color = if (bad) Danger else Accent,
-                    trackColor = Line,
+                    modifier = Modifier.weight(1f),
+                    height = 4.dp,
+                    colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                        foregroundColor = if (bad) Danger else Accent,
+                        backgroundColor = Line,
+                    ),
                 )
                 if (running || task.failedCount > 0) {
                     Spacer(Modifier.width(8.dp))

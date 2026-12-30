@@ -27,8 +27,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import io.github.suqi8.coui.kmp.basic.Switch
+import io.github.suqi8.coui.kmp.basic.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -401,7 +401,7 @@ private fun RootCard(
                     checked = useRoot && available,
                     onCheckedChange = { onToggle(it) },
                     enabled = available,
-                    colors = SwitchDefaults.colors(
+                    colors = SwitchDefaults.switchColors(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = Danger,
                         uncheckedThumbColor = Color.White,

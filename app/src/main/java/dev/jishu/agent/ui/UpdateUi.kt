@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
+import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -323,9 +324,12 @@ private fun UpdateDialog(
                     if (downloading) {
                         LinearProgressIndicator(
                             progress = percent / 100f,
-                            modifier = Modifier.fillMaxWidth().height(4.dp),
-                            color = Accent,
-                            trackColor = Track,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 4.dp,
+                            colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                                foregroundColor = Accent,
+                                backgroundColor = Track,
+                            ),
                         )
                     }
                     val line = when {

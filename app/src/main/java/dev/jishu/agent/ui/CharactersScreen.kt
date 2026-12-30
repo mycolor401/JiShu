@@ -15,8 +15,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.ui.state.ToggleableState
+import io.github.suqi8.coui.kmp.basic.Checkbox
+import io.github.suqi8.coui.kmp.basic.CheckboxDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -131,11 +132,15 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(
-                                    checked = c.id in expertPicked,
-                                    onCheckedChange = { on ->
-                                        expertPicked = if (on) expertPicked + c.id else expertPicked - c.id
+                                    state = ToggleableState(c.id in expertPicked),
+                                    onClick = {
+                                        expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
                                     },
-                                    colors = CheckboxDefaults.colors(checkedColor = Accent, uncheckedColor = TextDim),
+                                    colors = CheckboxDefaults.checkboxColors(
+                                        checkedBackgroundColor = Accent,
+                                        checkedForegroundColor = androidx.compose.ui.graphics.Color.White,
+                                        uncheckedBackgroundColor = TextDim,
+                                    ),
                                 )
                                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
                                     Text("${c.avatar} ${c.name}", color = TextMain, fontSize = 13.sp)

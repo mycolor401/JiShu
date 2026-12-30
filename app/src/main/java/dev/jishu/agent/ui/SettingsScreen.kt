@@ -72,7 +72,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.border
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import io.github.suqi8.coui.kmp.basic.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import dev.jishu.agent.core.PromptAssets

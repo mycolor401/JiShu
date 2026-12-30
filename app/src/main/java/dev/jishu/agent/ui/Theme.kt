@@ -42,17 +42,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -79,6 +73,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.suqi8.coui.kmp.basic.Button
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
+import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.Scaffold
+import io.github.suqi8.coui.kmp.basic.Switch
+import io.github.suqi8.coui.kmp.basic.SwitchDefaults
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.ThemeController
@@ -165,7 +166,15 @@ fun JiShuTheme(
     ) {
         MaterialTheme(colorScheme = scheme) {
             COUITheme(controller = couiController) {
-                Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
+                // COUI 迁移批0：根部套 COUI Scaffold 只为给 Overlay* 弹窗/菜单提供
+                // COUIPopupHost。contentWindowInsets 置零、padding 不消费——各页
+                // insets/键盘顶起仍按原有逻辑走，布局语义不变。
+                Scaffold(
+                    containerColor = colors.bg,
+                    contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
+                ) {
+                    Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
+                }
             }
         }
     }
@@ -505,7 +514,7 @@ fun JMonoHint(text: String, color: Color = TextDim, modifier: Modifier = Modifie
 
 @Composable
 fun JDivider(modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().size(height = 1.dp, width = 0.dp).background(Line))
+    HorizontalDivider(modifier = modifier.fillMaxWidth(), thickness = 1.dp, color = Line)
 }
 
 /* ---------------- 按钮 ---------------- */
@@ -527,32 +536,21 @@ fun JButton(
         JBtn.Ghost -> CardAlt to TextSub
         JBtn.Danger -> DangerSoft to Danger
     }
-    // 弹性按压：用 Button 自带的 interactionSource 收集按下态，spring 回弹。
-    // 不改点击回调、不改颜色语义，纯表现层。
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.96f else 1f,
-        animationSpec = spring(
-            stiffness = Spring.StiffnessMedium,
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-        ),
-        label = "jbutton_press",
-    )
+    // COUI 迁移批1：内部换 COUI Button（自带按压回弹/材质层），去掉自研弹性缩放；
+    // 四种 kind 靠 buttonColors(color/disabledColor/contentColor/disabledContentColor)
+    // 映射现有 token，签名与调用点不变。small 走 COUI Small 尺寸档。
     Button(
         onClick = onClick,
         enabled = enabled,
-        interactionSource = interactionSource,
-        modifier = modifier.scale(pressScale),
-        shape = ButtonShape,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            horizontal = if (small) 18.dp else 24.dp,
-            vertical = if (small) 10.dp else 13.dp,
-        ),
+        modifier = modifier,
+        cornerRadius = if (small) ButtonDefaults.CornerRadiusSmall else ButtonDefaults.CornerRadius,
+        minHeight = if (small) ButtonDefaults.MinHeightSmall else ButtonDefaults.MinHeight,
+        insideMargin = if (small) ButtonDefaults.InsideMarginSmall
+        else androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 13.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = container,
+            color = container,
+            disabledColor = CardAlt,
             contentColor = content,
-            disabledContainerColor = CardAlt,
             disabledContentColor = TextDim,
         ),
     ) {
@@ -560,6 +558,7 @@ fun JButton(
             text,
             fontSize = if (small) 13.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
+            color = if (enabled) content else TextDim,
         )
     }
 }
@@ -575,28 +574,28 @@ fun JIconButton(
     border: Color = Color.Transparent,
     onClick: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val pressScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = spring(
-            stiffness = Spring.StiffnessMedium,
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-        ),
-        label = "jicon_press",
-    )
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = bg,
-        border = BorderStroke(1.dp, border),
-        modifier = modifier.scale(pressScale),
-    ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(40.dp), interactionSource = interactionSource) {
+    // COUI 迁移批1：内部换 COUI IconButton（40dp 圆钮+按压动效），
+    // 白圆浮钮外观靠 backgroundColor/cornerRadius 保留；border 非透明时
+    // 外层描边圈保留（COUI IconButton 无描边参数）。
+    Box(modifier = modifier) {
+        IconButton(
+            onClick = onClick,
+            backgroundColor = bg,
+            cornerRadius = 20.dp,
+            minWidth = 40.dp,
+            minHeight = 40.dp,
+        ) {
             Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(19.dp))
+        }
+        if (border != Color.Transparent) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .border(BorderStroke(1.dp, border), RoundedCornerShape(999.dp))
+            )
         }
     }
 }
-
 /* ---------------- 输入 ---------------- */
 
 @Composable
@@ -658,7 +657,7 @@ fun JSearchField(
         leadingIcon = { Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(18.dp)) },
         trailingIcon = {
             if (value.isNotEmpty()) {
-                IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = { onChange("") }, modifier = Modifier.size(40.dp), material = false, backgroundColor = Color.Transparent) {
                     Icon(Icons.Filled.Close, "清空", tint = TextDim, modifier = Modifier.size(17.dp))
                 }
             }
@@ -848,13 +847,11 @@ fun JSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(
+            colors = SwitchDefaults.switchColors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = accent,
-                checkedBorderColor = accent,
                 uncheckedThumbColor = Color.White,
                 uncheckedTrackColor = Track,
-                uncheckedBorderColor = Track,
             ),
         )
     }
@@ -1019,8 +1016,8 @@ fun JListRow(
 
 /**
  * 小号开关：塞进网格单元右上角用。
- * 标准 M3 Switch 是 52×32dp，在 ~160dp 的格子里会把标题挤得只剩一两个字的宽度；
- * 缩到 0.68 后约 35×22dp，指压区域仍够（Material 最小触达 48dp，这里放宽到整格高度）。
+ * COUI Switch 本体 44×24dp 且无 48dp 最小触达占位，scale(0.8f) 后约 35×19dp，
+ * 与迁移前视觉量级一致，不挤标题。
  */
 @Composable
 fun JSwitchMini(
@@ -1028,25 +1025,17 @@ fun JSwitchMini(
     onChange: (Boolean) -> Unit,
     accent: Color = Accent,
 ) {
-    // Switch 自带 minimumInteractiveComponentSize()：即使 scale(0.68f) 把画出来的
-    // 开关缩小了，**布局占位仍是 48dp 高**，于是每张小卡被硬撑掉一截高度
-    // （用户反馈「小卡再矮一点」）。把这个 local 压低到 36dp，占位跟着瘦下来。
-    // 只在 JSwitchMini 内部生效，不影响别的页面的标准 Switch。
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 36.dp) {
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            modifier = Modifier.padding(start = 4.dp).scale(0.68f),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = accent,
-                checkedBorderColor = accent,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Track,
-                uncheckedBorderColor = Track,
-            ),
-        )
-    }
+    Switch(
+        checked = checked,
+        onCheckedChange = onChange,
+        modifier = Modifier.padding(start = 4.dp).scale(0.8f),
+        colors = SwitchDefaults.switchColors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = accent,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = Track,
+        ),
+    )
 }
 
 /** 一行两格的网格。奇数个时补一个等宽空位，否则最后一张会被 weight 拉成全宽。 */
