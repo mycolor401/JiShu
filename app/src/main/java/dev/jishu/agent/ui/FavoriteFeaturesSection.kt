@@ -58,11 +58,16 @@ fun FavoriteFeaturesSection(app: AppState) {
             favs.forEachIndexed { i, f ->
                 if (i > 0) JDivider(Modifier.padding(start = 2.dp))
                 val entry = FeatureCatalog.byId(f.id)
+                // 上下布局：文字整行，排序/移除图标行下方右对齐（防三图标挤窄说明）
                 JListRow(
                     title = f.label.ifBlank { entry?.title ?: f.id },
                     subtitle = listOfNotNull(entry?.group, entry?.subtitle).joinToString(" · "),
                     onClick = { renaming = f },
-                    trailing = {
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -94,8 +99,7 @@ fun FavoriteFeaturesSection(app: AppState) {
                                 favs = p.favoriteFeatures
                             }
                         }
-                    },
-                )
+                }
             }
         }
         JHint("上下箭头调顺序，点条目改名字。")

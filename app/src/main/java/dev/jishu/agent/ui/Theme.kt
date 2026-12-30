@@ -219,83 +219,93 @@ fun JHeader(
      * 用户拍板退回伪玻璃：零 GPU 特效、零离屏渲染、无 API 版本门槛。
      * 开关关 = barAlpha 1 + 无渐变带 = 不透明旧视觉。标题字号/位置/留白全部不动。
      */
-    Column(modifier.fillMaxWidth()) {
+    // 结构：标题行（leading + 标题 + actions）/ 副标题行（整行宽）。
+    // 旧结构把标题+副标题塞进 weight(1f) 的 Column、actions 在右：
+    // actions 一多（文件页 4 图标钮、角色页 3 文字钮）副标题就被挤成
+    // 竖排一字一行（真机实证）。副标题下沉独占整行后，actions 再多
+    // 也只和标题抢宽（标题本身有省略兜底），副标题永不竖排。
+    // 大标题页副标题下沉整行；对话页小标题（17sp）保持原紧凑结构，
+    // 否则标题行被 40dp 圆钮撑高后再叠副标题行，顶栏平白高约 19dp。
+    val subtitleBelow = titleSize >= 20.sp
+    Column(
+        modifier.fillMaxWidth().background(Bg.copy(alpha = barAlpha))
+    ) {
     Row(
         Modifier
             .fillMaxWidth()
-            // 不透明度由设置决定：叠层时白卡从下面隐约透出但不糊字；1=不透明与旧视觉一致
-            .background(Bg.copy(alpha = barAlpha))
             .padding(
                 start = if (leading != null) 8.dp else 20.dp, end = 12.dp,
                 top = if (compact) 6.dp else padTop,
-                bottom = if (compact) 3.dp else padBottom,
+                bottom = if (subtitle.isNullOrBlank() || !subtitleBelow) (if (compact) 3.dp else padBottom) else 0.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
-        // 左侧圆形按钮与标题之间留 8dp：原来两者几乎贴在一起（实测截图只隔几个像素）
         if (leading != null) Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            // 标题行只放标题 + 主操作 chip。24sp 大字后面如果紧跟两个 chip，
-            // 实测在 591px 宽的屏上会把三者挤成一条，右侧按钮再压上来就局促了。
-            // 标题与 chip 按基线对齐：原来用 CenterVertically，24sp 大字和 28dp 高的
-            // chip 各自居中会让上沿参差不齐（实测截图里 chip 顶比标题高出一截）。
-            //
-            // 标题不设 weight、chip 设 weight(1f, fill=false)：
-            // 原先是反过来的（标题 weight(1f, fill=false)），chip 只有 widthIn(max=130.dp)。
-            // 绑了子模型后 chip 文案变成「buddy · qwenwork/…」≈130dp，两个 chip 一起把
-            // 行内剩余空间吃光，标题被压到不足一个字宽，「对话」竖排成两行（实测截图）。
-            // weight 让 chip 拿剩余空间但 fill=false 不强制撑满：短文案时 chip 收缩到内容宽，
-            // 标题仍是自然宽度；长文案时 chip 在 130dp 上限内截断，标题寸土不失。
-            Row(verticalAlignment = Alignment.Bottom) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                title,
+                color = titleColor,
+                fontSize = titleSize,
+                fontWeight = titleWeight,
+                letterSpacing = if (titleSize >= 20.sp) 0.3.sp else 0.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(bottom = if (subtitle.isNullOrBlank() && titleSize < 20.sp) 0.dp else 2.dp)
+                    .then(if (titleEllipsize) Modifier.weight(1f, fill = false) else Modifier)
+                    .then(
+                        if (onTitleClick != null) Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onTitleClick() }
+                        else Modifier
+                    ),
+            )
+            Spacer(Modifier.width(12.dp))
+            titleTrailing()
+        }
+        if (!subtitleBelow && !subtitle.isNullOrBlank()) {
+            Row(
+                Modifier.padding(top = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    title,
-                    color = titleColor,
-                    fontSize = titleSize,
-                    fontWeight = titleWeight,
-                    letterSpacing = if (titleSize >= 20.sp) 0.3.sp else 0.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    // 底部留 2dp，让文字基线略高于 chip 下沿，视觉上齐平
-                    modifier = Modifier
-                        .padding(bottom = if (subtitle.isNullOrBlank() && titleSize < 20.sp) 0.dp else 2.dp)
-                        .then(if (titleEllipsize) Modifier.weight(1f, fill = false) else Modifier)
-                        .then(
-                            if (onTitleClick != null) Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onTitleClick() }
-                            else Modifier
-                        ),
+                    subtitle,
+                    color = subtitleColor,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Spacer(Modifier.width(12.dp))
-                titleTrailing()
-            }
-            if (!subtitle.isNullOrBlank()) {
-                // 副标题独占一行（chip 已回到标题行）。这里刻意不给 weight：
-                // 上一版加了 weight(1f)，chip 占宽后把副标题压到不足一行，开头字被 Ellipsis 裁掉。
-                Row(
-                    Modifier.padding(top = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        subtitle,
-                        color = subtitleColor,
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
-                        // 副标题拿剩余空间并吸收收缩：Row 里非 weight 的元素先按自然宽测量，
-                        // weight 元素拿剩下的。所以右侧的余额 / 用量数字会先拿到自己的完整宽度，
-                        // 不会被挤窄——实测截图里「92.05M」被挤成两行，就是因为这里没给 weight，
-                        // 而右侧两个 Text 又没设 maxLines，三方互相抢宽谁都不肯让。
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    // 让出一段空隙：余额要落在「模型 chip」的下方，
-                    // 紧贴文案会读成「第 3 轮 · ¥10.39」的一整句，且位置对不上 chip。
-                    Spacer(Modifier.width(34.dp))
-                    subtitleTrailing()
-                }
+                subtitleTrailing()
             }
         }
+        }
         actions()
+    }
+    if (subtitleBelow && !subtitle.isNullOrBlank()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(
+                    // 与标题左对齐：leading 40dp 圆钮 + 8 间距 + 外层 8 = 56
+                    start = if (leading != null) 56.dp else 20.dp, end = 12.dp,
+                    top = 5.dp, bottom = if (compact) 3.dp else padBottom,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                subtitle,
+                color = subtitleColor,
+                fontSize = 13.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Spacer(Modifier.width(12.dp))
+            subtitleTrailing()
+        }
+    }
     }
     // 底部 8dp 渐变带：栏板色 → 全透明，卡片滚到这里被柔和遮住。
     // 叠层页开（能力/设置/总览 + 开了玻璃的对话页），非叠层页不开。
@@ -311,7 +321,6 @@ fun JHeader(
                     )
                 )
         )
-    }
     }
 }
 
@@ -848,7 +857,7 @@ fun JPill(
         modifier = modifier,
         minWidth = 0.dp,
         minHeight = 36.dp,
-        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
         colors = ChipDefaults.chipColors(
             containerColor = CardAlt,
             selectedContainerColor = Line,

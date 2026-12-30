@@ -166,9 +166,7 @@ fun ToolsScreen(
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            // 玻璃开关关 = tint 不透明，叠层布局退化成与旧版视觉一致
-            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
-            fadeBottom = app.glassCfg.top,
+            // 顶栏不透明：滚动内容不透出（伪玻璃半透明会与标题字重叠难读）
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
@@ -443,28 +441,48 @@ fun ToolsScreen(
                 app.prefs.mcpServers.forEach { cfg ->
                     val st = app.mcpStatuses.firstOrNull { it.id == cfg.id }
                     val names = app.registry.namesWithPrefix(McpTool.prefixOf(cfg))
-                    MenuRow(
-                        title = cfg.name.ifBlank { "未命名" },
-                        desc = "${st?.message ?: "未连接"} · ${names.size} 个工具",
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                when {
-                                    !cfg.enabled -> JStatusChip("停用")
-                                    st?.ok == true -> JStatusChip("正常", JChipKind.Ok)
-                                    st == null -> JStatusChip("待连", JChipKind.Warn)
-                                    else -> JStatusChip("失败", JChipKind.Danger)
+                    // 上下布局：标题+状态徽标一行、说明整行、操作行下方。
+                    // 旧 MenuRow→ArrowPreference 的 endActions 里塞徽标+编辑钮+箭头，
+                    // 编辑钮被挤成空胶囊（真机实证），且与自带箭头重复。
+                    Column(
+                        Modifier.fillMaxWidth()
+                            .then(if (names.isNotEmpty()) Modifier.clickable { onOpenSection("mcp:" + cfg.id) } else Modifier)
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                cfg.name.ifBlank { "未命名" },
+                                color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
+                            )
+                            when {
+                                !cfg.enabled -> JStatusChip("停用")
+                                st?.ok == true -> JStatusChip("正常", JChipKind.Ok)
+                                st == null -> JStatusChip("待连", JChipKind.Warn)
+                                else -> JStatusChip("失败", JChipKind.Danger)
+                            }
+                        }
+                        Text(
+                            "${st?.message ?: "未连接"} · ${names.size} 个工具",
+                            color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (names.isNotEmpty()) {
+                                JButton("查看工具", kind = JBtn.Secondary, small = true) {
+                                    onOpenSection("mcp:" + cfg.id)
                                 }
                                 Spacer(Modifier.width(6.dp))
-                                JButton("编辑", kind = JBtn.Ghost, small = true) {
-                                    editMcp = cfg; onOpenEditor("mcp", cfg.id)
-                                }
-                                if (names.isNotEmpty()) {
-                                    Box(Modifier.padding(start = 4.dp)) { JChevron() }
-                                }
                             }
-                        },
-                        onClick = { if (names.isNotEmpty()) onOpenSection("mcp:" + cfg.id) },
-                    )
+                            JButton("编辑", kind = JBtn.Ghost, small = true) {
+                                editMcp = cfg; onOpenEditor("mcp", cfg.id)
+                            }
+                        }
+                    }
                 }
                 MenuRow(title = "重新连接全部", desc = "改完配置或网络恢复后，点这里重新握手并拉工具列表") {
                     app.mcp.invalidate()

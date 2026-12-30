@@ -332,8 +332,6 @@ private fun SettingsPageScaffold(
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
-            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
@@ -549,8 +547,6 @@ internal fun EditorPageScaffold(
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { requestBack() } },
-            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
-            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
@@ -1173,38 +1169,42 @@ private fun PromptsSettingsSection(
         if (promptList.isEmpty()) {
             JHint("还没有提示词。点右下角「添加提示词」新建一条。")
         }
-        promptList.forEach { item ->
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        item.name.ifBlank { "未命名" },
-                        color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal,
-                    )
-                    // 正文摘要全显折行，不省略
-                    ExpandableDesc(
-                        item.content.ifBlank { "（空）" },
-                        color = TextSub,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        maxLines = Int.MAX_VALUE,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
-                }
-                Switch(
-                    checked = item.enabled,
-                    onCheckedChange = { on ->
-                        savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
-                    },
+        promptList.forEachIndexed { i, item ->
+            if (i > 0) JDivider()
+            // 上下布局：文字整行全显，操作行在下方右对齐。
+            // 旧横排里开关+编辑+删除占约 200dp，正文被挤成一字几行的窄柱（真机实证）。
+            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                Text(
+                    item.name.ifBlank { "未命名" },
+                    color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal,
                 )
-                JButton("编辑", kind = JBtn.Ghost, small = true) {
-                    editPrompt = item; openEditor("promptItem", item.id)
-                }
-                JButton("删除", kind = JBtn.Danger, small = true) {
-                    savePrompts(promptList.filter { it.id != item.id })
+                ExpandableDesc(
+                    item.content.ifBlank { "（空）" },
+                    color = TextSub,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    maxLines = Int.MAX_VALUE,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Switch(
+                        checked = item.enabled,
+                        onCheckedChange = { on ->
+                            savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
+                        },
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    JButton("编辑", kind = JBtn.Ghost, small = true) {
+                        editPrompt = item; openEditor("promptItem", item.id)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    JButton("删除", kind = JBtn.Danger, small = true) {
+                        savePrompts(promptList.filter { it.id != item.id })
+                    }
                 }
             }
         }
@@ -1386,14 +1386,18 @@ private fun VoiceSettingsSection(
         }
         JCard {
             JCardTitle("语音输入引擎")
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
-                engines.forEach { (code, label) ->
-                    val on = voiceAsrEngine == code
-                    JPill(label, on, {
-                        voiceAsrEngine = code
-                        p.voiceAsrEngine = code
-                    }, Modifier.weight(1f))
+            // 四个胶囊一排等宽时每格约 74dp，「离线识别」等四字标签被 COUI Chip 省略成「离线…」；
+            // 改两列两行，每格约 150dp，标签全显。
+            val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
+            engines.chunked(2).forEach { rowEngines ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rowEngines.forEach { (code, label) ->
+                        val on = voiceAsrEngine == code
+                        JPill(label, on, {
+                            voiceAsrEngine = code
+                            p.voiceAsrEngine = code
+                        }, Modifier.weight(1f))
+                    }
                 }
             }
             JHint("自动：优先内置离线识别（中文，无需联网）；系统识别不可用时也会自动回退到离线识别；API 转写需先配置下方档案。")
@@ -1864,11 +1868,11 @@ private fun ScheduleRow(
     onEdit: () -> Unit,
 ) {
     val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()) }
-    Row(
+    // 上下布局：命令文字整行，开关+运行/日志在下方（同提示词行口径，防窄柱）
+    Column(
         Modifier.fillMaxWidth().clickable { onEdit() }.padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.fillMaxWidth()) {
             Text(s.name, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal)
             Text(
                 "${s.human()}${if (s.root) " · root" else ""} · " +
@@ -1895,10 +1899,13 @@ private fun ScheduleRow(
                 }
             }
         }
-        Spacer(Modifier.width(8.dp))
-        Column(horizontalAlignment = Alignment.End) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
             Switch(checked = s.enabled, onCheckedChange = onToggle)
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.width(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 JButton(
                     if (running) "运行中" else "运行",
