@@ -213,6 +213,18 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+    // AGP 9.5 已知问题（issuetracker 572377862）：compose=true 时每个 variant
+    // 都注册 generate<Variant>ComposePreviewRunfiles，任务一被 realize 就在
+    // 配置期抛错，除非该 variant 有单测组件且包含 Android 资源；
+    // includeAndroidResources 默认 false、release 单测默认关，默认配置必中。
+    // 关 preview 任务没用：configureEach/matching 关它本身就会 realize 它。
+    // 正解是满足它的前置条件。影响：单测前多一步资源/资产/manifest 合并
+    // （纯逻辑用例不受影响，不进 APK），构建略慢，换 tasks --all/IDE 导入不崩。
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
     lint { abortOnError false; checkReleaseBuilds false }
 
     signingConfigs {
@@ -252,6 +264,19 @@ android {
         resources.excludes += ['/META-INF/{AL2.0,LGPL2.1}']
         // proot 三件套需要以真实文件落盘才能被 exec，不能留在 APK 内
         jniLibs { useLegacyPackaging = true }
+    }
+}
+
+// 同上：release variant 默认关 host 单测，generateReleaseComposePreviewRunfiles
+// 会因「unit tests disabled」抛错；且下方 assembleRelease 本就依赖
+// testReleaseUnitTest，关着等于出包前测试被静默跳过。显式打开。
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { variantBuilder ->
+        variantBuilder.hostTests.each { type, hostTest ->
+            if (type.toString().toLowerCase().contains('unit')) {
+                hostTest.enable = true
+            }
+        }
     }
 }
 
@@ -312,8 +337,11 @@ dependencies {
 // 用 mustRunAfter 会留下「跳过测试也能出包」的口子；这里用 finalizedBy 的反向
 // 依赖——把测试声明成 assemble 的依赖任务，先跑测试，通过才继续。
 // ---------------------------------------------------------------------------
-tasks.matching { it.name in ['assembleRelease', 'assembleDebug'] }.configureEach { t ->
-    t.dependsOn(t.project.tasks.matching { it.name == 'testReleaseUnitTest' || it.name == 'testDebugUnitTest' })
+// 不用 tasks.matching 按名筛：筛的过程会 realize 全仓任务，正好把上面
+// AGP 9.5 的 ComposePreview 任务拖出来抛错。按名 named 精确挂依赖。
+afterEvaluate {
+    tasks.named('assembleRelease').configure { dependsOn('testReleaseUnitTest') }
+    tasks.named('assembleDebug').configure { dependsOn('testDebugUnitTest') }
 }
 
 // ---------------------------------------------------------------------------
@@ -325,9 +353,10 @@ tasks.matching { it.name in ['assembleRelease', 'assembleDebug'] }.configureEach
 def downloadDir = new File('/sdcard/Download')
 
 afterEvaluate {
-    tasks.matching { it.name in ['assembleDebug', 'assembleRelease'] }.configureEach { t ->
+    ['assembleDebug', 'assembleRelease'].each { taskName ->
+        tasks.named(taskName).configure { t ->
         t.doLast {
-            def variant = it.name == 'assembleRelease' ? 'release' : 'debug'
+            def variant = taskName == 'assembleRelease' ? 'release' : 'debug'
             def outDir = layout.buildDirectory.dir("outputs/apk/${variant}").get().asFile
             if (!outDir.exists()) return
             def target = new File(downloadDir, "JiShu-v${android.defaultConfig.versionName}(${android.defaultConfig.versionCode}).apk")
@@ -349,6 +378,7 @@ afterEvaluate {
             } catch (Throwable e) {
                 logger.warn("[JiShu] APK 拷贝失败(不影响构建): ${e.message}")
             }
+        }
         }
     }
 }
