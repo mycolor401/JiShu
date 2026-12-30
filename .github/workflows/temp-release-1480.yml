@@ -22,6 +22,7 @@ jobs:
           APK=$(find artifact -name '*.apk' | head -n1)
           test -n "$APK"
           cp "$APK" JiShu-v1.3.0-1480.apk
+          TARGET=$(gh api repos/mycolor401/JiShu/commits/9971d65 --jq .sha)
           cat > notes.md <<'EOF'
           ## 更新说明
 
@@ -31,4 +32,4 @@ jobs:
           - 主题外观页优化：主题页布局与选项整理
           - 用户消息页脚贴气泡右端：时间/操作页脚对齐气泡右边缘
           EOF
-          gh release create v1.3.0-1480 JiShu-v1.3.0-1480.apk --repo mycolor401/JiShu --target 9971d65 --title '机枢 v1.3.0 (1480)' --notes-file notes.md --latest
+          gh release create v1.3.0-1480 JiShu-v1.3.0-1480.apk --repo mycolor401/JiShu --target "$TARGET" --title '机枢 v1.3.0 (1480)' --notes-file notes.md --latest
