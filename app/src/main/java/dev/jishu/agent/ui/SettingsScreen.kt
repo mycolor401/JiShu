@@ -333,6 +333,8 @@ private fun SettingsPageScaffold(
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
@@ -548,6 +550,8 @@ internal fun EditorPageScaffold(
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { requestBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
@@ -3519,7 +3523,7 @@ private fun ThemeSection(app: AppState) {
         )
     }
 
-    // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（底栏已移除）。
+    // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（无底栏）。
     // 与下面的「卡片高光」是两回事：那个是卡片表面的高光层，这个是栏板的半透明。
     JFlatSection(title = "栏板玻璃") {
         val glass = app.glassCfg

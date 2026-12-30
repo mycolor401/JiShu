@@ -1,7 +1,6 @@
 package dev.jishu.agent
 
 import dev.jishu.agent.core.GlassCfg
-import dev.jishu.agent.core.bottomBarAlpha
 import dev.jishu.agent.core.clampGlassAlpha
 import dev.jishu.agent.core.headerBarAlpha
 import org.junit.Assert.assertEquals
@@ -29,22 +28,13 @@ class GlassConfigTest {
     }
 
     @Test
-    fun `底栏_开关关等于无面板`() {
-        assertEquals(0f, bottomBarAlpha(false, 0.9f))
-        assertEquals(0.9f, bottomBarAlpha(true, 0.9f))
-        assertEquals(0.88f, bottomBarAlpha(true, 0.1f))
-    }
-
-    @Test
-    fun `默认配置_三页开_对话与底栏关`() {
+    fun `默认配置_二级页开_对话关`() {
         val d = GlassCfg()
         assertEquals(true, d.top)
         assertEquals(false, d.chat)
-        assertEquals(false, d.bottom)
         assertEquals(0.88f, d.alpha)
-        // 对话页开关独立：只开 chat 时对话页透、底栏仍无面板
+        // 对话页开关独立：只开 chat 时对话页透、二级页不受影响
         val chatOnly = d.copy(chat = true)
         assertEquals(0.88f, headerBarAlpha(chatOnly.chat, chatOnly.alpha))
-        assertEquals(0f, bottomBarAlpha(chatOnly.bottom, chatOnly.alpha))
     }
 }

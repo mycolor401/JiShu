@@ -42,7 +42,6 @@ class ThemeState(private val prefs: Prefs) {
         dev.jishu.agent.core.GlassCfg(
             top = prefs.glassTopBar,
             chat = prefs.glassChatBar,
-            bottom = prefs.glassBottomBar,
             alpha = prefs.glassBarAlpha,
         )
     )
@@ -53,7 +52,6 @@ class ThemeState(private val prefs: Prefs) {
         glassCfg = c
         prefs.glassTopBar = c.top
         prefs.glassChatBar = c.chat
-        prefs.glassBottomBar = c.bottom
         prefs.glassBarAlpha = c.alpha
     }
 

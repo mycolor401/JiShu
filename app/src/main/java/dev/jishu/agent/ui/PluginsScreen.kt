@@ -51,6 +51,8 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
             titleSize = 24.sp,
             titleWeight = FontWeight.Normal,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
