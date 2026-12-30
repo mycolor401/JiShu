@@ -263,10 +263,10 @@ private fun MemoryRow(entry: MemoryStore.Entry, timeText: String, onClick: () ->
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.width(6.dp))
-                    JChip(kindLabel(entry.kind), AccentDeep, AccentSoft)
+                    JStatusChip(kindLabel(entry.kind), JChipKind.Ok)
                     if (entry.source == "auto") {
                         Spacer(Modifier.width(4.dp))
-                        JChip("自动", Warn, WarnSoft)
+                        JStatusChip("自动", JChipKind.Warn)
                     }
                 }
                 val first = entry.value.lineSequence().firstOrNull()?.trim().orEmpty()

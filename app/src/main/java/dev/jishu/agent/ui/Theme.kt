@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1026,8 +1028,8 @@ fun JInfoRow(title: String, subtitle: String? = null) {
             if (!subtitle.isNullOrBlank()) {
                 ExpandableDesc(
                     subtitle,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
@@ -1063,8 +1065,8 @@ fun JListRow(
                 Text(
                     subtitle,
                     color = TextDim,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
                     modifier = Modifier.padding(top = 3.dp),
                 )
             }
@@ -1075,12 +1077,169 @@ fun JListRow(
     }
 }
 
+/* ============================================================
+ * 入口层共用件（一级分组卡 / 入口行 / 状态徽标 / 图标块 / 箭头）
+ *
+ * 管理中心与工具与能力原来各写一套：管理中心彩色图标块白卡，
+ * 工具页裸行黑图标（tint 参数传了却没用上），徽标色、箭头样式
+ * （Filled/Outlined、16~20dp）也各行其是。收进这里一处定死，
+ * 两页与各二级页共用，之后改一处全层级跟随，不再漂移。
+ * ============================================================ */
+
+/**
+ * 入口图标语义色板（唯一来源）：由用户主色派生（见 tintFor），
+ * 换主色/暗色自动跟随。原 SectionTint（设置）与 CapTint（工具）
+ * 两套同义异名对象已合并到这里。
+ */
+object JTint {
+    @get:Composable val Core: Color get() = tintFor(0)     // 模型 / 界面操作等核心动作
+    @get:Composable val Persona: Color get() = tintFor(1)  // 角色 / 主题外观等人格面
+    @get:Composable val Runtime: Color get() = tintFor(2)  // Shell / 团队 / 文件等工程面
+    @get:Composable val Data: Color get() = tintFor(3)     // 权限 / 备份 / 回滚等系统数据面
+    @get:Composable val Auto: Color get() = tintFor(4)     // 快捷 / 自动化 / 技能
+}
+
+/** 状态徽标语义：颜色只由语义决定，调用点不再手配 fg/bg。 */
+enum class JChipKind { Neutral, Ok, Warn, Danger }
+
+@Composable
+fun JStatusChip(text: String, kind: JChipKind = JChipKind.Neutral) {
+    val (fg, bg) = when (kind) {
+        JChipKind.Neutral -> TextSub to CardAlt
+        JChipKind.Ok -> AccentDeep to AccentSoft
+        JChipKind.Warn -> Warn to WarnSoft
+        JChipKind.Danger -> Danger to DangerSoft
+    }
+    JChip(text, fg, bg)
+}
+
+/** 彩色图标块：语义色实底 + 白字形（ColorOS 设置同款）；warn 转浅警示底+警示色字形
+ *  （暗色 Warn 是浅橙，实底配白字形对比不够）。 */
+@Composable
+fun JIconBlock(icon: ImageVector, tint: Color, warn: Boolean = false) {
+    Box(
+        Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (warn) WarnSoft else tint),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon, null,
+            tint = if (warn) Warn else Color.White,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+/** 入口行右箭头：全层级唯一口径（Outlined / 18dp / TextDim 60%）。 */
+@Composable
+fun JChevron() {
+    Icon(
+        Icons.Outlined.ChevronRight,
+        null,
+        tint = TextDim.copy(alpha = 0.6f),
+        modifier = Modifier.size(18.dp),
+    )
+}
+
+/**
+ * 一级分组卡（ColorOS 设置式）：组标题 + 白卡容器，白卡落在灰底上即分界。
+ * title 为 null 时不画组标题（单行复用同一容器）。
+ * 卡内放 JEntryRow，行间内缩分割线由行自己画（最后一行传 showDivider=false）。
+ */
+@Composable
+fun JGroupCard(
+    title: String?,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        if (title != null) {
+            Text(
+                title,
+                color = TextDim,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
+            )
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CardShape,
+            color = Card,
+        ) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+/** 入口行：彩色图标块 + 标题 16 / 摘要 12.5 + 状态徽标 + ›。行高全组统一。 */
+@Composable
+fun JEntryRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    tint: Color,
+    warn: Boolean = false,
+    badge: (@Composable () -> Unit)? = null,
+    showDivider: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onClick() }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            JIconBlock(icon, tint, warn)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    title,
+                    color = TextMain,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    summary,
+                    color = TextDim,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
+            }
+            if (badge != null) {
+                badge()
+                Spacer(Modifier.width(4.dp))
+            }
+            JChevron()
+        }
+        if (showDivider) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    // 分割线与标题文字左对齐（14 内边距 + 34 图标块 + 12 间距），
+                    // 不穿过图标块，组内分界一眼可辨。
+                    .padding(start = 60.dp, end = 14.dp)
+                    .height(1.dp)
+                    .background(Line.copy(alpha = 0.7f)),
+            )
+        }
+    }
+}
+
 /** 分组标题（间距留白 + 小号灰字，ColorOS 的 section label） */
 @Composable
 fun JGroupLabel(text: String) {
     Text(
         text,
-        color = TextSub,
+        color = TextDim,
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),

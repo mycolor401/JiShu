@@ -126,7 +126,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
 
             item {
                 JCard(bg = CardAlt) {
-                    JChip("脚本语法", AccentDeep, AccentSoft)
+                    JStatusChip("脚本语法", JChipKind.Ok)
                     JMonoHint(
                         "var who = \"张三\"\n" +
                             "launch(\"com.tencent.mm\")\n" +
@@ -246,9 +246,9 @@ private fun ScriptRow(
                 }
             }
             if (running) {
-                JChip("运行中", AccentDeep, AccentSoft)
+                JStatusChip("运行中", JChipKind.Ok)
             } else if (script.runCount > 0) {
-                JChip(if (failed) "上次失败" else "上次成功", if (failed) Warn else AccentDeep, if (failed) WarnSoft else AccentSoft)
+                JStatusChip(if (failed) "上次失败" else "上次成功", if (failed) JChipKind.Warn else JChipKind.Ok)
             }
         }
 

@@ -988,7 +988,7 @@ fun ChatScreen(
                                 color = TextDim, fontSize = 11.sp, maxLines = 1,
                             )
                         }
-                        if (followsGlobal || dangling) JChip("当前", TextMain, Line)
+                        if (followsGlobal || dangling) JStatusChip("当前", JChipKind.Ok)
                     }
 
                     if (dangling) {
@@ -1107,7 +1107,7 @@ fun ChatScreen(
                                         if (m == p.model) {
                                             Text("默认", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
                                         }
-                                        if (subOn) JChip("当前", TextMain, Line)
+                                        if (subOn) JStatusChip("当前", JChipKind.Ok)
                                     }
                                 }
                             }
@@ -1171,7 +1171,7 @@ fun ChatScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (beyond) JChip("会被夹", TextSub, CardAlt)
-                            if (on) JChip("当前", TextMain, Line)
+                            if (on) JStatusChip("当前", JChipKind.Ok)
                         }
                     }
                     // 协议层不生效时说实话：切了档位请求体没变，光靠界面勾选会给假预期

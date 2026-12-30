@@ -79,7 +79,7 @@ object FeatureCatalog {
         FeatureEntry("quick", "快捷指令", "对话页一键填入的常用语", "对话", Icons.Outlined.Bolt, FeatureAction.OpenSettings("quick")),
         FeatureEntry("agent", "智能体与 Shell", "审批级别 · 单步 · root · 网络", "对话", Icons.Outlined.SmartToy, FeatureAction.OpenSettings("agent")),
 
-        FeatureEntry("tools", "工具与能力", "工具 · MCP · 团队 · 技能", "能力", Icons.Outlined.Extension, FeatureAction.OpenTools),
+        FeatureEntry("tools", "管理中心", "全部设置与工具入口", "能力", Icons.Outlined.Extension, FeatureAction.OpenTools),
         FeatureEntry("perm", "权限", "无障碍 · 通知 · 存储等授权", "能力", Icons.Outlined.Security, FeatureAction.OpenSettings("perm")),
         FeatureEntry("characters", "角色库", "专家与角色设定", "能力", Icons.Outlined.Person, FeatureAction.OpenSub(5)),
         FeatureEntry("scripts", "脚本", "可复用的运行脚本", "能力", Icons.Outlined.Code, FeatureAction.OpenSub(4)),

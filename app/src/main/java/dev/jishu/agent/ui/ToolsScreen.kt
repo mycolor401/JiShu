@@ -29,16 +29,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Extension
-import androidx.compose.material.icons.outlined.Face
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.outlined.PlayCircle
-import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,7 +47,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -69,7 +60,6 @@ import dev.jishu.agent.core.McpServerConfig
 import dev.jishu.agent.store.TeamTask
 import androidx.compose.runtime.mutableStateListOf
 import io.github.suqi8.coui.kmp.basic.IconButton
-import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Close
 import dev.jishu.agent.tools.TeamTaskSpec
 import dev.jishu.agent.gui.A11yBootstrap
@@ -82,10 +72,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 能力页：只放「主功能」四张卡，细节都收进各自卡片的二级菜单。
- *
- * 之前这一页把无障碍按钮、检查点、技能、工具清单全平铺出来，一屏看下来没有主次。
- * 现在每张卡先讲清「这一块能干什么」，点了才展开具体动作，每个动作后面都跟一句说明。
+ * 工具类二级页集合：入口已并入管理中心一级分组（原「工具与能力」中间层取消），
+ * 本文件只渲染各分区内容页（ui/team/fs/skill/mcp/all 与 mcp:<id> 四级页）。
  */
 @Composable
 fun ToolsScreen(
@@ -199,25 +187,11 @@ fun ToolsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
 
-        /* ===== 第一段：能做什么（可点的能力卡） ===== */
+        /* ===== 三级页内容（标题/摘要在顶栏，这里只排内容） ===== */
         /* ---------- 主功能 1：界面操作 ---------- */
-        if (section == null || section == "ui") {
+        if (section == "ui") {
         item {
-            CapabilityCard(
-                icon = Icons.Outlined.TouchApp,
-                title = "界面操作",
-                tint = CapTint.Action,
-                desc = "像人一样看屏幕、点控件、打字。靠无障碍服务，所有 app 通用。",
-                badge = {
-                    when {
-                        app.shell.a11yReady -> JChip("已就绪", AccentDeep, AccentSoft)
-                        app.shell.a11yEnabled -> JChip("待唤醒", Warn, WarnSoft)
-                        else -> JChip("未开启", Warn, WarnSoft)
-                    }
-                },
-                pageMode = section == "ui",
-                onClick = { onOpenSection("ui") },
-            ) {
+            CapabilityCard {
                 if (!app.shell.a11yReady) {
                     if (app.shell.a11yEnabled) {
                         // 走到这里 = 设置项还在、服务进程没起来（见 A11yService.state 的三源判定）。
@@ -338,60 +312,13 @@ fun ToolsScreen(
         }
         }
 
-        /* ---------- 脚本库：从「界面操作」菜单里提出来独立成卡 ---------- */
-        if (section == null) {
-        item {
-            // 之前藏在「界面操作」展开菜单的最后一行，没人会翻到那儿。
-            // 一级行右侧给脚本数，点行直达脚本库页（批 3 起；卡内快捷跑脚本的
-            // 展开内容自那时起不可达，批 4 删除）。
-            val list = remember(app.script.scriptsVersion) { app.scripts.list() }
-            CapabilityCard(
-                icon = Icons.Outlined.PlayCircle,
-                title = "脚本库",
-                tint = CapTint.Action,
-                desc = "把点击流程存成脚本，点一下就重放",
-                badge = { JChip(if (list.isEmpty()) "暂无脚本" else "${list.size} 个脚本", TextSub, CardAlt) },
-                onClick = { onOpenTab(4) },
-            ) {}
-        }
-        }
-
-        /* ---------- 角色卡（模块四） ---------- */
-        if (section == null) {
-        item {
-            CapabilityCard(
-                icon = Icons.Outlined.Face,
-                title = "角色",
-                tint = CapTint.Persona,
-                desc = "角色卡：人设 / 世界书 / 剧情记忆，会话可绑定",
-                badge = { JChip(if (app.chars.characters.isEmpty()) "暂无角色" else "${app.chars.characters.size} 个角色", TextSub, CardAlt) },
-                onClick = { onOpenTab(5) },
-            ) {}
-        }
-        }
-
         /* ---------- 主功能 5：多 Agent 团队 ---------- */
-        if (section == null || section == "team") {
+        if (section == "team") {
         item {
             val teamActive = app.teamTasks.count {
                 it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED)
             }
-            CapabilityCard(
-                icon = Icons.Filled.AccountTree,
-                title = "多 Agent 团队与 Git",
-                tint = CapTint.Dev,
-                desc = "一个项目里派多个子 Agent 并行干活：各自在独立 git 分支上改代码，" +
-                    "干完进待审查队列，你逐个看过再合并回主对话。git 分支隔离开关也在这里。",
-                badge = {
-                    JChip(
-                        if (teamActive == 0) "空闲" else "$teamActive 个进行中",
-                        if (teamActive == 0) TextSub else AccentDeep,
-                        if (teamActive == 0) CardAlt else AccentSoft,
-                    )
-                },
-                pageMode = section == "team",
-                onClick = { onOpenSection("team") },
-            ) {
+            CapabilityCard {
                 TeamSection(
                     app = app,
                     mapPicker = teamMapPicker,
@@ -402,37 +329,14 @@ fun ToolsScreen(
         }
         }
 
-        /* ---------- 文件浏览器（参考 aimini 的文件页：双根目录树） ---------- */
-        if (section == null) {
-        item {
-            CapabilityCard(
-                icon = Icons.Outlined.FolderOpen,
-                title = "文件管理",
-                tint = CapTint.Dev,
-                desc = "图形化管理私有目录：工作区项目 + 容器 Rootfs 双根浏览，" +
-                    "支持搜索、文本预览、APK 安装、重命名 / 删除、新建文件夹。",
-                badge = { JChip("双根", TextSub, CardAlt) },
-                onClick = { onOpenTab(6) },
-            ) {}
-        }
-        }
-
         /* ---------- 主功能 3：改动回滚 ---------- */
         // 这张卡原来叫「文件与检查点」，图标是文件夹，说明写「读写手机上的文件」——
         // 三样全都指向「文件管理」，而上一层已经有一张「文件管理」卡了。
         // 它实际只干一件事：把本会话写过的文件恢复成改之前的样子。
         // 所以名字、图标、说明统一按「撤销」来写，别再跟浏览文件混在一起。
-        if (section == null || section == "fs") {
+        if (section == "fs") {
         item {
-            CapabilityCard(
-                icon = Icons.Outlined.Restore,
-                title = "改动回滚",
-                tint = CapTint.Sys,
-                desc = "改错了能退回去。每次写文件前自动备份，一键恢复成本轮之前的样子。",
-                badge = { JChip("本会话", TextSub, CardAlt) },
-                pageMode = section == "fs",
-                onClick = { onOpenSection("fs") },
-            ) {
+            CapabilityCard {
                 MenuRow(
                     "回滚最近一批改动",
                     "把本会话最近一次批量写入的文件恢复成改之前的样子：改过的还原，新建的删掉。" +
@@ -446,17 +350,9 @@ fun ToolsScreen(
         }
 
         /* ---------- 主功能 4：技能与记忆 ---------- */
-        if (section == null || section == "skill") {
+        if (section == "skill") {
         item {
-            CapabilityCard(
-                icon = Icons.Outlined.AutoAwesome,
-                title = "技能与记忆",
-                tint = CapTint.Skill,
-                desc = "把做法写成 SKILL.md 放进目录，我下次遇到同类任务就按你的写法来。",
-                badge = { JChip("${skills.size} 个技能", TextSub, CardAlt) },
-                pageMode = section == "skill",
-                onClick = { onOpenSection("skill") },
-            ) {
+            CapabilityCard {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -526,24 +422,10 @@ fun ToolsScreen(
         }
 
         /* ---------- MCP（常驻显示：空态也要能点「+ 添加」，否则无配置时入口自锁） ---------- */
-        if (section == null || section == "mcp") {
+        if (section == "mcp") {
         item {
             val mcpNames = app.registry.namesWithPrefix("mcp_")
-            CapabilityCard(
-                icon = Icons.Outlined.Cloud,
-                title = "MCP 外部工具",
-                desc = "远程工具服务。连上后工具全部随请求发给模型，不做事前勾选——" +
-                    "模型看得见才能用得上，省 token 不该以藏着能力为代价。",
-                badge = {
-                    JChip(
-                        "${mcpNames.size} 个工具",
-                        if (mcpNames.isEmpty()) TextSub else AccentDeep,
-                        if (mcpNames.isEmpty()) CardAlt else AccentSoft,
-                    )
-                },
-                pageMode = section == "mcp",
-                onClick = { onOpenSection("mcp") },
-            ) {
+            CapabilityCard {
                 Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (mcpNames.isEmpty()) "还没拉到工具，先「+ 添加」一个服务器或点下面「重新连接全部」"
@@ -569,21 +451,16 @@ fun ToolsScreen(
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 when {
-                                    !cfg.enabled -> JChip("停用", TextSub, CardAlt)
-                                    st?.ok == true -> JChip("正常", AccentDeep, AccentSoft)
-                                    st == null -> JChip("待连", Warn, WarnSoft)
-                                    else -> JChip("失败", Danger, DangerSoft)
+                                    !cfg.enabled -> JStatusChip("停用")
+                                    st?.ok == true -> JStatusChip("正常", JChipKind.Ok)
+                                    st == null -> JStatusChip("待连", JChipKind.Warn)
+                                    else -> JStatusChip("失败", JChipKind.Danger)
                                 }
                                 JTextButton(onClick = { editMcp = cfg; onOpenEditor("mcp", cfg.id) }) {
                                     Text("编辑", color = TextSub, fontSize = 11.5.sp)
                                 }
                                 if (names.isNotEmpty()) {
-                                    Icon(
-                                        Icons.Filled.ChevronRight,
-                                        null,
-                                        tint = TextDim,
-                                        modifier = Modifier.padding(start = 4.dp).size(18.dp),
-                                    )
+                                    Box(Modifier.padding(start = 4.dp)) { JChevron() }
                                 }
                             }
                         },
@@ -626,41 +503,6 @@ fun ToolsScreen(
                     }
                 }
             }
-        }
-
-        /* ===== 第三段：工具清单（默认折叠） ===== */
-        if (section == null) {
-        item(key = "grp-tools") {
-            JGroupLabel("模型能调用的工具")
-        }
-        }
-
-        /* ---------- 完整工具清单（默认折叠） ---------- */
-        if (section == null) {
-        item {
-            Column(Modifier.fillMaxWidth()) {
-                Row(
-                    Modifier.fillMaxWidth().clickable {
-                        onOpenSection("all")
-                    }.padding(horizontal = 4.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("全部工具清单", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "模型能调用的每一个工具，含风险等级。没有隐藏能力",
-                            color = TextDim, fontSize = 12.sp, lineHeight = 16.sp,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                    Icon(
-                        Icons.Filled.ChevronRight,
-                        null, tint = TextDim, modifier = Modifier.size(20.dp),
-                    )
-                }
-                Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(1.dp).background(Line.copy(alpha = 0.7f)))
-            }
-        }
         }
 
         if (section == "all") {
@@ -767,88 +609,24 @@ private fun CapFlatRow(
                 .fillMaxWidth()
                 .padding(horizontal = 2.dp)
                 .height(1.dp)
-                .background(Line.copy(alpha = 0.55f)),
-        )
-    }
-}
-
-/* ---------------- 主功能卡 ---------------- */
-
-/** 能力卡片的分组色调：和设置页同一套语义，靠颜色先分出「这是哪一类能力」。 */
-private object CapTint {
-    @get:Composable val Action: Color get() = tintFor(0)    // 界面操作、脚本
-    @get:Composable val Persona: Color get() = tintFor(1)   // 角色、人格
-    @get:Composable val Dev: Color get() = tintFor(2)       // 团队、文件
-    @get:Composable val Sys: Color get() = tintFor(3)       // 系统命令
-    @get:Composable val Skill: Color get() = tintFor(4)     // 技能与记忆
-}
-
-/**
- * 能力入口行 / 三级页内容容器（批 4 收尾，折叠逻辑已删）：
- * 一级列表里是图标+标题+摘要+徽标+› 的行，点按进三级页（或直达 Sub 页）；
- * pageMode（三级页内）只渲染 content，标题已在页顶栏。
- */
-@Composable
-private fun CapabilityCard(
-    icon: ImageVector,
-    title: String,
-    desc: String,
-    badge: @Composable () -> Unit,
-    onClick: () -> Unit,
-    pageMode: Boolean = false,
-    /** 图标分组色：6 张卡全绿时扫读只能靠读字，和设置页一样按用途分色 */
-    tint: Color = Accent,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        if (!pageMode) Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { onClick() }
-                .padding(horizontal = 4.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(icon, null, tint = TextMain, modifier = Modifier.size(22.dp))
-            Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                Text(
-                    title,
-                    color = TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    desc,
-                    color = TextDim, fontSize = 13.sp, lineHeight = 17.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Box(Modifier.width(6.dp))
-            badge()
-            Icon(
-                Icons.Filled.ChevronRight,
-                null, tint = TextDim,
-                modifier = Modifier.padding(start = 4.dp).size(20.dp),
-            )
-        }
-        if (pageMode) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                content = content,
-            )
-        }
-        if (!pageMode) Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 40.dp, end = 4.dp)
-                .height(1.dp)
                 .background(Line.copy(alpha = 0.7f)),
         )
     }
+}
+
+/* ---------------- 三级页内容容器 ---------------- */
+
+/**
+ * 工具三级页内容容器：入口已并入管理中心一级（中间层取消），
+ * 这里只排内容，标题/摘要在页顶栏。与管理中心二级页同一口径。
+ */
+@Composable
+private fun CapabilityCard(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        content = content,
+    )
 }
 
 /** 二级菜单项：标题 + 一句「点了会发生什么」，右侧要么箭头（可点），要么状态 chip。 */
@@ -885,9 +663,9 @@ private fun MenuRow(
 @Composable
 private fun RiskBadge(risk: Risk) {
     when (risk) {
-        Risk.LOW -> JChip("只读", AccentDeep, AccentSoft)
-        Risk.MEDIUM -> JChip("需确认", Warn, WarnSoft)
-        Risk.HIGH -> JChip("高危", Danger, DangerSoft)
+        Risk.LOW -> JStatusChip("只读", JChipKind.Ok)
+        Risk.MEDIUM -> JStatusChip("需确认", JChipKind.Warn)
+        Risk.HIGH -> JStatusChip("高危", JChipKind.Danger)
     }
 }
 
@@ -1059,7 +837,7 @@ private fun TeamModelRow(label: String, currentId: String, profiles: List<dev.ji
                 fontSize = 12.sp,
             )
         }
-        Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(18.dp))
+        JChevron()
     }
 }
 
@@ -1080,13 +858,11 @@ private fun TeamStepper(label: String, value: Int, range: IntRange, onChange: (I
 /** 任务状态徽章。 */
 @Composable
 private fun TeamStatusChip(status: String) {
-    val (fg, bg) = when (status) {
-        TeamTask.STATUS_RUNNING -> AccentDeep to AccentSoft
-        TeamTask.STATUS_REVIEWED -> Warn to WarnSoft
-        TeamTask.STATUS_FAILED -> Danger to DangerSoft
-        TeamTask.STATUS_MERGED -> TextSub to CardAlt
-        TeamTask.STATUS_STOPPED -> TextDim to CardAlt
-        else -> TextSub to CardAlt // PENDING
+    val kind = when (status) {
+        TeamTask.STATUS_RUNNING -> JChipKind.Ok
+        TeamTask.STATUS_REVIEWED -> JChipKind.Warn
+        TeamTask.STATUS_FAILED -> JChipKind.Danger
+        else -> JChipKind.Neutral // MERGED / STOPPED / PENDING
     }
     val label = when (status) {
         TeamTask.STATUS_RUNNING -> "运行中"
@@ -1096,7 +872,7 @@ private fun TeamStatusChip(status: String) {
         TeamTask.STATUS_STOPPED -> "已停止"
         else -> "排队中"
     }
-    JChip(label, fg, bg)
+    JStatusChip(label, kind)
 }
 
 /** 单个任务行：标题/类型/分支/重试 + 结果摘要 + 审查操作。 */
@@ -1342,7 +1118,7 @@ private fun TeamSection(
                     Text("📄", fontSize = 15.sp)
                     Spacer(Modifier.width(8.dp))
                     Text(f, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
+                    JChevron()
                 }
             }
         }
@@ -1430,7 +1206,7 @@ private fun TeamSection(
                                         color = TextDim, fontSize = 11.sp,
                                     )
                                 }
-                                if (profOn) JChip("当前", Color.White, AccentDeep)
+                                if (profOn) JStatusChip("当前", JChipKind.Ok)
                             }
                             // 子模型列表：缩进一层。点一项存 `id|模型名`，
                             // 选默认模型时存纯 id（与旧数据同形）
@@ -1464,7 +1240,7 @@ private fun TeamSection(
                                                 modifier = Modifier.padding(end = 6.dp),
                                             )
                                         }
-                                        if (subOn) JChip("当前", Color.White, AccentDeep)
+                                        if (subOn) JStatusChip("当前", JChipKind.Ok)
                                     }
                                 }
                             }

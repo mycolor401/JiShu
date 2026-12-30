@@ -37,7 +37,7 @@ class AppNavTest {
         val nav = AppNavigator()
         nav.apply(NavIntent(Screen.Tools))
         nav.apply(NavIntent(Screen.Sub(6)))
-        assertEquals(4, nav.stack.size)
+        assertEquals(3, nav.stack.size)
         nav.apply(NavIntent(Screen.Home))
         assertEquals(listOf(Screen.Home), nav.stack)
     }
@@ -67,17 +67,18 @@ class AppNavTest {
         assertEquals(Screen.Settings, nav.current)
     }
 
-    @Test fun settingsToolsSectionGoesToToolsPage() {
+    @Test fun settingsToolsSectionFallsBackToSettingsHome() {
+        // 旧「工具与能力」中间层已取消：section=tools 落管理中心一级
         val nav = AppNavigator()
         nav.apply(NavIntent(Screen.Settings, "tools"))
-        assertEquals(listOf(Screen.Home, Screen.Settings, Screen.Tools), nav.stack)
+        assertEquals(listOf(Screen.Home, Screen.Settings), nav.stack)
     }
 
     @Test fun toolsSectionIntentBuildsStack() {
         val nav = AppNavigator()
         nav.apply(NavIntent(Screen.Tools, "team"))
         assertEquals(
-            listOf(Screen.Home, Screen.Settings, Screen.Tools, Screen.ToolsSection("team")),
+            listOf(Screen.Home, Screen.Settings, Screen.ToolsSection("team")),
             nav.stack,
         )
     }

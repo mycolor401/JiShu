@@ -320,10 +320,11 @@ fun JiShuApp(state: AppState) {
                     fun rank(s: Screen): Int = when (s) {
                         Screen.Home -> 0
                         Screen.Hub, Screen.Settings, Screen.Sessions -> 1
-                        Screen.Tools, is Screen.SettingsSection, is Screen.Review -> 2
+                        is Screen.SettingsSection, is Screen.Review -> 2
+                        // 工具类页已并入管理中心一级之下：分区页二级，mcp:<id> 清单三级
+                        is Screen.ToolsSection -> if (s.id.startsWith("mcp:")) 3 else 2
+                        Screen.Tools -> 1
                         is Screen.Editor, is Screen.Sub -> 3
-                        // MCP 单服务工具清单（mcp:<id>）是四级页，层级比三级页深一档
-                        is Screen.ToolsSection -> if (s.id.startsWith("mcp:")) 4 else 3
                     }
                     val spec = tween<androidx.compose.ui.unit.IntOffset>(
                         durationMillis = 260, easing = FastOutSlowInEasing,
@@ -348,16 +349,23 @@ fun JiShuApp(state: AppState) {
                         onOpenMemory = { nav.open(Screen.Editor("memory", "")) },
                     )
                     Screen.Hub -> HubScreen(state, onBack = { nav.back() })
-                    Screen.Settings -> SettingsScreen(
+                    // 管理中心一级（含原工具与能力 8 项 + 全部工具清单，中间层已取消）
+                    Screen.Settings, Screen.Tools -> SettingsScreen(
                         state,
-                        onOpenTools = { nav.open(Screen.Tools) },
+                        onOpenTool = { id ->
+                            when (id) {
+                                "tool-script" -> nav.open(Screen.Sub(4))
+                                "tool-character" -> nav.open(Screen.Sub(5))
+                                "tool-file" -> nav.open(Screen.Sub(6))
+                                else -> nav.open(Screen.ToolsSection(id.removePrefix("tool-")))
+                            }
+                        },
                         onOpenSection = { id -> nav.open(Screen.SettingsSection(id)) },
                         onBack = { nav.back() },
                     )
                     is Screen.SettingsSection -> SettingsSectionPage(
                         state,
                         sectionId = current.id,
-                        onOpenTools = { nav.open(Screen.Tools) },
                         onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
                         onBack = { nav.back() },
                     )
@@ -378,13 +386,6 @@ fun JiShuApp(state: AppState) {
                         onBack = { nav.back() },
                     )
                     Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
-                    Screen.Tools -> ToolsScreen(
-                        state,
-                        onOpenSection = { id -> nav.open(Screen.ToolsSection(id)) },
-                        onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
-                        onBack = { nav.back() },
-                        onOpenTab = { id -> nav.open(Screen.Sub(id)) },
-                    )
                     is Screen.Sub -> when (current.id) {
                         4 -> ScriptsScreen(state, onBack = { nav.back() })
                         5 -> CharactersScreen(state, onBack = { nav.back() })

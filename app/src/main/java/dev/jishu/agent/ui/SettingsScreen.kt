@@ -1,7 +1,6 @@
 package dev.jishu.agent.ui
 
 
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
@@ -28,14 +27,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Face
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Psychology
@@ -110,15 +116,6 @@ import kotlinx.coroutines.withContext
 private const val EMPTY_ID = ""
 
 
-/** 分区图标的分组色调：8 张卡全绿时扫读只能靠读字，按用途分组后先看颜色再读字。 */
-private object SectionTint {
-    @get:Composable val Core: Color get() = tintFor(0)      // 模型、提示词
-    @get:Composable val Runtime: Color get() = tintFor(2)   // Shell、Linux 环境
-    @get:Composable val Auto: Color get() = tintFor(4)      // 快捷指令、自动化
-    @get:Composable val Data: Color get() = tintFor(3)      // 备份、权限
-    @get:Composable val Look: Color get() = tintFor(1)      // 主题外观
-}
-
 /**
  * 打开编辑三级页（批 2）：分区里的编辑入口先把 origin 写进 host.editX，
  * 再调这里压 Editor 页。走 CompositionLocal 是因为入口散在各 Section 深处，
@@ -135,6 +132,9 @@ private data class SettingsRowMeta(
     val summary: String,
     val tint: Color,
     val warn: Boolean = false,
+    /** 状态徽标（工具类入口的状态/计数）；warn 行不用它，固定显示「待处理」。 */
+    val badge: String? = null,
+    val badgeKind: JChipKind = JChipKind.Neutral,
 )
 
 @Composable
@@ -142,38 +142,96 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
     val p = app.prefs
     val granted = host.perms.count { it.granted }
     val a11yOff = host.perms.any { it.key == "a11y" && !it.granted }
+    // 工具类入口已并入一级（原「工具与能力」中间层取消）：徽标数据与原工具页同源
+    val scriptCount = remember(app.script.scriptsVersion) { app.scripts.list().size }
+    val teamActive = app.teamTasks.count {
+        it.status in setOf(
+            dev.jishu.agent.store.TeamTask.STATUS_PENDING,
+            dev.jishu.agent.store.TeamTask.STATUS_RUNNING,
+            dev.jishu.agent.store.TeamTask.STATUS_REVIEWED,
+        )
+    }
+    val mcpToolCount = app.registry.namesWithPrefix("mcp_").size
     return listOf(
         SettingsRowMeta(
             "model", Icons.Outlined.Psychology, "模型",
             if (host.cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${host.cfgCount} 个可用",
-            SectionTint.Core, warn = host.cfgCount == 0,
+            JTint.Core, warn = host.cfgCount == 0,
         ),
-        SettingsRowMeta("agent", Icons.Outlined.Terminal, "智能体与 Shell", "审批模式 · 执行步数 · 质量监督", SectionTint.Runtime),
-        SettingsRowMeta("prompts", Icons.Outlined.Article, "提示词", "内置规则十层 + 我的追加", SectionTint.Look),
+        SettingsRowMeta("agent", Icons.Outlined.Terminal, "智能体与 Shell", "审批模式 · 执行步数 · 质量监督", JTint.Runtime),
+        SettingsRowMeta("prompts", Icons.Outlined.Article, "提示词", "内置规则十层 + 我的追加", JTint.Persona),
         SettingsRowMeta(
             "quick", Icons.Outlined.Bolt, "快捷指令",
-            "${host.quickList.size} 条 · 显示 ${host.quickList.count { it.enabled }} 条", SectionTint.Auto,
+            "${host.quickList.size} 条 · 显示 ${host.quickList.count { it.enabled }} 条", JTint.Auto,
         ),
-        SettingsRowMeta("theme", Icons.Outlined.Palette, "主题外观", "预设 · 配色 · 玻璃 · 字号", SectionTint.Look),
-        SettingsRowMeta("notify", Icons.Outlined.Notifications, "通知与中枢", "审批、完成与团队提醒", SectionTint.Auto),
-        SettingsRowMeta("voice", Icons.Outlined.Mic, "语音", "语音输入 · 朗读 · 转写", SectionTint.Core),
+        SettingsRowMeta("theme", Icons.Outlined.Palette, "主题外观", "预设 · 配色 · 玻璃 · 字号", JTint.Persona),
+        SettingsRowMeta("notify", Icons.Outlined.Notifications, "通知与中枢", "审批、完成与团队提醒", JTint.Auto),
+        SettingsRowMeta("voice", Icons.Outlined.Mic, "语音", "语音输入 · 朗读 · 转写", JTint.Core),
         SettingsRowMeta(
             "auto", Icons.Outlined.Schedule, "自动化",
-            "${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", SectionTint.Core,
+            "${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", JTint.Core,
         ),
         SettingsRowMeta(
-            "tools", Icons.Outlined.Extension, "工具与能力",
-            "${app.registry.specs.size} 个工具 · ${host.mcpList.size} 个 MCP · 团队与技能", SectionTint.Runtime,
+            "tool-ui", Icons.Outlined.TouchApp, "界面操作",
+            "像人一样看屏幕、点控件、打字", JTint.Core,
+            badge = when {
+                app.shell.a11yReady -> "已就绪"
+                app.shell.a11yEnabled -> "待唤醒"
+                else -> "未开启"
+            },
+            badgeKind = if (app.shell.a11yReady) JChipKind.Ok else JChipKind.Warn,
+        ),
+        SettingsRowMeta(
+            "tool-script", Icons.Outlined.PlayCircle, "脚本库",
+            "把点击流程存成脚本，点一下重放", JTint.Auto,
+            badge = if (scriptCount == 0) "暂无脚本" else "$scriptCount 个脚本",
+        ),
+        SettingsRowMeta(
+            "tool-team", Icons.Filled.AccountTree, "多 Agent 团队与 Git",
+            "子 Agent 并行干活，分支隔离审查合并", JTint.Runtime,
+            badge = if (teamActive == 0) "空闲" else "$teamActive 个进行中",
+            badgeKind = if (teamActive == 0) JChipKind.Neutral else JChipKind.Ok,
+        ),
+        SettingsRowMeta(
+            "tool-mcp", Icons.Outlined.Cloud, "MCP 外部工具",
+            "远程工具服务，连上随请求发送", JTint.Runtime,
+            badge = "$mcpToolCount 个工具",
+            badgeKind = if (mcpToolCount == 0) JChipKind.Neutral else JChipKind.Ok,
+        ),
+        SettingsRowMeta(
+            "tool-all", Icons.Outlined.Extension, "全部工具清单",
+            "模型能调用的每一个工具，含风险等级", JTint.Data,
+            badge = "${app.registry.specs.size} 个",
+        ),
+        SettingsRowMeta(
+            "tool-character", Icons.Outlined.Face, "角色",
+            "角色卡：人设 / 世界书 / 剧情记忆", JTint.Persona,
+            badge = if (app.chars.characters.isEmpty()) "暂无角色" else "${app.chars.characters.size} 个角色",
+        ),
+        SettingsRowMeta(
+            "tool-skill", Icons.Outlined.AutoAwesome, "技能与记忆",
+            "把做法写成 SKILL.md，下次照着来", JTint.Auto,
+            badge = "${app.toolsHost.skills.size} 个技能",
+        ),
+        SettingsRowMeta(
+            "tool-file", Icons.Outlined.FolderOpen, "文件管理",
+            "工作区 + 容器 Rootfs 双根浏览", JTint.Runtime,
+            badge = "双根",
+        ),
+        SettingsRowMeta(
+            "tool-fs", Icons.Outlined.Restore, "改动回滚",
+            "写文件前自动备份，一键恢复", JTint.Data,
+            badge = "本会话",
         ),
         // env 的就绪状态在 BuildEnvSection 内部探测，一级行不重复探（文件系统调用太贵），
         // 摘要只写构成；进二级页看实时状态。
-        SettingsRowMeta("env", Icons.Outlined.Build, "Linux 工具环境", "JDK · Gradle · Android SDK · PRoot", SectionTint.Data),
+        SettingsRowMeta("env", Icons.Outlined.Build, "Linux 工具环境", "JDK · Gradle · Android SDK · PRoot", JTint.Data),
         SettingsRowMeta(
             "perm", Icons.Outlined.Security, "权限",
             if (a11yOff) "$granted/${host.perms.size} 项已开启 · 无障碍未开" else "$granted/${host.perms.size} 项已开启",
-            SectionTint.Data, warn = a11yOff,
+            JTint.Data, warn = a11yOff,
         ),
-        SettingsRowMeta("backup", Icons.Outlined.Folder, "备份", "导出 / 导入会话与模型配置", SectionTint.Runtime),
+        SettingsRowMeta("backup", Icons.Outlined.Folder, "备份", "导出 / 导入会话与模型配置", JTint.Runtime),
         SettingsRowMeta(
             "media", Icons.Outlined.Image, "生图与生视频",
             run {
@@ -181,25 +239,28 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
                 val v = p.videoCfg
                 "图 ${if (i.ready) i.model else "未配置"} · 视频 ${if (v.ready) v.model else "未配置"}"
             },
-            SectionTint.Auto, warn = !p.imageCfg.ready && !p.videoCfg.ready,
+            JTint.Auto, warn = !p.imageCfg.ready && !p.videoCfg.ready,
         ),
-        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "评测报告 · 原始日志", SectionTint.Data),
+        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "评测报告 · 原始日志", JTint.Data),
         SettingsRowMeta(
             "about", Icons.Outlined.Star, "关于",
             "机枢 JiShu · v${host.verName}" + if (host.verCode > 0) "(${host.verCode})" else "",
-            SectionTint.Look,
+            JTint.Persona,
         ),
     )
 }
 
 /**
- * 一级列表分组（ColorOS 设置式）：15 行按用途收进四张卡，
+ * 一级列表分组（ColorOS 设置式）：原管理中心 14 项 + 原「工具与能力」8 项
+ * + 全部工具清单共 23 项，中间层取消后按用途收进六张卡，
  * 高频在上、低频（诊断/关于）沉底；组内顺序即使用频率。
  * id 必须与 settingsRows 一一对应，漏一个该行就从一级列表消失（搜索也搜不到）。
  */
 private val settingsGroups: List<Pair<String, List<String>>> = listOf(
     "模型与智能体" to listOf("model", "agent", "prompts", "media"),
-    "工具与自动化" to listOf("tools", "quick", "auto", "env"),
+    "操作与自动化" to listOf("tool-ui", "tool-script", "quick", "auto"),
+    "团队与工具" to listOf("tool-team", "tool-mcp", "tool-all", "env"),
+    "内容与记忆" to listOf("tool-character", "tool-skill", "tool-file", "tool-fs"),
     "个性化" to listOf("theme", "voice", "notify"),
     "系统与数据" to listOf("perm", "backup", "diag", "about"),
 )
@@ -214,7 +275,15 @@ private val settingsSearchIndex = listOf(
     "notify" to "通知 提醒 中枢 后台 审批 完成提醒 团队提醒 铃 震动 锁屏",
     "voice" to "语音 朗读 输入 转写 麦克风 asr 识别 离线 引擎 tts",
     "auto" to "自动化 定时任务 定时 计划 日程 schedule 闹钟",
-    "tools" to "工具与能力 工具 团队 技能 记忆 mcp 文件 回滚 插件 终端 虚拟屏 角色 脚本",
+    "tool-ui" to "界面操作 无障碍 读屏 点控件 打字 虚拟屏 终端 工具与能力",
+    "tool-script" to "脚本库 脚本 重放 点击流程 工具与能力",
+    "tool-team" to "多 agent 团队 git 子 agent 派遣 分支 合并 工具与能力",
+    "tool-mcp" to "mcp 外部工具 远程工具 服务 插件 工具与能力",
+    "tool-all" to "全部工具清单 工具清单 风险等级 工具与能力",
+    "tool-character" to "角色 角色卡 人设 世界书 剧情 工具与能力",
+    "tool-skill" to "技能 记忆 skill 长期记忆 工具与能力",
+    "tool-file" to "文件管理 文件 工作区 rootfs 浏览 工具与能力",
+    "tool-fs" to "改动回滚 回滚 检查点 恢复 撤销 工具与能力",
     "env" to "linux 工具环境 构建 环境 jdk gradle sdk proot rootfs apt 换源 安装",
     "perm" to "权限 无障碍 悬浮胶囊 悬浮 胶囊 自动回到对话页 日历 定位 通知权限 存储 所有文件 电池优化 后台运行",
     "backup" to "备份 导出 导入 恢复 迁移 还原",
@@ -287,17 +356,23 @@ private fun SettingsPageScaffold(
     }
 }
 
-/** 管理中心一级列表：15 行点进二级页（工具与能力直达工具页），搜索过滤行。 */
+/** 管理中心一级列表：23 项分组卡，点进二级页（工具类直达其页面），搜索过滤行。 */
 @Composable
 fun SettingsScreen(
     app: AppState,
-    onOpenTools: () -> Unit = {},
+    /** 工具类入口（tool-* id）：由 App 映射到 ToolsSection / Sub 页。 */
+    onOpenTool: (String) -> Unit = {},
     onOpenSection: (String) -> Unit = {},
     onBack: (() -> Unit)? = null,
 ) {
     val host = app.settingsHost
     val p = app.prefs
     SettingsHostEffects(app)
+    // 工具徽标数据刷新（原工具页进页时做的事，现在一级就要显示）
+    LaunchedEffect(Unit) {
+        app.refreshA11y()
+        app.toolsHost.reloadSkills(app)
+    }
     val rows = settingsRows(app, host)
     val settingsQ = host.settingsQuery.trim().lowercase()
     val matchedIds = if (settingsQ.isEmpty()) emptyList()
@@ -317,7 +392,7 @@ fun SettingsScreen(
         JSearchField(
             value = host.settingsQuery,
             onChange = { v -> host.settingsQuery = v },
-            placeholder = "搜索设置：模型、权限、语音…",
+            placeholder = "搜索设置与工具：模型、权限、脚本…",
         )
         if (host.settingsQuery.isNotBlank()) {
             JHint(
@@ -331,8 +406,19 @@ fun SettingsScreen(
                 .filter { settingsQ.isEmpty() || matchedIds.contains(it.id) }
             if (groupRows.isNotEmpty()) {
                 Spacer(Modifier.height(14.dp))
-                SettingsGroupCard(groupTitle, groupRows) { row ->
-                    if (row.id == "tools") onOpenTools() else onOpenSection(row.id)
+                JGroupCard(groupTitle) {
+                    groupRows.forEachIndexed { i, row ->
+                        JEntryRow(
+                            icon = row.icon, title = row.title, summary = row.summary,
+                            tint = row.tint, warn = row.warn,
+                            badge = when {
+                                row.warn -> ({ JStatusChip("待处理", JChipKind.Warn) })
+                                row.badge != null -> ({ JStatusChip(row.badge, row.badgeKind) })
+                                else -> null
+                            },
+                            showDivider = i < groupRows.lastIndex,
+                        ) { if (row.id.startsWith("tool-")) onOpenTool(row.id) else onOpenSection(row.id) }
+                    }
                 }
             }
         }
@@ -348,7 +434,6 @@ fun SettingsScreen(
 fun SettingsSectionPage(
     app: AppState,
     sectionId: String,
-    onOpenTools: () -> Unit = {},
     onOpenEditor: (String, String) -> Unit = { _, _ -> },
     onBack: (() -> Unit)? = null,
 ) {
@@ -375,16 +460,6 @@ fun SettingsSectionPage(
                 "notify" -> NotifySettingsSection(app = app, notifyFirstState = host.notifyFirstState, notifyNeedsYouState = host.notifyNeedsYouState, notifyDoneState = host.notifyDoneState, notifyTeamState = host.notifyTeamState)
                 "voice" -> VoiceSettingsSection(app = app, profiles = host.profiles, voiceAutoSpeakState = host.voiceAutoSpeakState, voiceAsrEngineState = host.voiceAsrEngineState, voiceAsrProfileIdState = host.voiceAsrProfileIdState, voiceAsrModelState = host.voiceAsrModelState, voiceLangState = host.voiceLangState)
                 "auto" -> AutoSettingsSection(app = app, schedListState = host.schedListState, editSchedState = host.editSchedState, logSchedIdState = host.logSchedIdState, runningIdState = host.runningIdState, allowListState = host.allowListState, uiHandler = host.uiHandler)
-                "tools" -> SettingsGroupCard(
-                    title = null,
-                    rows = listOf(
-                        SettingsRowMeta(
-                            "tools", Icons.Outlined.Extension, "工具与能力",
-                            "${app.registry.specs.size} 个工具 · ${host.mcpList.size} 个 MCP · 团队与技能",
-                            SectionTint.Runtime,
-                        )
-                    ),
-                ) { onOpenTools() }
                 "env" -> BuildEnvSection(app = app)
                 "perm" -> PermSettingsSection(app = app, a11yScope = host.scope, persist = { host.persist() }, permsState = host.permsState, rootOkState = host.rootOkState, busyKeyState = host.busyKeyState, permMsgState = host.permMsgState, autoHealState = host.autoHealState, capsuleOnState = host.capsuleOnState, autoReturnState = host.autoReturnState)
                 "backup" -> BackupSettingsSection(
@@ -1346,7 +1421,7 @@ private fun VoiceSettingsSection(
                     modifier = Modifier.weight(1f),
                 )
                 if (voiceAsrProfileId.isBlank()) {
-                    Text("当前", color = AccentDeep, fontSize = 10.5.sp)
+                    Text("当前", color = AccentDeep, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
             }
             profiles.forEach { prof ->
@@ -2263,7 +2338,7 @@ private fun ModelEditorPage(
                                     fontSize = 14.sp,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (id == model) Text("当前", color = TextSub, fontSize = 12.sp)
+                                if (id == model) Text("当前", color = AccentDeep, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
@@ -2597,118 +2672,6 @@ private fun SettingsSectionContent(content: @Composable ColumnScope.() -> Unit) 
         verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )
-}
-
-/**
- * 管理中心一级分组卡（ColorOS 设置式）：组标题 + 白卡容器，
- * 行与行之间只有与文字对齐的内缩分割线，最后一行无线。
- * 白卡落在灰底上就是分界，不再靠一排裸行+通栏线硬撑层次。
- * title 为 null 时不画组标题（tools 二级页单行复用同一容器）。
- */
-@Composable
-private fun SettingsGroupCard(
-    title: String?,
-    rows: List<SettingsRowMeta>,
-    onRowClick: (SettingsRowMeta) -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        if (title != null) {
-            Text(
-                title,
-                color = TextDim,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
-            )
-        }
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = CardShape,
-            color = Card,
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                rows.forEachIndexed { i, row ->
-                    SettingsEntryRow(row, showDivider = i < rows.lastIndex) { onRowClick(row) }
-                }
-            }
-        }
-    }
-}
-
-/** 一级列表行：彩色图标块 + 标题/摘要 + 待处理徽标 + ›。行高全组统一。 */
-@Composable
-private fun SettingsEntryRow(
-    row: SettingsRowMeta,
-    showDivider: Boolean,
-    onClick: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { onClick() }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // 图标块：分组色实底 + 白字形（ColorOS 设置同款）；warn 时转浅警示底+警示色字形
-            // （暗色 Warn 是浅橙，实底配白字形对比不够），标题/摘要保持正常色——
-            // 旧版 warn 把整行染橙，太吵且和徽标重复表达。
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (row.warn) WarnSoft else row.tint),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    row.icon, null,
-                    tint = if (row.warn) Warn else Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                Text(
-                    row.title,
-                    color = TextMain,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    row.summary,
-                    color = TextDim,
-                    fontSize = 12.5.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 1.dp),
-                )
-            }
-            if (row.warn) {
-                JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
-                Spacer(Modifier.width(4.dp))
-            }
-            Icon(
-                Icons.Outlined.ChevronRight,
-                null,
-                tint = TextDim.copy(alpha = 0.6f),
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        if (showDivider) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    // 分割线与标题文字左对齐（14 内边距 + 34 图标块 + 12 间距），
-                    // 不穿过图标块，组内分界一眼可辨。
-                    .padding(start = 60.dp, end = 14.dp)
-                    .height(1.dp)
-                    .background(Line.copy(alpha = 0.7f)),
-            )
-        }
-    }
 }
 
 /* ---------------- 权限行 ---------------- */
@@ -3588,11 +3551,6 @@ private fun AboutLinkRow(label: String, value: String, url: String) {
             modifier = Modifier.weight(1f),
             maxLines = 1,
         )
-        Icon(
-            Icons.Outlined.ChevronRight,
-            null,
-            tint = TextDim,
-            modifier = Modifier.size(16.dp),
-        )
+        JChevron()
     }
 }

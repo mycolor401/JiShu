@@ -20,7 +20,6 @@ import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.CheckboxDefaults
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -263,7 +262,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                                 )
                             }
                         }
-                        Icon(Icons.Outlined.ChevronRight, null, tint = TextDim, modifier = Modifier.size(20.dp))
+                        JChevron()
                     }
                     Box(
                         Modifier
