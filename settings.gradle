@@ -1,4 +1,6 @@
-// 仓库顺序：本地 /opt/maven-repo（离线预置）→ 阿里云国内镜像 → 官方源兜底。
+// 仓库顺序：本地 /opt/maven-repo（离线预置）→ 官方源 → 阿里云镜像兜底。
+// 官方优先：CI 海外 runner 直连官方最稳，阿里云 502 会让 Gradle 禁用该仓拖垮解析（#68 实证）；
+// 本机容器官方不通时自动落到阿里云。
 // 为什么不用 google()/mavenCentral() 打头：dl.google.com 在本机容器内频繁
 // "Temporary failure in name resolution" / Read timed out，AGP 那一大批 jar
 // 全部下载失败，构建在配置阶段就死了。阿里云镜像走 IPv4，实测稳定。
@@ -6,21 +8,21 @@
 pluginManagement {
     repositories {
         maven { url '/opt/maven-repo' }
+        google()
+        mavenCentral()
         maven { url 'https://maven.aliyun.com/repository/google' }
         maven { url 'https://maven.aliyun.com/repository/public' }
         maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-        google()
-        mavenCentral()
     }
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         maven { url '/opt/maven-repo' }
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/public' }
         google()
         mavenCentral()
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/public' }
     }
 }
 rootProject.name = "JiShu"
