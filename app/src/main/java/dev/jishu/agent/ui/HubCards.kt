@@ -321,8 +321,7 @@ fun HubStartCard(app: AppState) {
             JChip("新建对话", AccentDeep, AccentSoft, onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) })
             JChip("新建团队", AccentDeep, AccentSoft, onClick = { app.openTeamBoard() })
             JChip("定时任务", TextSub, CardAlt, onClick = {
-                app.shell.settingsOpen = "auto"
-                app.shell.navIntent = NavIntent(Screen.Settings)
+                app.shell.navIntent = NavIntent(Screen.Settings, "auto")
             })
         }
     }

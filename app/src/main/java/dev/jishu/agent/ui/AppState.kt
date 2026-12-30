@@ -526,6 +526,8 @@ class AppState(val ctx: Context) {
     // 不再重置成折叠(原来 remember 在页内，页 Composable 销毁即丢，切走再回全收了)
     /** 界面壳状态（重构第 8 块，见 UiShellState.kt）。 */
     val shell = UiShellState(ctx, prefs, scope)
+    /** 管理中心 host 状态（设置改二级页批 1，见 SettingsHost.kt）：随 App 存活，切页不丢。 */
+    val settingsHost = SettingsHostState(ctx, prefs, scope)
     /** 设置页 Linux 环境卡各分区展开态已归位 UiShellState（拆分第二轮第 5 步），此处只转发。 */
     var envOpenEnv: Boolean
         get() = shell.envOpenEnv

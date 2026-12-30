@@ -25,13 +25,13 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -100,13 +100,11 @@ fun JiShuApp(state: AppState) {
         val intent = state.shell.navIntent ?: return@LaunchedEffect
         state.shell.navIntent = null
         val sec = intent.section
-        if (sec != null) {
-            when (intent.screen) {
-                Screen.Tools -> state.shell.toolsExpanded = sec
-                Screen.Settings -> state.shell.settingsOpen = sec
-                else -> {}
-            }
+        if (sec != null && intent.screen == Screen.Tools) {
+            // 工具页批 3 前仍是折叠卡：section 先写展开态，批 3 改拼 ToolsSection 栈后删这行
+            state.shell.toolsExpanded = sec
         }
+        // 管理中心 section 不再写 settingsOpen：apply 直接拼 Home→Settings→SettingsSection(section)
         nav.apply(intent)
     }
 
@@ -115,7 +113,7 @@ fun JiShuApp(state: AppState) {
         if (nav.current != Screen.Home && drawerState.isOpen) drawerState.close()
     }
 
-    // 根级返回优先级：抽屉/选区工具条 → 弹栈 → 设置分区收起 → 工作中退出确认 → 退出。
+    // 根级返回优先级：抽屉/选区工具条 → 弹栈 → 工作中退出确认 → 退出。
     val activity = LocalContext.current as? Activity
     val textToolbar = LocalTextToolbar.current
     // 「正在工作时返回」的确认弹窗。
@@ -154,11 +152,6 @@ fun JiShuApp(state: AppState) {
                 imm?.hideSoftInputFromWindow(hostActivity?.window?.decorView?.windowToken, 0)
             }
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
-            // 设置页的分区展开态先收起，再弹栈（「展开的一层」优先于「返回上一页」）。
-            nav.current == Screen.Settings && (state.shell.settingsOpen.isNotEmpty() || state.envOpenEnv) -> {
-                state.shell.settingsOpen = ""
-                state.envOpenEnv = false
-            }
             nav.canGoBack -> nav.back()
             // 正在工作：不直接退，先问一句。放在最后一道口子上。
             state.turn.busy -> askExitWhileBusy = true
@@ -323,7 +316,27 @@ fun JiShuApp(state: AppState) {
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                     )
                     Screen.Hub -> HubScreen(state, onBack = { nav.back() })
-                    Screen.Settings -> SettingsScreen(state, onOpenTools = { nav.open(Screen.Tools) }, onBack = { nav.back() })
+                    Screen.Settings -> SettingsScreen(
+                        state,
+                        onOpenTools = { nav.open(Screen.Tools) },
+                        onOpenSection = { id -> nav.open(Screen.SettingsSection(id)) },
+                        onBack = { nav.back() },
+                    )
+                    is Screen.SettingsSection -> SettingsSectionPage(
+                        state,
+                        sectionId = current.id,
+                        onOpenTools = { nav.open(Screen.Tools) },
+                        onBack = { nav.back() },
+                    )
+                    // 批 3/4 前占位回落：工具三级页先回工具页、编辑页先回管理中心，
+                    // 保证中间态任何跳转都不落到空白页。
+                    is Screen.ToolsSection -> ToolsScreen(state, onBack = { nav.back() }, onOpenTab = { id -> nav.open(Screen.Sub(id)) })
+                    is Screen.Editor -> SettingsScreen(
+                        state,
+                        onOpenTools = { nav.open(Screen.Tools) },
+                        onOpenSection = { id -> nav.open(Screen.SettingsSection(id)) },
+                        onBack = { nav.back() },
+                    )
                     Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
                     Screen.Tools -> ToolsScreen(state, onBack = { nav.back() }, onOpenTab = { id -> nav.open(Screen.Sub(id)) })
                     is Screen.Sub -> when (current.id) {
@@ -363,6 +376,8 @@ fun JiShuApp(state: AppState) {
 
     // 挂在根级：不管用户当前停在哪一页，审批请求都必须立刻可见，
     // 否则 Agent 会静默卡在 await() 上，看起来像「没反应」。
+    // 备份 SAF launcher 常驻根级：进了备份二级页一级列表已销毁，launcher 不能挂页面里
+    SettingsSafHost(state)
     ApprovalDialog(state)
     // 文档全屏阅读 + 批注浮层（P3）：挂根级，任何页都能打开
     state.shell.docRequest?.let { req ->

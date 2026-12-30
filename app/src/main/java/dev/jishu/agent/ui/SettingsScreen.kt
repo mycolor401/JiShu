@@ -1,22 +1,11 @@
 package dev.jishu.agent.ui
 
 
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import android.widget.Toast
-import dev.jishu.agent.store.BackupManager
-import dev.jishu.agent.store.TeamTask
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
-import dev.jishu.agent.tools.TeamTaskSpec
-import java.io.File
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,15 +26,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Palette
@@ -60,11 +45,9 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.border
 import androidx.compose.material3.Surface
@@ -73,14 +56,14 @@ import dev.jishu.agent.core.PromptAssets
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.onSizeChanged
@@ -111,7 +94,6 @@ import dev.jishu.agent.core.RootfsInstaller
 import dev.jishu.agent.core.Schedule
 import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.Endpoints
-import dev.jishu.agent.core.ModelName
 import dev.jishu.agent.core.AppMeta
 import dev.jishu.agent.core.Changelog
 import dev.jishu.agent.core.MAX_ITERATIONS_CAP
@@ -137,294 +119,133 @@ private object SectionTint {
     @get:Composable val Look: Color get() = tintFor(1)      // 主题外观
 }
 
+/**
+ * 二级页模式标记：true 时 SettingSection 只渲染内容、不渲染行头与展开箭头
+ * （行头已在一级列表，二级页顶栏就是标题）。Section 组件签名因此不用动。
+ */
+private val LocalSettingsPageMode = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/** 一级列表行元数据：图标/标题/摘要与各 Section 行头同口径，warn 显示「待处理」徽标。 */
+private data class SettingsRowMeta(
+    val id: String,
+    val icon: ImageVector,
+    val title: String,
+    val summary: String,
+    val tint: Color,
+    val warn: Boolean = false,
+)
+
 @Composable
-fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> Unit)? = null) {
+private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsRowMeta> {
     val p = app.prefs
+    val granted = host.perms.count { it.granted }
+    val a11yOff = host.perms.any { it.key == "a11y" && !it.granted }
+    return listOf(
+        SettingsRowMeta(
+            "model", Icons.Outlined.Psychology, "模型",
+            if (host.cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${host.cfgCount} 个可用",
+            SectionTint.Core, warn = host.cfgCount == 0,
+        ),
+        SettingsRowMeta("agent", Icons.Outlined.Terminal, "智能体与 Shell", "审批 · 单步 · root · 网络 · 质量监督", SectionTint.Runtime),
+        SettingsRowMeta("prompts", Icons.Outlined.Article, "提示词", "内置规则十层 + 我的追加", SectionTint.Core),
+        SettingsRowMeta(
+            "quick", Icons.Outlined.Bolt, "快捷指令",
+            "${host.quickList.size} 条 · 显示 ${host.quickList.count { it.enabled }} 条", SectionTint.Auto,
+        ),
+        SettingsRowMeta("theme", Icons.Outlined.Palette, "主题外观", "预设 · 配色 · 玻璃 · 字号", SectionTint.Look),
+        SettingsRowMeta("notify", Icons.Outlined.Notifications, "通知与中枢", "后台提醒 · 审批 / 完成 / 团队", SectionTint.Auto),
+        SettingsRowMeta("voice", Icons.Outlined.Mic, "语音", "语音输入 · 朗读 · 转写", SectionTint.Auto),
+        SettingsRowMeta(
+            "auto", Icons.Outlined.Schedule, "自动化",
+            "${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", SectionTint.Auto,
+        ),
+        SettingsRowMeta(
+            "tools", Icons.Outlined.Extension, "工具与能力",
+            "${app.registry.specs.size} 个工具 · ${host.mcpList.size} 个 MCP · 团队与技能", SectionTint.Runtime,
+        ),
+        // env 的就绪状态在 BuildEnvSection 内部探测，一级行不重复探（文件系统调用太贵），
+        // 摘要只写构成；进二级页看实时状态。
+        SettingsRowMeta("env", Icons.Outlined.Build, "Linux 工具环境", "JDK · Gradle · Android SDK · PRoot", SectionTint.Runtime),
+        SettingsRowMeta(
+            "perm", Icons.Outlined.Security, "权限",
+            if (a11yOff) "$granted/${host.perms.size} 项已开启 · 无障碍未开" else "$granted/${host.perms.size} 项已开启",
+            SectionTint.Data, warn = a11yOff,
+        ),
+        SettingsRowMeta("backup", Icons.Outlined.Folder, "备份", "导出 / 导入会话与模型配置", SectionTint.Data),
+        SettingsRowMeta(
+            "media", Icons.Outlined.Image, "生图与生视频",
+            run {
+                val i = p.imageCfg
+                val v = p.videoCfg
+                "图 ${if (i.ready) i.model else "未配置"} · 视频 ${if (v.ready) v.model else "未配置"}"
+            },
+            SectionTint.Auto, warn = !p.imageCfg.ready && !p.videoCfg.ready,
+        ),
+        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "评测报告 · 原始日志", SectionTint.Core),
+        SettingsRowMeta(
+            "about", Icons.Outlined.Star, "关于",
+            "机枢 JiShu · v${host.verName}" + if (host.verCode > 0) "(${host.verCode})" else "",
+            SectionTint.Look,
+        ),
+    )
+}
+
+/** 全量搜索索引：按分区 id 记录可搜词（子功能名 + 同义词），解决「知道功能名却不知道在哪个分类」 */
+private val settingsSearchIndex = listOf(
+    "model" to "模型 密钥 api key 思考 推理 视觉 图片 档案 提供方 连接 测试 切换模型 温度 上下文",
+    "agent" to "智能体 shell 审批 严格 折中 单步 轮次 步数 压缩阈值 压缩 破甲 无限制 root su 默认 root 容器 proot 网络 局域网 超时 专家监督 监督",
+    "prompts" to "提示词 系统提示 规则 人设 prompt 追加 分层 破甲",
+    "quick" to "快捷指令 常用语 短语 指令 快捷",
+    "theme" to "主题 外观 颜色 配色 暗色 深色 夜间 玻璃 模糊 高光 圆角 字号 字体 大小 行距 代码字号",
+    "notify" to "通知 提醒 中枢 后台 审批 完成提醒 团队提醒 铃 震动 锁屏",
+    "voice" to "语音 朗读 输入 转写 麦克风 asr 识别 离线 引擎 tts",
+    "auto" to "自动化 定时任务 定时 计划 日程 schedule 闹钟",
+    "tools" to "工具与能力 工具 团队 技能 记忆 mcp 文件 回滚 插件 终端 虚拟屏 角色 脚本",
+    "env" to "linux 工具环境 构建 环境 jdk gradle sdk proot rootfs apt 换源 安装",
+    "perm" to "权限 无障碍 悬浮胶囊 悬浮 胶囊 自动回到对话页 日历 定位 通知权限 存储 所有文件 电池优化 后台运行",
+    "backup" to "备份 导出 导入 恢复 迁移 还原",
+    "media" to "生图 生视频 图片 视频 图像 绘图 画图 image video",
+    "diag" to "运行与诊断 诊断 评测 日志 排查 报告 调试 导出日志",
+    "about" to "关于 版本 更新 作者 发布 公告 检查更新 更新日志",
+)
+
+/**
+ * 权限快照刷新挂载点：一级列表与二级页各挂一份（同一时刻只有一个组合活着）。
+ * host 化后 DisposableEffect 不能留在已销毁的页面组合里靠运气，
+ * 否则从系统设置页回来权限状态不刷新。
+ */
+@Composable
+private fun SettingsHostEffects(app: AppState) {
+    val host = app.settingsHost
     val ctx = LocalContext.current
-    val verName = remember {
-        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
-    }
-    // versionCode（构建号）：和 versionName 一起显示成「v1.2.8(1395)」。
-    // 每次出包 code 自增（gradle 里 version.properties 单调自增），用户一眼就能确认装的是不是新包。
-    // API 28+ 用 longVersionCode（versionCode 已废弃），26~27 回落旧字段。
-    val verCode = remember {
-        runCatching {
-            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) pi.longVersionCode
-            else @Suppress("DEPRECATION") pi.versionCode.toLong()
-        }.getOrDefault(0L)
-    }
-    // 手动查看更新公告的开关（自动弹窗在 App 根级，这里是用户主动点开的重看入口）
-    val showChangelogState = remember { mutableStateOf(false) }
-    var showChangelog by showChangelogState
-    // 本次构建的自动公告（构建期生成 assets/changelog.txt）。和根级自动弹窗读同一份，
-    // 免得「自动弹的是这版，手动点开却是上一版」。
-    val autoNote = rememberAutoNote()
-
-    // 分区折叠状态：空串表示全部收起。点卡片原地展开，不再整页跳转
-
-    // 系统返回手势：有展开的分区时先收起，符合「返回上一层」的直觉
-    // 系统返回：先收起展开的分区（含 Linux 环境分区），再交给 App 层返回上一页
-    BackHandler(enabled = app.shell.settingsOpen.isNotEmpty() || app.envOpenEnv) {
-        if (app.shell.settingsOpen.isNotEmpty()) app.shell.settingsOpen = "" else app.envOpenEnv = false
-    }
-
-    // 模型
-    var profiles by remember { mutableStateOf(p.profiles) }
-    val activeIdState = remember { mutableStateOf(p.activeProfileId) }
-    var activeId by activeIdState
-    val editModelState = remember { mutableStateOf<ModelProfile?>(null) }
-    var editModel by editModelState
-    val testResultState = remember { mutableStateOf("") }
-    var testResult by testResultState
-    // 思考等级：四个档位直接落 prefs，下一轮请求即生效
-    val thinkLvlState = remember { mutableStateOf(p.thinkingLevel) }
-    var thinkLvl by thinkLvlState
-
-    // MCP
-    var mcpList by remember { mutableStateOf(p.mcpServers) }
-
-    // 定时任务 / 授权
-    val schedListState = remember { mutableStateOf(p.schedules) }
-    var schedList by schedListState
-    val editSchedState = remember { mutableStateOf(Schedule().copy(id = EMPTY_ID)) }
-    var editSched by editSchedState
-    val logSchedIdState = remember { mutableStateOf("") }
-    var logSchedId by logSchedIdState
-    val runningIdState = remember { mutableStateOf("") }
-    var runningId by runningIdState
-    // 定时任务「立即运行」会阻塞，跑在后台线程，回来再用主线程 handler 更新界面
-    val uiHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-    val allowListState = remember { mutableStateOf(p.alwaysAllow) }
-    var allowList by allowListState
-
-    // 权限快照：每次回到前台重算，才能反映用户刚从系统设置页改完的结果
-    val permsState = remember { mutableStateOf(Perms.snapshot(ctx)) }
-    var perms by permsState
-    // 无障碍「一键开启」：有 root 就直接写系统设置，没 root 才引导去系统页
-    val rootOkState = remember { mutableStateOf(false) }
-    var rootOk by rootOkState
-    // 正在执行 root 一键授权的权限 key（"" 表示空闲）
-    val busyKeyState = remember { mutableStateOf("") }
-    var busyKey by busyKeyState
-    val permMsgState = remember { mutableStateOf("") }
-    var permMsg by permMsgState
-    val a11yScope = rememberCoroutineScope()
-
-    // 会话备份：导出/导入走 SAF，launcher 提到顶层保证分区折叠时回调依然有效
-    var backupMsg by remember { mutableStateOf("") }
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) a11yScope.launch {
-            try {
-                val n = withContext(Dispatchers.IO) { BackupManager.export(ctx, app.repo, app.prefs, uri) }
-                backupMsg = "已导出 $n 个会话"
-                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                backupMsg = "导出失败：${e.message}"
-                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-    LaunchedEffect(Unit) {
-        rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
-    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) perms = Perms.snapshot(ctx)
+            if (e == Lifecycle.Event.ON_RESUME) host.perms = Perms.snapshot(ctx)
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
+}
 
-    // 智能体 / Shell
-    // 系统提示词预设（多条，全部启用的拼接进系统提示）
-    val promptListState = remember { mutableStateOf(p.promptItems()) }
-    var promptList by promptListState
-    val editPromptState = remember { mutableStateOf<PromptItem?>(null) }
-    var editPrompt by editPromptState
-    val quickListState = remember { mutableStateOf(p.quickCommands) }
-    var quickList by quickListState
-    val editQuickState = remember { mutableStateOf<QuickCommand?>(null) }
-    var editQuick by editQuickState
-    val rootDefaultState = remember { mutableStateOf(p.useRootByDefault) }
-    var rootDefault by rootDefaultState
-    // 网络工具能否访问本机/局域网（默认关，见 UrlGuard）
-    val allowLocalNetState = remember { mutableStateOf(p.allowLocalNet) }
-    var allowLocalNet by allowLocalNetState
-    // 破甲模式：独立开关，不放进「提示词」列表（那是用户可编辑的条目，
-    // 混进去会出现「改坏了却以为还开着」的问题）
-    val unrestrictedState = remember { mutableStateOf(p.unrestrictedMode) }
-    var unrestricted by unrestrictedState
-    val prootState = remember { mutableStateOf(p.prootPrefix) }
-    var proot by prootState
-    // 旧版本可能存着 2（已废档），归一化到两档
-    val autoLevelState = remember { mutableStateOf(if (p.autoApproveLevel >= 1) 1 else 0) }
-    var autoLevel by autoLevelState
-    val stepModeState = remember { mutableStateOf(p.stepMode) }
-    var stepMode by stepModeState
-    val autoHealState = remember { mutableStateOf(p.autoHealA11y) }
-    var autoHeal by autoHealState
-    // 悬浮胶囊开关：默认读配置，改完立刻写回（CapsuleBus 内存态同步，不用重启）
-    val capsuleOnState = remember { mutableStateOf(p.capsuleEnabled) }
-    var capsuleOn by capsuleOnState
-    // 自动返航开关：同样默认读配置、改完立刻写回（下一批工具就按新值判）
-    val autoReturnState = remember { mutableStateOf(p.autoReturnToChat) }
-    var autoReturn by autoReturnState
-    // 通知与中枢：通知优先 + 三类提醒开关（改完立刻写回，下一事件就按新值判）
-    val notifyFirstState = remember { mutableStateOf(p.notifyFirst) }
-    var notifyFirst by notifyFirstState
-    val notifyNeedsYouState = remember { mutableStateOf(p.notifyNeedsYou) }
-    var notifyNeedsYou by notifyNeedsYouState
-    val notifyDoneState = remember { mutableStateOf(p.notifyDone) }
-    var notifyDone by notifyDoneState
-    val notifyTeamState = remember { mutableStateOf(p.notifyTeam) }
-    var notifyTeam by notifyTeamState
-    // 语音：朗读 / 语音输入引擎与转写配置
-    val voiceAutoSpeakState = remember { mutableStateOf(p.voiceAutoSpeak) }
-    var voiceAutoSpeak by voiceAutoSpeakState
-    val voiceAsrEngineState = remember { mutableStateOf(p.voiceAsrEngine) }
-    var voiceAsrEngine by voiceAsrEngineState
-    val voiceAsrProfileIdState = remember { mutableStateOf(p.voiceAsrProfileId) }
-    var voiceAsrProfileId by voiceAsrProfileIdState
-    val voiceAsrModelState = remember { mutableStateOf(p.voiceAsrModel) }
-    var voiceAsrModel by voiceAsrModelState
-    val voiceLangState = remember { mutableStateOf(p.voiceLanguage) }
-    var voiceLang by voiceLangState
-    val maxIterState = remember { mutableStateOf(p.maxIterations.toString()) }
-    var maxIter by maxIterState
-    // 留空 = 自动（取窗口 85%）。自动态显示成具体数字会让人以为手填过，反而不敢清空
-    val compactState = remember { mutableStateOf(if (p.compactThresholdIsAuto) "" else p.compactThreshold.toString()) }
-    var compact by compactState
-    val shellToState = remember { mutableStateOf(p.shellTimeout.toString()) }
-    var shellTo by shellToState
-
-    // 三层专家监督（默认关）：总开关 + 四个阈值
-    val superviseOnState = remember { mutableStateOf(p.superviseEnabled) }
-    var superviseOn by superviseOnState
-    val stuckLimitState = remember { mutableStateOf(p.superviseStuckLimit.toString()) }
-    var stuckLimit by stuckLimitState
-    val noProgLimitState = remember { mutableStateOf(p.superviseNoProgressLimit.toString()) }
-    var noProgLimit by noProgLimitState
-    val buildFailLimitState = remember { mutableStateOf(p.superviseBuildFailLimit.toString()) }
-    var buildFailLimit by buildFailLimitState
-    // 上下文预警用百分比整数输入（85=85%），内部转 Float，兼容数字键盘
-    val ctxWarnPctState = remember { mutableStateOf((p.superviseContextWarnRatio * 100).toInt().toString()) }
-    var ctxWarnPct by ctxWarnPctState
-
-    // 第二层专家精判：开关 + 专家档案选择（空 = 跟随当前模型）
-    val superviseExpertOnState = remember { mutableStateOf(p.superviseExpertEnabled) }
-    var superviseExpertOn by superviseExpertOnState
-    val expertProfileIdState = remember { mutableStateOf(p.superviseExpertProfileId) }
-    var expertProfileId by expertProfileIdState
-
-    fun reloadModels() {
-        profiles = p.profiles
-        activeId = p.activeProfileId
-    }
-
-    // 导入备份。
-    //
-    // 必须放在所有 remember 状态声明之后：它要把导入结果同步回本页的局部副本
-    // （profiles/schedList/mcpList/quickList/promptList...），这些变量在上面才声明。
-    // 原先这里没有这段同步，表现就是「导入成功、Toast 也弹了，但列表里看不到
-    // 新增的模型和任务，得切走再切回设置页才出现」——也就是那个刷新 bug。
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) a11yScope.launch {
-            try {
-                val r = withContext(Dispatchers.IO) { BackupManager.import(ctx, app.repo, app.prefs, uri) }
-                // BackupManager 写的是 Prefs，而本页列表是 remember 的局部副本，
-                // 不同步 = 界面还停在导入前的旧数据。逐项从 Prefs 重读一遍。
-                reloadModels()
-                schedList = p.schedules
-                mcpList = p.mcpServers
-                quickList = p.quickCommands
-                promptList = p.promptItems()
-                allowList = p.alwaysAllow
-                thinkLvl = p.thinkingLevel
-                backupMsg = "已导入 ${r.sessions} 个会话，跳过 ${r.skipped} 个（已存在），新增 ${r.profiles} 个模型"
-                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
-            } catch (e: Exception) {
-                backupMsg = "导入失败：${e.message}"
-                Toast.makeText(ctx, backupMsg, Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    fun persist() {
-        p.useRootByDefault = rootDefault
-        p.allowLocalNet = allowLocalNet
-        p.prootPrefix = proot
-        p.autoApproveLevel = autoLevel
-        p.stepMode = stepMode
-        p.autoHealA11y = autoHeal
-        p.maxIterations = parseCount(maxIter)?.coerceIn(1, MAX_ITERATIONS_CAP) ?: 24
-        // 窗口跟着模型档案走，这里不再写全局值；压缩阈值留空就是自动（读时取窗口 85%）。
-        // 注意：这里**不**把阈值夹到窗口上限。夹会静默改掉用户填的数，看着就像「存不住」；
-        // 真正读的时候 Prefs.compactThreshold 里已经 coerceAtMost(contextLimit) 兜了底。
-        p.compactThreshold = parseCount(compact)?.takeIf { it > 0 }?.coerceAtLeast(1_000) ?: 0
-        p.shellTimeout = parseCount(shellTo)?.coerceIn(5, 900) ?: 120
-        // 三层专家监督：默认关，阈值做范围校验，防止误填把监督变得过于敏感或形同虚设
-        p.superviseEnabled = superviseOn
-        // 范围与兜底必须和 Prefs 的 setter / getter 默认值一致，否则界面显示值与实际生效值会不一致
-        p.superviseStuckLimit = parseCount(stuckLimit)?.coerceIn(2, 10) ?: 3
-        p.superviseNoProgressLimit = parseCount(noProgLimit)?.coerceIn(3, 20) ?: 6
-        p.superviseBuildFailLimit = parseCount(buildFailLimit)?.coerceIn(1, 5) ?: 2
-        p.superviseContextWarnRatio = (parseCount(ctxWarnPct)?.coerceIn(50, 95) ?: 85) / 100f
-        p.superviseExpertEnabled = superviseExpertOn
-        p.superviseExpertProfileId = expertProfileId
-    }
-
-    val cfgCount = profiles.count { it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
-    val mcpOn = mcpList.count { it.enabled && it.url.isNotBlank() }
-
-    // ---- 管理中心：全部分区直接列出 + 搜索过滤 ----
-    // 原「工具 / 能力」胶囊分类已删（用户要求）：分区全显示，靠搜索定位。
-    var settingsQuery by remember { mutableStateOf("") }
-    // 全量搜索索引：按分区 id 记录可搜词（子功能名 + 同义词），解决「知道功能名却不知道在哪个分类」
-    val searchIndex = listOf(
-        "model" to "模型 密钥 api key 思考 推理 视觉 图片 档案 提供方 连接 测试 切换模型 温度 上下文",
-        "agent" to "智能体 shell 审批 严格 折中 单步 轮次 步数 压缩阈值 压缩 破甲 无限制 root su 默认 root 容器 proot 网络 局域网 超时 专家监督 监督",
-        "prompts" to "提示词 系统提示 规则 人设 prompt 追加 分层 破甲",
-        "quick" to "快捷指令 常用语 短语 指令 快捷",
-        "theme" to "主题 外观 颜色 配色 暗色 深色 夜间 玻璃 模糊 高光 圆角 字号 字体 大小 行距 代码字号",
-        "notify" to "通知 提醒 中枢 后台 审批 完成提醒 团队提醒 铃 震动 锁屏",
-        "voice" to "语音 朗读 输入 转写 麦克风 asr 识别 离线 引擎 tts",
-        "auto" to "自动化 定时任务 定时 计划 日程 schedule 闹钟",
-        "tools" to "工具与能力 工具 团队 技能 记忆 mcp 文件 回滚 插件 终端 虚拟屏 角色 脚本",
-        "env" to "linux 工具环境 构建 环境 jdk gradle sdk proot rootfs apt 换源 安装",
-        "perm" to "权限 无障碍 悬浮胶囊 悬浮 胶囊 自动回到对话页 日历 定位 通知权限 存储 所有文件 电池优化 后台运行",
-        "backup" to "备份 导出 导入 恢复 迁移 还原",
-        "media" to "生图 生视频 图片 视频 图像 绘图 画图 image video",
-        "diag" to "运行与诊断 诊断 评测 日志 排查 报告 调试 导出日志",
-        "about" to "关于 版本 更新 作者 发布 公告 检查更新 更新日志",
-    )
-    val settingsQ = settingsQuery.trim().lowercase()
-    val matchedIds = if (settingsQ.isEmpty()) emptyList()
-        else searchIndex.filter { it.second.lowercase().contains(settingsQ) }.map { it.first }
-    // 搜索时只显示命中的分区（按真实子功能名匹配）；平时全部分区直接显示
-    fun catShow(id: String): Boolean =
-        settingsQ.isEmpty() || matchedIds.contains(id)
-    // 搜索只剩一个命中分区时自动展开，省掉再点一下
-    fun secExpanded(id: String): Boolean =
-        app.shell.settingsOpen == id || (settingsQ.isNotEmpty() && matchedIds.size == 1 && matchedIds[0] == id)
-
-    // 伪玻璃叠层：与能力页同款——内容占满整页从半透明顶栏下滚过，顶栏浮在上层
+/** 管理中心页面骨架：伪玻璃顶栏浮在滚动内容上（与能力页同款），一级/二级共用。 */
+@Composable
+private fun SettingsPageScaffold(
+    app: AppState,
+    title: String,
+    subtitle: String,
+    subtitleColor: Color = TextDim,
+    scroll: androidx.compose.foundation.ScrollState,
+    onBack: (() -> Unit)?,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Box(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
         JHeader(
-            // 1466：顶栏恢复为固定页标题「管理中心」，模型/MCP 状态摘要挪到副标题
-            title = "管理中心",
-            subtitle = when {
-                cfgCount == 0 -> "还没有可用模型，先在下方「模型」里添加"
-                else -> "$cfgCount 个模型可用 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
-            },
-            subtitleColor = if (cfgCount == 0) Warn else TextDim,
+            title = title,
+            subtitle = subtitle,
+            subtitleColor = subtitleColor,
             titleSize = 24.sp,
             titleWeight = FontWeight.Normal,
             titleEllipsize = true,
@@ -439,7 +260,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         )
         Column(
             // 顶部留白 = 实测栏高 + 10dp 呼吸位，与能力页同一口径
-            Modifier.fillMaxSize().verticalScroll(app.settingsScroll).padding(
+            Modifier.fillMaxSize().verticalScroll(scroll).padding(
                 PaddingValues(
                     start = 16.dp, end = 16.dp,
                     top = with(density) { headerPx.toDp() } + 10.dp,
@@ -447,142 +268,162 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 )
             ),
             verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            val granted = perms.count { it.granted }
-            val a11yOff = perms.any { it.key == "a11y" && !it.granted }
+            content = content,
+        )
+    }
+}
 
-            JSearchField(
-                value = settingsQuery,
-                onChange = { v ->
-                    settingsQuery = v
-                    app.shell.settingsOpen = ""
-                    app.envOpenEnv = false
-                },
-                placeholder = "搜索设置：模型、权限、语音…",
+/** 管理中心一级列表：15 行点进二级页（工具与能力直达工具页），搜索过滤行。 */
+@Composable
+fun SettingsScreen(
+    app: AppState,
+    onOpenTools: () -> Unit = {},
+    onOpenSection: (String) -> Unit = {},
+    onBack: (() -> Unit)? = null,
+) {
+    val host = app.settingsHost
+    val p = app.prefs
+    SettingsHostEffects(app)
+    val rows = settingsRows(app, host)
+    val settingsQ = host.settingsQuery.trim().lowercase()
+    val matchedIds = if (settingsQ.isEmpty()) emptyList()
+        else settingsSearchIndex.filter { it.second.lowercase().contains(settingsQ) }.map { it.first }
+
+    SettingsPageScaffold(
+        app = app,
+        title = "管理中心",
+        subtitle = when {
+            host.cfgCount == 0 -> "还没有可用模型，先在下方「模型」里添加"
+            else -> "${host.cfgCount} 个模型可用 · ${host.mcpOn} 个 MCP · 当前 ${p.activeProfile.name}"
+        },
+        subtitleColor = if (host.cfgCount == 0) Warn else TextDim,
+        scroll = app.settingsScroll,
+        onBack = onBack,
+    ) {
+        JSearchField(
+            value = host.settingsQuery,
+            onChange = { v -> host.settingsQuery = v },
+            placeholder = "搜索设置：模型、权限、语音…",
+        )
+        if (host.settingsQuery.isNotBlank()) {
+            JHint(
+                if (matchedIds.isEmpty()) "没有匹配「${host.settingsQuery.trim()}」的设置，试试「字号」「权限」「模型」「备份」"
+                else "在全部设置中搜索「${host.settingsQuery.trim()}」，命中 ${matchedIds.size} 个分区。"
             )
-            if (settingsQuery.isNotBlank()) {
-                JHint(
-                    if (matchedIds.isEmpty()) "没有匹配「${settingsQuery.trim()}」的设置，试试「字号」「权限」「模型」「备份」"
-                    else "在全部设置中搜索「${settingsQuery.trim()}」，命中 ${matchedIds.size} 个分区。"
-                )
-            }
-            Spacer(Modifier.height(2.dp))
-
-            if (catShow("model")) {
-                ModelSettingsSection(app = app, expanded = secExpanded("model"), profiles = profiles, cfgCount = cfgCount, activeIdState = activeIdState, editModelState = editModelState, testResultState = testResultState, thinkLvlState = thinkLvlState)
-            }
-            if (catShow("agent")) {
-                AgentSettingsSection(app = app, expanded = secExpanded("agent"), profiles = profiles, persist = { persist() }, rootDefaultState = rootDefaultState, allowLocalNetState = allowLocalNetState, unrestrictedState = unrestrictedState, prootState = prootState, autoLevelState = autoLevelState, stepModeState = stepModeState, maxIterState = maxIterState, compactState = compactState, shellToState = shellToState, superviseOnState = superviseOnState, stuckLimitState = stuckLimitState, noProgLimitState = noProgLimitState, buildFailLimitState = buildFailLimitState, ctxWarnPctState = ctxWarnPctState, superviseExpertOnState = superviseExpertOnState, expertProfileIdState = expertProfileIdState)
-            }
-            if (catShow("prompts")) {
-                PromptsSettingsSection(app = app, expanded = secExpanded("prompts"), promptListState = promptListState, editPromptState = editPromptState)
-            }
-            if (catShow("quick")) {
-                QuickSettingsSection(app = app, expanded = secExpanded("quick"), quickListState = quickListState, editQuickState = editQuickState)
-            }
-            if (catShow("theme")) {
-            SettingSection(
-                icon = Icons.Outlined.Palette,
-                title = "主题外观",
-                tint = SectionTint.Look,
-                summary = "预设 · 配色 · 玻璃 · 字号",
-                expanded = secExpanded("theme"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "theme") "" else "theme" },
-            ) {
-                ThemeSection(app)
-            }
-            }
-            if (catShow("notify")) {
-                NotifySettingsSection(app = app, expanded = secExpanded("notify"), notifyFirstState = notifyFirstState, notifyNeedsYouState = notifyNeedsYouState, notifyDoneState = notifyDoneState, notifyTeamState = notifyTeamState)
-            }
-            if (catShow("voice")) {
-                VoiceSettingsSection(app = app, expanded = secExpanded("voice"), profiles = profiles, voiceAutoSpeakState = voiceAutoSpeakState, voiceAsrEngineState = voiceAsrEngineState, voiceAsrProfileIdState = voiceAsrProfileIdState, voiceAsrModelState = voiceAsrModelState, voiceLangState = voiceLangState)
-            }
-            if (catShow("auto")) {
-                AutoSettingsSection(app = app, expanded = secExpanded("auto"), schedListState = schedListState, editSchedState = editSchedState, logSchedIdState = logSchedIdState, runningIdState = runningIdState, allowListState = allowListState, uiHandler = uiHandler)
-            }
-            if (catShow("tools")) {
+        }
+        Spacer(Modifier.height(2.dp))
+        rows.filter { settingsQ.isEmpty() || matchedIds.contains(it.id) }.forEach { row ->
             JumpSection(
-                icon = Icons.Outlined.Extension,
-                title = "工具与能力",
-                tint = SectionTint.Runtime,
-                summary = "${app.registry.specs.size} 个工具 · ${mcpList.size} 个 MCP · 团队与技能",
-                onClick = onOpenTools,
+                icon = row.icon,
+                title = row.title,
+                summary = row.summary,
+                tint = row.tint,
+                warn = row.warn,
+                onClick = { if (row.id == "tools") onOpenTools() else onOpenSection(row.id) },
             )
-            }
+        }
+        JHint("以上设置改完立即生效并自动保存，无需点保存。")
+    }
+}
 
-            if (catShow("env")) {
-                BuildEnvSection(app = app)
-            }
-            if (catShow("perm")) {
-                PermSettingsSection(app = app, expanded = secExpanded("perm"), granted = granted, a11yOff = a11yOff, a11yScope = a11yScope, persist = { persist() }, permsState = permsState, rootOkState = rootOkState, busyKeyState = busyKeyState, permMsgState = permMsgState, autoHealState = autoHealState, capsuleOnState = capsuleOnState, autoReturnState = autoReturnState)
-            }
-            if (catShow("backup")) {
-                BackupSettingsSection(app = app, expanded = secExpanded("backup"), backupMsg = backupMsg, onExport = { exportLauncher.launch("jishu-backup-" + System.currentTimeMillis() + ".json") }, onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) })
-            }
-            if (catShow("media")) {
-            SettingSection(
-                icon = Icons.Outlined.Image,
-                title = "生图与生视频",
-                tint = SectionTint.Auto,
-                summary = run {
-                    val i = app.prefs.imageCfg
-                    val v = app.prefs.videoCfg
-                    "图 ${if (i.ready) i.model else "未配置"} · 视频 ${if (v.ready) v.model else "未配置"}"
-                },
-                warn = !app.prefs.imageCfg.ready && !app.prefs.videoCfg.ready,
-                expanded = secExpanded("media"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "media") "" else "media" },
-            ) {
-                MediaSection(app)
-            }
-            }
-            if (catShow("diag")) {
-                DiagSettingsSection(app = app, expanded = secExpanded("diag"))
-            }
-                if (catShow("about")) {
-                    AboutSettingsCard(verName = verName, verCode = verCode, showChangelogState = showChangelogState)
-                }
+/** 管理中心二级页：顶栏标题+摘要，页内渲染对应 Section（行头隐藏，只留内容）。 */
+@Composable
+fun SettingsSectionPage(
+    app: AppState,
+    sectionId: String,
+    onOpenTools: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
+) {
+    val host = app.settingsHost
+    SettingsHostEffects(app)
+    val meta = settingsRows(app, host).firstOrNull { it.id == sectionId }
+    val granted = host.perms.count { it.granted }
+    val a11yOff = host.perms.any { it.key == "a11y" && !it.granted }
 
-                JHint("以上设置改完立即生效并自动保存，无需点保存。")
-
-
-
+    SettingsPageScaffold(
+        app = app,
+        title = meta?.title ?: "设置",
+        subtitle = meta?.summary ?: "",
+        scroll = host.sectionScroll(sectionId),
+        onBack = onBack,
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalSettingsPageMode provides true) {
+            when (sectionId) {
+                "model" -> ModelSettingsSection(app = app, expanded = true, profiles = host.profiles, cfgCount = host.cfgCount, activeIdState = host.activeIdState, editModelState = host.editModelState, testResultState = host.testResultState, thinkLvlState = host.thinkLvlState)
+                "agent" -> AgentSettingsSection(app = app, expanded = true, profiles = host.profiles, persist = { host.persist() }, rootDefaultState = host.rootDefaultState, allowLocalNetState = host.allowLocalNetState, unrestrictedState = host.unrestrictedState, prootState = host.prootState, autoLevelState = host.autoLevelState, stepModeState = host.stepModeState, maxIterState = host.maxIterState, compactState = host.compactState, shellToState = host.shellToState, superviseOnState = host.superviseOnState, stuckLimitState = host.stuckLimitState, noProgLimitState = host.noProgLimitState, buildFailLimitState = host.buildFailLimitState, ctxWarnPctState = host.ctxWarnPctState, superviseExpertOnState = host.superviseExpertOnState, expertProfileIdState = host.expertProfileIdState)
+                "prompts" -> PromptsSettingsSection(app = app, expanded = true, promptListState = host.promptListState, editPromptState = host.editPromptState)
+                "quick" -> QuickSettingsSection(app = app, expanded = true, quickListState = host.quickListState, editQuickState = host.editQuickState)
+                "theme" -> ThemeSection(app)
+                "notify" -> NotifySettingsSection(app = app, expanded = true, notifyFirstState = host.notifyFirstState, notifyNeedsYouState = host.notifyNeedsYouState, notifyDoneState = host.notifyDoneState, notifyTeamState = host.notifyTeamState)
+                "voice" -> VoiceSettingsSection(app = app, expanded = true, profiles = host.profiles, voiceAutoSpeakState = host.voiceAutoSpeakState, voiceAsrEngineState = host.voiceAsrEngineState, voiceAsrProfileIdState = host.voiceAsrProfileIdState, voiceAsrModelState = host.voiceAsrModelState, voiceLangState = host.voiceLangState)
+                "auto" -> AutoSettingsSection(app = app, expanded = true, schedListState = host.schedListState, editSchedState = host.editSchedState, logSchedIdState = host.logSchedIdState, runningIdState = host.runningIdState, allowListState = host.allowListState, uiHandler = host.uiHandler)
+                "tools" -> JumpSection(
+                    icon = Icons.Outlined.Extension,
+                    title = "工具与能力",
+                    tint = SectionTint.Runtime,
+                    summary = "${app.registry.specs.size} 个工具 · ${host.mcpList.size} 个 MCP · 团队与技能",
+                    onClick = onOpenTools,
+                )
+                "env" -> BuildEnvSection(app = app)
+                "perm" -> PermSettingsSection(app = app, expanded = true, granted = granted, a11yOff = a11yOff, a11yScope = host.scope, persist = { host.persist() }, permsState = host.permsState, rootOkState = host.rootOkState, busyKeyState = host.busyKeyState, permMsgState = host.permMsgState, autoHealState = host.autoHealState, capsuleOnState = host.capsuleOnState, autoReturnState = host.autoReturnState)
+                "backup" -> BackupSettingsSection(
+                    app = app, expanded = true, backupMsg = host.backupMsg,
+                    onExport = { host.launchExport?.invoke() },
+                    onImport = { host.launchImport?.invoke() },
+                )
+                "media" -> MediaSection(app)
+                "diag" -> DiagSettingsSection(app = app, expanded = true)
+                "about" -> AboutSettingsCard(verName = host.verName, verCode = host.verCode, showChangelogState = host.showChangelogState)
+                else -> JHint("未知分区：$sectionId")
+            }
         }
     }
+    // 编辑弹窗本批保留原样（批 2 改三级页）：挂在二级页之上，行为同折叠时代。
+    SettingsDialogs(app)
+}
+
+/** 管理中心编辑弹窗尾部（模型/快捷/定时/日志/更新公告），状态全在 host。 */
+@Composable
+private fun SettingsDialogs(app: AppState) {
+    val host = app.settingsHost
+    val p = app.prefs
+    val ctx = LocalContext.current
+    // 本次构建的自动公告（构建期生成 assets/changelog.txt）。和根级自动弹窗读同一份，
+    // 免得「自动弹的是这版，手动点开却是上一版」。
+    val autoNote = rememberAutoNote()
 
     /* ---------------- 更新公告（手动查看） ---------------- */
-    if (showChangelog) {
+    if (host.showChangelog) {
         // 和根级自动弹窗读同一份：优先构建期生成的本次公告，其次手写 releases
-        val note = autoNote ?: Changelog.forVersion(verName) ?: Changelog.latest()
+        val note = autoNote ?: Changelog.forVersion(host.verName) ?: Changelog.latest()
         ChangelogDialog(
             note = note,
-            onDismiss = { showChangelog = false },
+            onDismiss = { host.showChangelog = false },
             onOpenRepo = { openUrl(ctx, AppMeta.RELEASES_URL) },
         )
     }
 
     /* ---------------- 模型编辑弹窗 ---------------- */
-    editModel?.let { origin ->
+    host.editModel?.let { origin ->
         ModelEditorDialog(
             initial = origin,
-            isNew = profiles.none { it.id == origin.id },
-            onDismiss = { editModel = null },
+            isNew = host.profiles.none { it.id == origin.id },
+            onDismiss = { host.editModel = null },
             onSave = { edited ->
                 p.upsertProfile(edited)
                 if (p.activeProfileId.isBlank()) p.selectProfile(edited.id)
-                reloadModels()
-                testResult = ""
-                editModel = null
+                host.reloadModels()
+                host.testResult = ""
+                host.editModel = null
             },
-            onDelete = if (profiles.any { it.id == origin.id }) {
+            onDelete = if (host.profiles.any { it.id == origin.id }) {
                 {
                     p.deleteProfile(origin.id)
                     // 档案没了，指向它的会话绑定就是悬空 id：引擎会静默回落全局，
                     // 列表页却还显示一个不存在的模型名。这里一并清成「跟随全局」。
                     app.clearProfileBindings(origin.id)
-                    reloadModels()
-                    editModel = null
+                    host.reloadModels()
+                    host.editModel = null
                 }
             } else null,
             onFetchModels = { b, k -> app.fetchModels(b, k) },
@@ -590,57 +431,57 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     }
 
     /* ---------------- 快捷指令编辑弹窗 ---------------- */
-    editQuick?.let { origin ->
+    host.editQuick?.let { origin ->
         QuickEditorDialog(
             initial = origin,
-            isNew = quickList.none { it.id == origin.id },
-            onDismiss = { editQuick = null },
+            isNew = host.quickList.none { it.id == origin.id },
+            onDismiss = { host.editQuick = null },
             onSave = { edited ->
                 p.upsertQuickCommand(edited)
-                quickList = p.quickCommands
-                editQuick = null
+                host.quickList = p.quickCommands
+                host.editQuick = null
             },
-            onDelete = if (quickList.any { it.id == origin.id }) {
+            onDelete = if (host.quickList.any { it.id == origin.id }) {
                 {
                     p.deleteQuickCommand(origin.id)
-                    quickList = p.quickCommands
-                    editQuick = null
+                    host.quickList = p.quickCommands
+                    host.editQuick = null
                 }
             } else null,
         )
     }
 
     /* ---------------- 定时任务日志弹窗 ---------------- */
-    val logTarget = schedList.firstOrNull { it.id == logSchedId }
+    val logTarget = host.schedList.firstOrNull { it.id == host.logSchedId }
     if (logTarget != null) {
         ScheduleLogDialog(
             ctx = app.ctx,
             s = logTarget,
-            onDismiss = { logSchedId = "" },
-            onCleared = { schedList = p.schedules },
+            onDismiss = { host.logSchedId = "" },
+            onCleared = { host.schedList = p.schedules },
         )
     }
 
     /* ---------------- 定时任务编辑弹窗 ---------------- */
-    if (editSched.id != EMPTY_ID) {
-        val origin = editSched
+    if (host.editSched.id != EMPTY_ID) {
+        val origin = host.editSched
         ScheduleEditorDialog(
             initial = origin,
-            isNew = schedList.none { it.id == origin.id },
-            onDismiss = { editSched = Schedule().copy(id = EMPTY_ID) },
+            isNew = host.schedList.none { it.id == origin.id },
+            onDismiss = { host.editSched = Schedule().copy(id = EMPTY_ID) },
             onSave = { edited ->
                 p.upsertSchedule(edited)
-                schedList = p.schedules
+                host.schedList = p.schedules
                 if (edited.enabled && edited.command.isNotBlank()) Scheduler.apply(app.ctx, edited)
                 else Scheduler.cancel(app.ctx, edited.id)
-                editSched = Schedule().copy(id = EMPTY_ID)
+                host.editSched = Schedule().copy(id = EMPTY_ID)
             },
-            onDelete = if (schedList.any { it.id == origin.id }) {
+            onDelete = if (host.schedList.any { it.id == origin.id }) {
                 {
                     p.deleteSchedule(origin.id)
                     Scheduler.cancel(app.ctx, origin.id)
-                    schedList = p.schedules
-                    editSched = Schedule().copy(id = EMPTY_ID)
+                    host.schedList = p.schedules
+                    host.editSched = Schedule().copy(id = EMPTY_ID)
                 }
             } else null,
         )
@@ -2684,6 +2525,15 @@ private fun SettingSection(
     tint: Color = Accent,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // 二级页模式：行头已在一级列表、标题在顶栏，这里只渲染内容（expanded 恒 true 传入）
+    if (LocalSettingsPageMode.current) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
+        return
+    }
     // ChatGPT 式扁平分组：一行一个设置分区，不再套大描边卡片；仅保留细分割线
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -2748,6 +2598,7 @@ private fun JumpSection(
     title: String,
     summary: String,
     tint: Color,
+    warn: Boolean = false,
     onClick: () -> Unit,
 ) {
     Row(
@@ -2757,11 +2608,11 @@ private fun JumpSection(
             .padding(horizontal = 4.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = TextMain, modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = if (warn) Warn else TextMain, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f).padding(start = 14.dp)) {
             Text(
                 title,
-                color = TextMain,
+                color = if (warn) Warn else TextMain,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Normal,
                 maxLines = 1,
@@ -2769,13 +2620,17 @@ private fun JumpSection(
             )
             Text(
                 summary,
-                color = TextDim,
+                color = if (warn) Warn else TextDim,
                 fontSize = 13.sp,
                 lineHeight = 17.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )
+        }
+        if (warn) {
+            JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
+            Spacer(Modifier.width(6.dp))
         }
         Icon(
             Icons.Outlined.ChevronRight,
@@ -2887,7 +2742,7 @@ private fun PermRow(
  *  文件与目录/容器与工具/apt换源/插件套件等没用的全删。 */
 @Composable
 private fun BuildEnvSection(app: AppState) {
-    BackHandler(enabled = app.envOpenEnv) { app.envOpenEnv = false }
+    // 原 BackHandler（先收起环境分区）已删：分区即二级页，返回弹栈（批 1）。
     val ctx = LocalContext.current
     val p = remember(ctx) { Prefs(ctx) }
     var selEnv by remember { mutableStateOf(p.selectedEnvId) }

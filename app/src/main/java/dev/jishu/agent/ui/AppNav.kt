@@ -17,6 +17,12 @@ sealed interface Screen {
     data object Sessions : Screen
     data class Sub(val id: Int) : Screen
     data class Review(val taskId: String) : Screen
+    /** 管理中心二级页：id 复用旧分区 id（model/agent/prompts/…），搜索/Hub 跳转字符串零改动。 */
+    data class SettingsSection(val id: String) : Screen
+    /** 工具与能力三级页：id 复用旧卡片 id（ui/team/mcp/…）。批 3 接入内容。 */
+    data class ToolsSection(val id: String) : Screen
+    /** 编辑页（三级/四级）：kind=model/quick/schedule/…，targetId 空串=新建。批 2/4 接入内容。 */
+    data class Editor(val kind: String, val targetId: String = "") : Screen
 }
 
 /** 跨页面跳转意图：取代旧的 shell.tabRequest 数字约定。section 用于指定要展开的分区（如 team / auto）。 */
@@ -52,8 +58,8 @@ class AppNavigator {
      * 外部/深链意图：重建一条确定的栈。
      * - Home：回到主屏
      * - Hub：Home → Hub
-     * - Settings：Home → Settings
-     * - Tools：Home → Settings → Tools（能力与工具在设置之下）
+     * - Settings：Home → Settings；带 section 时再压 SettingsSection(section)（section=tools 直达工具页）
+     * - Tools：Home → Settings → Tools（能力与工具在设置之下）；带 section 时再压 ToolsSection(section)
      * - Sessions：Home → Sessions（会话管理全屏页，返回回主屏）
      * - Review：Home → Hub → Review（返回必然先回中枢）
      * - Sub：在当前栈上压栈（对话页的虚拟屏预览返回仍回对话页；能力页里打开返回回能力页）
@@ -62,8 +68,19 @@ class AppNavigator {
         stack = when (val s = intent.screen) {
             Screen.Home -> listOf(Screen.Home)
             Screen.Hub -> listOf(Screen.Home, Screen.Hub)
-            Screen.Settings -> listOf(Screen.Home, Screen.Settings)
-            Screen.Tools -> listOf(Screen.Home, Screen.Settings, Screen.Tools)
+            Screen.Settings -> when (val sec = intent.section) {
+                null, "" -> listOf(Screen.Home, Screen.Settings)
+                // 「工具与能力」本身是管理中心下的二级页，section=tools 直达它而不是套一层分区页
+                "tools" -> listOf(Screen.Home, Screen.Settings, Screen.Tools)
+                else -> listOf(Screen.Home, Screen.Settings, Screen.SettingsSection(sec))
+            }
+            Screen.Tools -> when (val sec = intent.section) {
+                null, "" -> listOf(Screen.Home, Screen.Settings, Screen.Tools)
+                else -> listOf(Screen.Home, Screen.Settings, Screen.Tools, Screen.ToolsSection(sec))
+            }
+            is Screen.SettingsSection -> listOf(Screen.Home, Screen.Settings, s)
+            is Screen.ToolsSection -> listOf(Screen.Home, Screen.Settings, Screen.Tools, s)
+            is Screen.Editor -> if (stack.last() == s) stack else stack + s
             Screen.Sessions -> listOf(Screen.Home, Screen.Sessions)
             is Screen.Review -> listOf(Screen.Home, Screen.Hub, s)
             is Screen.Sub -> if (stack.last() == s) stack else stack + s

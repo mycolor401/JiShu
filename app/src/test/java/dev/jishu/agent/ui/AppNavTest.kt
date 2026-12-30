@@ -56,6 +56,41 @@ class AppNavTest {
         assertEquals(listOf(Screen.Home, Screen.Sub(7)), nav.stack)
     }
 
+    @Test fun settingsSectionIntentBuildsStack() {
+        val nav = AppNavigator()
+        nav.apply(NavIntent(Screen.Settings, "auto"))
+        assertEquals(
+            listOf(Screen.Home, Screen.Settings, Screen.SettingsSection("auto")),
+            nav.stack,
+        )
+        assertTrue(nav.back())
+        assertEquals(Screen.Settings, nav.current)
+    }
+
+    @Test fun settingsToolsSectionGoesToToolsPage() {
+        val nav = AppNavigator()
+        nav.apply(NavIntent(Screen.Settings, "tools"))
+        assertEquals(listOf(Screen.Home, Screen.Settings, Screen.Tools), nav.stack)
+    }
+
+    @Test fun toolsSectionIntentBuildsStack() {
+        val nav = AppNavigator()
+        nav.apply(NavIntent(Screen.Tools, "team"))
+        assertEquals(
+            listOf(Screen.Home, Screen.Settings, Screen.Tools, Screen.ToolsSection("team")),
+            nav.stack,
+        )
+    }
+
+    @Test fun editorPushesAndDedupes() {
+        val nav = AppNavigator()
+        nav.apply(NavIntent(Screen.Settings, "model"))
+        nav.open(Screen.Editor("model", "p1"))
+        nav.open(Screen.Editor("model", "p1"))
+        assertEquals(4, nav.stack.size)
+        assertEquals(Screen.Editor("model", "p1"), nav.current)
+    }
+
     @Test fun legacyMapping() {
         assertEquals(Screen.Home, AppNavigator.legacyScreen(0))
         assertEquals(Screen.Hub, AppNavigator.legacyScreen(1))
