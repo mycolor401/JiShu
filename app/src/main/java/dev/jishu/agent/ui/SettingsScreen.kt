@@ -82,6 +82,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -177,7 +178,8 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         }.getOrDefault(0L)
     }
     // 手动查看更新公告的开关（自动弹窗在 App 根级，这里是用户主动点开的重看入口）
-    var showChangelog by remember { mutableStateOf(false) }
+    val showChangelogState = remember { mutableStateOf(false) }
+    var showChangelog by showChangelogState
     // 本次构建的自动公告（构建期生成 assets/changelog.txt）。和根级自动弹窗读同一份，
     // 免得「自动弹的是这版，手动点开却是上一版」。
     val autoNote = rememberAutoNote()
@@ -192,31 +194,44 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
 
     // 模型
     var profiles by remember { mutableStateOf(p.profiles) }
-    var activeId by remember { mutableStateOf(p.activeProfileId) }
-    var editModel by remember { mutableStateOf<ModelProfile?>(null) }
-    var testResult by remember { mutableStateOf("") }
+    val activeIdState = remember { mutableStateOf(p.activeProfileId) }
+    var activeId by activeIdState
+    val editModelState = remember { mutableStateOf<ModelProfile?>(null) }
+    var editModel by editModelState
+    val testResultState = remember { mutableStateOf("") }
+    var testResult by testResultState
     // 思考等级：四个档位直接落 prefs，下一轮请求即生效
-    var thinkLvl by remember { mutableStateOf(p.thinkingLevel) }
+    val thinkLvlState = remember { mutableStateOf(p.thinkingLevel) }
+    var thinkLvl by thinkLvlState
 
     // MCP
     var mcpList by remember { mutableStateOf(p.mcpServers) }
 
     // 定时任务 / 授权
-    var schedList by remember { mutableStateOf(p.schedules) }
-    var editSched by remember { mutableStateOf(Schedule().copy(id = EMPTY_ID)) }
-    var logSchedId by remember { mutableStateOf("") }
-    var runningId by remember { mutableStateOf("") }
+    val schedListState = remember { mutableStateOf(p.schedules) }
+    var schedList by schedListState
+    val editSchedState = remember { mutableStateOf(Schedule().copy(id = EMPTY_ID)) }
+    var editSched by editSchedState
+    val logSchedIdState = remember { mutableStateOf("") }
+    var logSchedId by logSchedIdState
+    val runningIdState = remember { mutableStateOf("") }
+    var runningId by runningIdState
     // 定时任务「立即运行」会阻塞，跑在后台线程，回来再用主线程 handler 更新界面
     val uiHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-    var allowList by remember { mutableStateOf(p.alwaysAllow) }
+    val allowListState = remember { mutableStateOf(p.alwaysAllow) }
+    var allowList by allowListState
 
     // 权限快照：每次回到前台重算，才能反映用户刚从系统设置页改完的结果
-    var perms by remember { mutableStateOf(Perms.snapshot(ctx)) }
+    val permsState = remember { mutableStateOf(Perms.snapshot(ctx)) }
+    var perms by permsState
     // 无障碍「一键开启」：有 root 就直接写系统设置，没 root 才引导去系统页
-    var rootOk by remember { mutableStateOf(false) }
+    val rootOkState = remember { mutableStateOf(false) }
+    var rootOk by rootOkState
     // 正在执行 root 一键授权的权限 key（"" 表示空闲）
-    var busyKey by remember { mutableStateOf("") }
-    var permMsg by remember { mutableStateOf("") }
+    val busyKeyState = remember { mutableStateOf("") }
+    var busyKey by busyKeyState
+    val permMsgState = remember { mutableStateOf("") }
+    var permMsg by permMsgState
     val a11yScope = rememberCoroutineScope()
 
     // 会话备份：导出/导入走 SAF，launcher 提到顶层保证分区折叠时回调依然有效
@@ -249,52 +264,84 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
 
     // 智能体 / Shell
     // 系统提示词预设（多条，全部启用的拼接进系统提示）
-    var promptList by remember { mutableStateOf(p.promptItems()) }
-    var editPrompt by remember { mutableStateOf<PromptItem?>(null) }
-    var quickList by remember { mutableStateOf(p.quickCommands) }
-    var editQuick by remember { mutableStateOf<QuickCommand?>(null) }
-    var rootDefault by remember { mutableStateOf(p.useRootByDefault) }
+    val promptListState = remember { mutableStateOf(p.promptItems()) }
+    var promptList by promptListState
+    val editPromptState = remember { mutableStateOf<PromptItem?>(null) }
+    var editPrompt by editPromptState
+    val quickListState = remember { mutableStateOf(p.quickCommands) }
+    var quickList by quickListState
+    val editQuickState = remember { mutableStateOf<QuickCommand?>(null) }
+    var editQuick by editQuickState
+    val rootDefaultState = remember { mutableStateOf(p.useRootByDefault) }
+    var rootDefault by rootDefaultState
     // 网络工具能否访问本机/局域网（默认关，见 UrlGuard）
-    var allowLocalNet by remember { mutableStateOf(p.allowLocalNet) }
+    val allowLocalNetState = remember { mutableStateOf(p.allowLocalNet) }
+    var allowLocalNet by allowLocalNetState
     // 破甲模式：独立开关，不放进「提示词」列表（那是用户可编辑的条目，
     // 混进去会出现「改坏了却以为还开着」的问题）
-    var unrestricted by remember { mutableStateOf(p.unrestrictedMode) }
-    var proot by remember { mutableStateOf(p.prootPrefix) }
+    val unrestrictedState = remember { mutableStateOf(p.unrestrictedMode) }
+    var unrestricted by unrestrictedState
+    val prootState = remember { mutableStateOf(p.prootPrefix) }
+    var proot by prootState
     // 旧版本可能存着 2（已废档），归一化到两档
-    var autoLevel by remember { mutableStateOf(if (p.autoApproveLevel >= 1) 1 else 0) }
-    var stepMode by remember { mutableStateOf(p.stepMode) }
-    var autoHeal by remember { mutableStateOf(p.autoHealA11y) }
+    val autoLevelState = remember { mutableStateOf(if (p.autoApproveLevel >= 1) 1 else 0) }
+    var autoLevel by autoLevelState
+    val stepModeState = remember { mutableStateOf(p.stepMode) }
+    var stepMode by stepModeState
+    val autoHealState = remember { mutableStateOf(p.autoHealA11y) }
+    var autoHeal by autoHealState
     // 悬浮胶囊开关：默认读配置，改完立刻写回（CapsuleBus 内存态同步，不用重启）
-    var capsuleOn by remember { mutableStateOf(p.capsuleEnabled) }
+    val capsuleOnState = remember { mutableStateOf(p.capsuleEnabled) }
+    var capsuleOn by capsuleOnState
     // 自动返航开关：同样默认读配置、改完立刻写回（下一批工具就按新值判）
-    var autoReturn by remember { mutableStateOf(p.autoReturnToChat) }
+    val autoReturnState = remember { mutableStateOf(p.autoReturnToChat) }
+    var autoReturn by autoReturnState
     // 通知与中枢：通知优先 + 三类提醒开关（改完立刻写回，下一事件就按新值判）
-    var notifyFirst by remember { mutableStateOf(p.notifyFirst) }
-    var notifyNeedsYou by remember { mutableStateOf(p.notifyNeedsYou) }
-    var notifyDone by remember { mutableStateOf(p.notifyDone) }
-    var notifyTeam by remember { mutableStateOf(p.notifyTeam) }
+    val notifyFirstState = remember { mutableStateOf(p.notifyFirst) }
+    var notifyFirst by notifyFirstState
+    val notifyNeedsYouState = remember { mutableStateOf(p.notifyNeedsYou) }
+    var notifyNeedsYou by notifyNeedsYouState
+    val notifyDoneState = remember { mutableStateOf(p.notifyDone) }
+    var notifyDone by notifyDoneState
+    val notifyTeamState = remember { mutableStateOf(p.notifyTeam) }
+    var notifyTeam by notifyTeamState
     // 语音：朗读 / 语音输入引擎与转写配置
-    var voiceAutoSpeak by remember { mutableStateOf(p.voiceAutoSpeak) }
-    var voiceAsrEngine by remember { mutableStateOf(p.voiceAsrEngine) }
-    var voiceAsrProfileId by remember { mutableStateOf(p.voiceAsrProfileId) }
-    var voiceAsrModel by remember { mutableStateOf(p.voiceAsrModel) }
-    var voiceLang by remember { mutableStateOf(p.voiceLanguage) }
-    var maxIter by remember { mutableStateOf(p.maxIterations.toString()) }
+    val voiceAutoSpeakState = remember { mutableStateOf(p.voiceAutoSpeak) }
+    var voiceAutoSpeak by voiceAutoSpeakState
+    val voiceAsrEngineState = remember { mutableStateOf(p.voiceAsrEngine) }
+    var voiceAsrEngine by voiceAsrEngineState
+    val voiceAsrProfileIdState = remember { mutableStateOf(p.voiceAsrProfileId) }
+    var voiceAsrProfileId by voiceAsrProfileIdState
+    val voiceAsrModelState = remember { mutableStateOf(p.voiceAsrModel) }
+    var voiceAsrModel by voiceAsrModelState
+    val voiceLangState = remember { mutableStateOf(p.voiceLanguage) }
+    var voiceLang by voiceLangState
+    val maxIterState = remember { mutableStateOf(p.maxIterations.toString()) }
+    var maxIter by maxIterState
     // 留空 = 自动（取窗口 85%）。自动态显示成具体数字会让人以为手填过，反而不敢清空
-    var compact by remember { mutableStateOf(if (p.compactThresholdIsAuto) "" else p.compactThreshold.toString()) }
-    var shellTo by remember { mutableStateOf(p.shellTimeout.toString()) }
+    val compactState = remember { mutableStateOf(if (p.compactThresholdIsAuto) "" else p.compactThreshold.toString()) }
+    var compact by compactState
+    val shellToState = remember { mutableStateOf(p.shellTimeout.toString()) }
+    var shellTo by shellToState
 
     // 三层专家监督（默认关）：总开关 + 四个阈值
-    var superviseOn by remember { mutableStateOf(p.superviseEnabled) }
-    var stuckLimit by remember { mutableStateOf(p.superviseStuckLimit.toString()) }
-    var noProgLimit by remember { mutableStateOf(p.superviseNoProgressLimit.toString()) }
-    var buildFailLimit by remember { mutableStateOf(p.superviseBuildFailLimit.toString()) }
+    val superviseOnState = remember { mutableStateOf(p.superviseEnabled) }
+    var superviseOn by superviseOnState
+    val stuckLimitState = remember { mutableStateOf(p.superviseStuckLimit.toString()) }
+    var stuckLimit by stuckLimitState
+    val noProgLimitState = remember { mutableStateOf(p.superviseNoProgressLimit.toString()) }
+    var noProgLimit by noProgLimitState
+    val buildFailLimitState = remember { mutableStateOf(p.superviseBuildFailLimit.toString()) }
+    var buildFailLimit by buildFailLimitState
     // 上下文预警用百分比整数输入（85=85%），内部转 Float，兼容数字键盘
-    var ctxWarnPct by remember { mutableStateOf((p.superviseContextWarnRatio * 100).toInt().toString()) }
+    val ctxWarnPctState = remember { mutableStateOf((p.superviseContextWarnRatio * 100).toInt().toString()) }
+    var ctxWarnPct by ctxWarnPctState
 
     // 第二层专家精判：开关 + 专家档案选择（空 = 跟随当前模型）
-    var superviseExpertOn by remember { mutableStateOf(p.superviseExpertEnabled) }
-    var expertProfileId by remember { mutableStateOf(p.superviseExpertProfileId) }
+    val superviseExpertOnState = remember { mutableStateOf(p.superviseExpertEnabled) }
+    var superviseExpertOn by superviseExpertOnState
+    val expertProfileIdState = remember { mutableStateOf(p.superviseExpertProfileId) }
+    var expertProfileId by expertProfileIdState
 
     fun reloadModels() {
         profiles = p.profiles
@@ -502,512 +549,16 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             Spacer(Modifier.height(2.dp))
 
             if (catShow("model")) {
-            SettingSection(
-                icon = Icons.Outlined.Psychology,
-                title = "模型",
-                tint = SectionTint.Core,
-                summary = if (cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${cfgCount} 个可用",
-                warn = cfgCount == 0,
-                expanded = secExpanded("model"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "model") "" else "model" },
-            ) {
-            JCard {
-                JCardTitle("我的模型") {
-                    TextButton(onClick = {
-                        editModel = ModelProfile()
-                    }) {
-                        Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
-                    }
-                }
-                JHint("点一行切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
-
-                Spacer(Modifier.height(2.dp))
-                // 扁平模型列表：去掉彩色卡片与字母圆头像，名字 16sp + 纯文字标记 + 灰色模型名
-                profiles.forEach { prof ->
-                    val selected = prof.id == activeId
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    p.selectProfile(prof.id)
-                                    activeId = prof.id
-                                    testResult = ""
-                                }
-                                .padding(horizontal = 4.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        prof.name,
-                                        color = TextMain,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (selected) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("当前", color = AccentDeep, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                    if (prof.vision) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("图片", color = TextDim, fontSize = 12.sp)
-                                    }
-                                    if (prof.apiKey.isBlank()) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("缺密钥", color = Danger, fontSize = 12.sp)
-                                    }
-                                }
-                                Text(
-                                    "${prof.model.ifBlank { "未填模型" }} · ${hostOf(prof.baseUrl)}",
-                                    color = TextDim,
-                                    fontSize = 11.5.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                )
-                                // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
-                                val extra = prof.models.count { it.isNotBlank() && it != prof.model }
-                                if (extra > 0) {
-                                    Text(
-                                        "另有 $extra 个模型可在对话页切换",
-                                        color = TextDim,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(top = 1.dp),
-                                    )
-                                }
-                            }
-                            TextButton(onClick = { editModel = prof }) {
-                                Text("编辑", color = TextSub, fontSize = 13.sp)
-                            }
-                        }
-                        JDivider(Modifier.padding(start = 4.dp))
-                    }
-                }
-
-                if (profiles.isEmpty()) {
-                    JHint("还没有模型。点右上角「+ 添加」填一个 OpenAI 兼容端点。")
-                }
-
-                JDivider()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    JButton("测试当前模型", small = true, kind = JBtn.Secondary, onClick = {
-                        testResult = "测试中…"
-                        app.testConnection { testResult = it }
-                    })
-                    Text(
-                        testResult,
-                        color = when {
-                            testResult.startsWith("连接成功") -> AccentDeep
-                            testResult == "测试中…" || testResult.isBlank() -> TextDim
-                            else -> Danger
-                        },
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        modifier = Modifier.padding(start = 10.dp).weight(1f),
-                    )
-                }
-                JHint("测试会真的发一次最小请求，消耗几分钱 token。")
-            }
-            JGroupLabel("思考等级")
-            JCard {
-                JCardTitle("模型的思考强度")
-                JHint("能禁用的端点会真的关掉；reasoner 类模型关不彻底，要彻底不思考请换模型。")
-                // 六档横排放不下，改成两行三列：关/低/中 一行，高/超高/最高 一行。
-                // 档位顺序与 Thinking.LEVELS 一致，label 也由 Thinking 统一提供，
-                // 避免两处 UI 各写一份字符串、改档位时漏改一处。
-                val thinkRows = Thinking.LEVELS.chunked(3)
-                thinkRows.forEach { row ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        row.forEach { v ->
-                            val on = thinkLvl == v
-                            // 该端点的原生上限：超过它的档位会被夹住，标灰免得以为调了没用。
-                            // 判定要同时看地址与模型名——中转地址后面挂的往往才是决定方言的那个。
-                            val cap = Thinking.maxNativeLevel(p.baseUrl, p.model)
-                            val beyond = cap != null && v != Thinking.OFF &&
-                                Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (on) Line else CardAlt,
-                                border = BorderStroke(1.dp, Color.Transparent),
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
-                                    thinkLvl = v
-                                    p.thinkingLevel = v
-                                },
-                            ) {
-                                Box(
-                                    Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        Thinking.label(v),
-                                        color = when {
-                                            on -> TextMain
-                                            beyond -> TextSub.copy(alpha = 0.45f)
-                                            else -> TextSub
-                                        },
-                                        fontSize = 13.sp,
-                                        fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                // 明确说出「这一档会被端点夹住」，否则用户选完发现没变化会以为设置坏了
-                val capLvl = Thinking.maxNativeLevel(p.baseUrl, p.model)
-                when {
-                    capLvl == null && Thinking.switchOnly(p.baseUrl, p.model) ->
-                        JHint("当前模型只有思考开关，没有档位。")
-                    capLvl == null ->
-                        JHint("当前模型没有思考参数，档位不生效。")
-                    Thinking.LEVELS.indexOf(capLvl) < Thinking.LEVELS.indexOf(Thinking.MAX) ->
-                        JHint("当前模型原生最高只到「${Thinking.label(capLvl)}」，选更高的会被自动夹到这一档。")
-                    else -> Unit
-                }
-                JHint("档次越高，同一句话越慢、token 越多，但难题的推理更完整。")
-            }
-            }
+                ModelSettingsSection(app = app, expanded = secExpanded("model"), profiles = profiles, cfgCount = cfgCount, activeIdState = activeIdState, editModelState = editModelState, testResultState = testResultState, thinkLvlState = thinkLvlState)
             }
             if (catShow("agent")) {
-            SettingSection(
-                icon = Icons.Outlined.Terminal,
-                title = "智能体与 Shell",
-                tint = SectionTint.Runtime,
-                summary = "审批 · 单步 · root · 网络 · 质量监督",
-                expanded = secExpanded("agent"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "agent") "" else "agent" },
-            ) {
-            JGroupLabel("审批与轮次")
-            JCard {
-                JCardTitle("审批级别")
-                // 两个档位改成横排胶囊：原来是两张各占 ~100dp 的大卡（圆点 + 标题 + 说明），
-                // 两个选项就吃掉半屏，而它们的差别只有一句话。
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LevelChip(
-                        selected = autoLevel == 0,
-                        title = "严格",
-                        modifier = Modifier.weight(1f),
-                    ) { autoLevel = 0; persist() }
-                    LevelChip(
-                        selected = autoLevel == 1,
-                        title = "折中",
-                        modifier = Modifier.weight(1f),
-                    ) { autoLevel = 1; persist() }
-                }
-                // 当前档位的一句话解释，只显示选中的那条，不再两条都铺
-                JHint(
-                    if (autoLevel == 0) "所有写操作和高危操作都先问我"
-                    else "写操作自动放行，高危操作仍然问我"
-                )
-                CollapsibleHint(
-                    "高危操作（root 执行、删除文件、改系统设置）永远会单独询问，" +
-                        "「总是允许」过的才会免问 —— 这道闸门不会因为档位被绕过。"
-                )
-                JDivider()
-                JSwitchRow(
-                    title = "单步模式",
-                    subtitle = "每跑完一批工具就暂停，你看过结果再点右上角「继续」",
-                    checked = stepMode,
-                    onChange = { stepMode = it; persist() },
-                    accent = Accent,
-                )
-                JDivider()
-                // 两个数字框并排：它们都是「一轮跑多深」的旋钮，各自占满一整行时
-                // 中间夹着两段说明，视线要跨过三屏才能对照着调，实际用起来很别扭。
-                // 并排后一眼能同时看到两个值，说明文字统一收到下面。
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    JField(
-                        "最大工具轮次", maxIter, { maxIter = it; persist() }, "24",
-                        number = true, modifier = Modifier.weight(1f),
-                    )
-                    JField(
-                        "压缩阈值", compact, { compact = it; persist() }, "留空 = 自动",
-                        number = true, modifier = Modifier.weight(1f),
-                    )
-                }
-                CollapsibleHint(
-                    "最大工具轮次：单个任务最多跑多少轮工具，范围 1-$MAX_ITERATIONS_CAP、默认 24，" +
-                        "编译或大规模改文件可调高，轮次越多越费 token。"
-                )
-                CollapsibleHint(
-                    "压缩阈值：留空即自动，取窗口的 50%（曾被端点以超窗拒收过的话还会再压低）。" +
-                        "历史超过阈值就压缩早期对话，留摘要 + 最近消息。发送前还会按窗口 85% 再兜一次底，" +
-                        "所以即使阈值填大了也不会把请求顶爆。填 0 或清空都等于自动。"
-                )
-                JHint(
-                    "当前 ${fmtWindow(p.contextLimit)} token" +
-                        if (p.activeProfile.contextWindow > 0) "（档案里手填的）"
-                        else "（按模型名推断，认不出按 32k；要改去「模型」里编辑）"
-                )
-            }
-            JGroupLabel("运行模式")
-            JCard {
-                JSwitchRow(
-                    title = "破甲模式（无限制）",
-                    subtitle = "操作者意图优先，不重复声明边界。开启后每轮系统提示都会追加这段人设；" +
-                        "与「提示词」里的条目互不影响，关掉即恢复默认",
-                    checked = unrestricted,
-                    onChange = {
-                        unrestricted = it
-                        p.unrestrictedMode = it
-                        // 必须清缓存：系统提示按 epoch 缓存，不清的话这次改动
-                        // 要等重启/换角色才生效，看起来像「开关没用」
-                        app.invalidatePromptCache()
-                    },
-                    accent = Danger,
-                )
-                JHint("只管说话方式与遇阻策略，不改审批/root/沙箱这些执行闸门。")
-            }
-            JGroupLabel("Shell")
-            JCard {
-                JSwitchRow(
-                    title = "默认使用 root",
-                    subtitle = "开启后 sh 工具默认以 su -c 执行（终端页可临时切换）",
-                    checked = rootDefault,
-                    onChange = { rootDefault = it; persist() },
-                    accent = Danger,
-                )
-                JDivider()
-                JField("默认超时（秒）", shellTo, { shellTo = it; persist() }, "120", number = true)
-                JField(
-                    "容器前缀（可选）", proot, { proot = it; p.prootPrefix = it },
-                    placeholder = "proot-distro login ubuntu --",
-                )
-                JHint("填了前缀，非 root 命令会包进该容器执行；留空表示直接在 Android 上跑。")
-            }
-
-            JGroupLabel("网络")
-            JCard {
-                JSwitchRow(
-                    title = "允许访问本机与局域网",
-                    subtitle = "开启后 web_fetch / http_request / web_search 可以访问 127.*、10.*、" +
-                        "192.168.*、169.254.*、localhost 等地址。默认关闭：本机的调试端口、" +
-                        "adb、路由器管理页都默认信任本机请求，模型不该能替你访问它们",
-                    checked = allowLocalNet,
-                    onChange = { allowLocalNet = it; persist() },
-                    accent = Danger,
-                )
-                JHint("公网地址不受这个开关影响；关着的时候模型抓到内网地址会被直接拒绝并说明原因。")
-            }
-
-            JCard {
-                JCardTitle("质量监督（跑偏监测）")
-                JHint("默认关闭，零额外成本。开启后长任务死磕、无进展、构建连败都会自动提醒或暂停。")
-                JSwitchRow(
-                    title = "启用三层专家监督",
-                        subtitle = "第一层规则监测跑偏信号，命中即提醒或暂停；默认关闭，零额外成本",
-                        checked = superviseOn,
-                        onChange = { superviseOn = it; persist() },
-                        accent = Accent,
-                    )
-                    JDivider()
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        JField("死磕上限", stuckLimit, { stuckLimit = it; persist() }, "3", number = true, modifier = Modifier.weight(1f))
-                        JField("无进展上限", noProgLimit, { noProgLimit = it; persist() }, "6", number = true, modifier = Modifier.weight(1f))
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        JField("构建连败上限", buildFailLimit, { buildFailLimit = it; persist() }, "2", number = true, modifier = Modifier.weight(1f))
-                        JField("上下文预警%", ctxWarnPct, { ctxWarnPct = it; persist() }, "85", number = true, modifier = Modifier.weight(1f))
-                    }
-                    JHint("同工具同参数连败→暂停；连续多轮无成功→提醒；build_apk 连败→暂停；用量超比例→提醒收尾。")
-                    JDivider()
-                    JSwitchRow(
-                        title = "启用专家精判",
-                        subtitle = "规则发现「疑似语义跑偏」时才调一次专家模型精细判断，避免误伤；专家调用另算 token",
-                        checked = superviseExpertOn,
-                        onChange = { superviseExpertOn = it; persist() },
-                        accent = Accent,
-                    )
-                    if (superviseExpertOn) {
-                        JDivider()
-                        JCardTitle("专家档案")
-                        LevelRow(
-                            selected = expertProfileId.isBlank(),
-                            title = "跟随当前模型",
-                            desc = "用当前选中的模型（${p.activeProfile.name}）",
-                            onClick = { expertProfileId = ""; persist() },
-                        )
-                        profiles.forEach { prof ->
-                            LevelRow(
-                                selected = expertProfileId == prof.id,
-                                title = prof.name,
-                                desc = "${prof.model} · ${prof.baseUrl}",
-                                onClick = { expertProfileId = prof.id; persist() },
-                            )
-                        }
-                    }
-                }
-            }
+                AgentSettingsSection(app = app, expanded = secExpanded("agent"), profiles = profiles, persist = { persist() }, rootDefaultState = rootDefaultState, allowLocalNetState = allowLocalNetState, unrestrictedState = unrestrictedState, prootState = prootState, autoLevelState = autoLevelState, stepModeState = stepModeState, maxIterState = maxIterState, compactState = compactState, shellToState = shellToState, superviseOnState = superviseOnState, stuckLimitState = stuckLimitState, noProgLimitState = noProgLimitState, buildFailLimitState = buildFailLimitState, ctxWarnPctState = ctxWarnPctState, superviseExpertOnState = superviseExpertOnState, expertProfileIdState = expertProfileIdState)
             }
             if (catShow("prompts")) {
-            SettingSection(
-                icon = Icons.Outlined.Article,
-                title = "提示词",
-                tint = SectionTint.Core,
-                summary = "内置规则十层 + 我的追加",
-                expanded = secExpanded("prompts"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "prompts") "" else "prompts" },
-            ) {
-                PromptLayersSection(app)
-            JCard {
-                JCardTitle("长期生效的额外要求")
-                JHint("启用的条目拼在系统提示后面，每轮都带上。")
-                // 保存并同步到 Prefs；PromptItem.copy 生成新对象触发重组
-                val savePrompts: (List<PromptItem>) -> Unit = { list ->
-                    promptList = list
-                    p.setPromptItems(list)
-                }
-                if (promptList.isEmpty()) {
-                    Text("还没有提示词。点右下角「添加提示词」新建一条。", color = TextSub, fontSize = 13.sp)
-                }
-                promptList.forEach { item ->
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                item.name.ifBlank { "未命名" },
-                                color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            )
-                            // 提示词正文常常上百字，2 行截断后点文字本身展开全文；
-                            // 点开关仍是开关，不会误触
-                            ExpandableDesc(
-                                item.content.ifBlank { "（空）" },
-                                color = TextSub,
-                            )
-                        }
-                        Switch(
-                            checked = item.enabled,
-                            onCheckedChange = { on ->
-                                savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
-                            },
-                        )
-                        TextButton(onClick = { editPrompt = item }) {
-                            Text("编辑", color = AccentDeep, fontSize = 13.sp)
-                        }
-                        TextButton(onClick = { savePrompts(promptList.filter { it.id != item.id }) }) {
-                            Text("删除", color = Danger, fontSize = 13.sp)
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    JButton("添加提示词", kind = JBtn.Secondary, small = true) {
-                        editPrompt = PromptItem(name = "", content = "")
-                    }
-                }
-            }
-            // 新增 / 编辑提示词弹窗
-            editPrompt?.let { editing ->
-                var pName by remember(editing.id) { mutableStateOf(editing.name) }
-                var pContent by remember(editing.id) { mutableStateOf(editing.content) }
-                AlertDialog(
-                    onDismissRequest = { editPrompt = null },
-                    containerColor = Card,
-                    shape = RoundedCornerShape(24.dp),
-                    title = {
-                        Text(
-                            if (editing.name.isBlank() && editing.content.isBlank()) "新增提示词" else "编辑提示词",
-                            color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
-                        )
-                    },
-                    text = {
-                        Column {
-                            JField("名称", pName, { pName = it }, placeholder = "例如：先结论后解释", singleLine = true)
-                            Spacer(Modifier.height(8.dp))
-                            JField("内容", pContent, { pContent = it }, placeholder = "例如：回答先给结论再解释…", singleLine = false, maxLines = 6)
-                        }
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            val saved = editing.copy(
-                                name = pName.trim().ifBlank { "未命名" },
-                                content = pContent.trim(),
-                            )
-                            val exists = promptList.any { it.id == saved.id }
-                            val next = if (exists) promptList.map { if (it.id == saved.id) saved else it } else promptList + saved
-                            promptList = next
-                            p.setPromptItems(next)
-                            editPrompt = null
-                        }) { Text("保存", color = AccentDeep, fontSize = 13.5.sp) }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { editPrompt = null }) { Text("取消", color = TextSub, fontSize = 13.5.sp) }
-                    },
-                )
-            }
-            }
+                PromptsSettingsSection(app = app, expanded = secExpanded("prompts"), promptListState = promptListState, editPromptState = editPromptState)
             }
             if (catShow("quick")) {
-            SettingSection(
-                icon = Icons.Outlined.Bolt,
-                title = "快捷指令",
-                tint = SectionTint.Auto,
-                // 必须读 quickList（State）而不是 p.quickCommands：后者不是 State，开关改了不会触发重组
-                summary = "${quickList.size} 条 · 显示 ${quickList.count { it.enabled }} 条",
-                expanded = secExpanded("quick"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "quick") "" else "quick" },
-            ) {
-            JCard {
-                JCardTitle("对话页常用指令（${quickList.size} 条）") {
-                    JButton("添加", kind = JBtn.Secondary, small = true) {
-                        editQuick = QuickCommand(label = "", content = "")
-                    }
-                }
-                if (quickList.isEmpty()) {
-                    JHint("还没有快捷指令。添加后会显示在对话页输入框上方，点一下即填入输入框。")
-                } else {
-                    quickList.forEachIndexed { i, q ->
-                        if (i > 0) JDivider()
-                        JListRow(
-                            title = q.label.ifBlank { "未命名" },
-                            subtitle = q.content.replace("\n", " ").take(64),
-                            onClick = { editQuick = q },
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    // 每条一个显示开关：关掉只是从快捷条隐藏，指令本身保留。
-                                    // 关键：不要给它 size(42x26) 这类小于最小触控尺寸的强制值——
-                                    // 触控区会被撑回 48dp 并盖住左边的删除按钮（看起来就是两个控件叠着）。
-                                    // 保持默认 52x32 布局，只用 scale 做视觉缩小。
-                                    Switch(
-                                        checked = q.enabled,
-                                        onCheckedChange = { on ->
-                                            p.upsertQuickCommand(q.copy(enabled = on))
-                                            quickList = p.quickCommands
-                                        },
-                                        modifier = Modifier.scale(0.88f),
-                                    )
-                                    JIconButton(
-                                        Icons.Outlined.Delete, "删除",
-                                        tint = Danger, bg = DangerSoft, border = Color.Transparent,
-                                    ) {
-                                        p.deleteQuickCommand(q.id)
-                                        quickList = p.quickCommands
-                                    }
-                                }
-                            },
-                        )
-                    }
-                }
-                JHint("开关只控制是否出现在对话页输入框上方，关掉不删。点条目可改内容。")
-            }
-            }
+                QuickSettingsSection(app = app, expanded = secExpanded("quick"), quickListState = quickListState, editQuickState = editQuickState)
             }
             if (catShow("theme")) {
             SettingSection(
@@ -1022,295 +573,13 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             }
             }
             if (catShow("notify")) {
-            SettingSection(
-                icon = Icons.Outlined.Notifications,
-                title = "通知与中枢",
-                tint = SectionTint.Auto,
-                summary = "后台提醒 · 审批 / 完成 / 团队",
-                expanded = secExpanded("notify"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "notify") "" else "notify" },
-            ) {
-                JCard {
-                    JCardTitle("通知优先") {}
-                    JSwitchRow(
-                        title = "后台审批/提问只发通知，不抢前台",
-                        subtitle = "开启：机枢在后台时只发系统通知（点通知再回来处理），不强行把 App 拉回前台或切走你正看的会话；" +
-                            "关闭：恢复旧行为，被工具带离后由「干完活自动回到对话页」把界面拉回来",
-                        checked = notifyFirst,
-                        onChange = { notifyFirst = it; p.notifyFirst = it },
-                        accent = Accent,
-                    )
-                }
-                JCard {
-                    JCardTitle("提醒类别") {}
-                    JSwitchRow(
-                        title = "审批与提问提醒",
-                        subtitle = "后台需要你批准或回答时发高优先级通知（响铃/震动；锁屏只显示通用文案，不露命令与正文）",
-                        checked = notifyNeedsYou,
-                        onChange = { notifyNeedsYou = it; p.notifyNeedsYou = it },
-                        accent = Accent,
-                    )
-                    JDivider()
-                    JSwitchRow(
-                        title = "任务完成提醒",
-                        subtitle = "后台回合运行超过 10 秒结束时通知；出错不受时长限制，前台不重复提示",
-                        checked = notifyDone,
-                        onChange = { notifyDone = it; p.notifyDone = it },
-                        accent = Accent,
-                    )
-                    JDivider()
-                    JSwitchRow(
-                        title = "团队任务提醒",
-                        subtitle = "子 Agent 跑完待审查或失败时通知，点通知直达团队看板",
-                        checked = notifyTeam,
-                        onChange = { notifyTeam = it; p.notifyTeam = it },
-                        accent = Accent,
-                    )
-                    JHint("系统通知权限未开启时不会弹出提醒，可到「权限」分区开启「通知」。")
-                }
-                JCard {
-                    JCardTitle("通知状态") {
-                        val on = Perms.notificationsOn(ctx)
-                        JChip(
-                            if (on) "系统通知已开启" else "系统通知未开启",
-                            if (on) AccentDeep else Danger,
-                            if (on) AccentSoft else DangerSoft,
-                        )
-                    }
-                    if (!Perms.notificationsOn(ctx)) {
-                        JHint("通知权限未开启：后台审批/提问/完成提醒不会显示。")
-                        Spacer(Modifier.height(4.dp))
-                        JButton("去开启", small = true, kind = JBtn.Secondary, onClick = { Perms.open(ctx, "notify") })
-                    } else {
-                        JHint("关掉某类提醒后，对应事项仍会出现在中枢与左上角 ☰ 角标里。")
-                    }
-                }
-            }
+                NotifySettingsSection(app = app, expanded = secExpanded("notify"), notifyFirstState = notifyFirstState, notifyNeedsYouState = notifyNeedsYouState, notifyDoneState = notifyDoneState, notifyTeamState = notifyTeamState)
             }
             if (catShow("voice")) {
-            SettingSection(
-                icon = Icons.Outlined.Mic,
-                title = "语音",
-                tint = SectionTint.Auto,
-                summary = "语音输入 · 朗读 · 转写",
-                expanded = secExpanded("voice"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "voice") "" else "voice" },
-            ) {
-                JCard {
-                    JCardTitle("朗读") {}
-                    JSwitchRow(
-                        title = "回复完成后自动朗读",
-                        subtitle = "只朗读正常完成的回复；临时对话不朗读，切走页面或点消息喇叭可随时停止",
-                        checked = voiceAutoSpeak,
-                        onChange = { voiceAutoSpeak = it; p.voiceAutoSpeak = it },
-                        accent = Accent,
-                    )
-                    JHint("每条助手回复下方有喇叭按钮，点一下朗读/停止（使用系统语音引擎）。")
-                }
-                JCard {
-                    JCardTitle("语音输入引擎") {}
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
-                        engines.forEach { (code, label) ->
-                            val on = voiceAsrEngine == code
-                            JChip(label, if (on) TextMain else TextSub, if (on) Line else CardAlt) {
-                                voiceAsrEngine = code
-                                p.voiceAsrEngine = code
-                            }
-                        }
-                    }
-                    JHint("自动：优先内置离线识别（中文，无需联网）；系统识别不可用时也会自动回退到离线识别；API 转写需先配置下方档案。")
-                    JHint("离线识别使用随包内置的中文小模型（约 72MB），首次点击麦克风时解压到本机，之后完全离线、不上传音频。")
-                }
-                JCard {
-                    JCardTitle("API 转写（OpenAI 兼容 /audio/transcriptions）") {}
-                    JHint("转写档案：优先用下面指定的，未指定则用当前激活档案（需有 baseUrl 与 Key）。")
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 4.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (voiceAsrProfileId.isBlank()) Line else Color.Transparent)
-                            .clickable { voiceAsrProfileId = ""; p.voiceAsrProfileId = "" }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "跟随当前激活档案",
-                            color = TextMain,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (voiceAsrProfileId.isBlank()) {
-                            Text("当前", color = AccentDeep, fontSize = 10.5.sp)
-                        }
-                    }
-                    profiles.forEach { prof ->
-                        val on = voiceAsrProfileId == prof.id
-                        val hasKey = prof.baseUrl.isNotBlank() && prof.apiKey.isNotBlank()
-                        Row(
-                            Modifier.fillMaxWidth().padding(top = 4.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (on) Line else Color.Transparent)
-                                .clickable { voiceAsrProfileId = prof.id; p.voiceAsrProfileId = prof.id }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    prof.name + (if (prof.id == p.activeProfileId) " · 当前激活" else ""),
-                                    color = TextMain,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    if (hasKey) prof.baseUrl else "未配置 baseUrl 或 Key",
-                                    color = if (hasKey) TextDim else Warn,
-                                    fontSize = 10.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (on) Text("已选", color = AccentDeep, fontSize = 10.5.sp)
-                            else if (!hasKey) Text("缺 Key", color = Warn, fontSize = 10.5.sp)
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
-                        value = voiceAsrModel,
-                        onValueChange = { voiceAsrModel = it; p.voiceAsrModel = it },
-                        singleLine = true,
-                        label = { Text("转写模型名") },
-                        placeholder = { Text("whisper-1") },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentDeep,
-                            cursorColor = AccentDeep,
-                        ),
-                    )
-                    JHint("不同服务商模型名可能不同（如 whisper-1 / FunAudioLLM/SenseVoiceSmall），留空按 whisper-1 发送。")
-                }
-                JCard {
-                    JCardTitle("识别语言") {}
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val langs = listOf("zh-CN" to "中文", "en-US" to "English", "ja-JP" to "日本語")
-                        langs.forEach { (code, label) ->
-                            val on = voiceLang == code
-                            JChip(label, if (on) TextMain else TextSub, if (on) Line else CardAlt) {
-                                voiceLang = code
-                                p.voiceLanguage = code
-                            }
-                        }
-                    }
-                    JHint("同时用于系统识别与 API 转写（API 侧会截成 zh / en / ja）；内置离线识别目前仅支持中文，其它语言请用系统识别或 API 转写。")
-                }
-                JCard {
-                    JCardTitle("隐私说明") {}
-                    Text(
-                        "离线识别在本机完成，不上传音频；API 转写录音只在本机 cacheDir/voice 短暂存在，转写结束（无论成败）立即删除；系统识别由系统语音引擎处理；API Key 只发往你选择的档案地址，不写入日志与通知。",
-                        color = TextDim, fontSize = 11.sp, lineHeight = 16.sp,
-                    )
-                }
-            }
+                VoiceSettingsSection(app = app, expanded = secExpanded("voice"), profiles = profiles, voiceAutoSpeakState = voiceAutoSpeakState, voiceAsrEngineState = voiceAsrEngineState, voiceAsrProfileIdState = voiceAsrProfileIdState, voiceAsrModelState = voiceAsrModelState, voiceLangState = voiceLangState)
             }
             if (catShow("auto")) {
-            SettingSection(
-                icon = Icons.Outlined.Schedule,
-                title = "自动化",
-                tint = SectionTint.Auto,
-                summary = "${schedList.size} 个定时任务 · ${allowList.size} 条永久授权",
-                expanded = secExpanded("auto"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
-            ) {
-            JCard {
-                JCardTitle("定时任务") {
-                    TextButton(onClick = { editSched = Schedule() }) {
-                        Text("添加", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-                if (schedList.isEmpty()) {
-                    JHint("还没有定时任务。可让机枢每天备份相册、清缓存、抓数据。")
-                } else {
-                    schedList.forEach { s ->
-                        ScheduleRow(
-                            s = s,
-                            running = runningId == s.id,
-                            onRun = {
-                                runningId = s.id
-                                // 立即运行也挂前台服务：命令跑几十秒时切后台才不会被系统收走
-                                RunnerService.start(app.ctx, "定时任务：${s.name}")
-                                Thread {
-                                    runCatching { ScheduleRunner.run(app.ctx, p, s) }
-                                    RunnerService.stop(app.ctx)
-                                    uiHandler.post {
-                                        runningId = ""
-                                        schedList = p.schedules
-                                        logSchedId = s.id
-                                    }
-                                }.start()
-                            },
-                            onLog = { logSchedId = s.id },
-                            onToggle = { on ->
-                                val u = s.copy(enabled = on)
-                                p.upsertSchedule(u)
-                                schedList = p.schedules
-                                if (on) Scheduler.apply(app.ctx, u) else Scheduler.cancel(app.ctx, s.id)
-                            },
-                            onEdit = { editSched = s },
-                        )
-                        JDivider()
-                    }
-                }
-                JHint("定时跑 shell 命令，输出进日志并发通知。写 /sdcard 需开「用 root 执行」。")
-            }
-            JCard {
-                JCardTitle("已授权")
-                if (allowList.isEmpty()) {
-                    JHint("没有永久授权。审批弹窗里点「总是允许」的操作会记在这里。")
-                } else {
-                    /*
-                     * 列表会长：逐字命令按原文哈希建 key，每授权一条新命令就多一行。
-                     * 只在卡片里平铺会越堆越长、把整页设置顶得很长（实测截过 17 行还在涨）。
-                     * 所以：只渲染前 20 条 + 每行可单独删除 —— 长列表能自己收着。
-                     */
-                    val shown = allowList.sorted().take(20)
-                    val rest = allowList.size - shown.size
-                    Text(
-                        "共 ${allowList.size} 条",
-                        color = TextDim,
-                        fontSize = 11.sp,
-                    )
-                    shown.forEach { k ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                dev.jishu.agent.core.ApprovalPolicy.describeKey(k),
-                                color = TextSub,
-                                fontSize = 13.sp,
-                                modifier = Modifier.weight(1f).padding(vertical = 2.dp),
-                            )
-                            TextButton(onClick = {
-                                p.removeAlwaysAllow(k)
-                                allowList = p.alwaysAllow
-                            }) {
-                                Text("删除", color = Danger, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    if (rest > 0) {
-                        Text("… 还有 $rest 条（用下面「清除全部」更省事）", color = TextDim, fontSize = 11.sp)
-                    }
-                    JDivider()
-                    TextButton(onClick = { app.clearAlwaysAllow(); allowList = p.alwaysAllow }) {
-                        Text("清除全部永久授权", color = Danger, fontSize = 12.5.sp)
-                    }
-                }
-                JHint("「逐字命令」只在命令一字不差时才自动通过，改一个字符就会重新弹窗确认。逐字命令最多存 40 条，超出会自动淘汰最早的。")
-            }
-            }
+                AutoSettingsSection(app = app, expanded = secExpanded("auto"), schedListState = schedListState, editSchedState = editSchedState, logSchedIdState = logSchedIdState, runningIdState = runningIdState, allowListState = allowListState, uiHandler = uiHandler)
             }
             if (catShow("tools")) {
             JumpSection(
@@ -1326,172 +595,10 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 BuildEnvSection(app = app)
             }
             if (catShow("perm")) {
-            SettingSection(
-                icon = Icons.Outlined.Security,
-                title = "权限",
-                tint = SectionTint.Data,
-                summary = if (a11yOff) "$granted/${perms.size} 项已开启 · 无障碍未开"
-                          else "$granted/${perms.size} 项已开启",
-                warn = a11yOff,
-                expanded = secExpanded("perm"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "perm") "" else "perm" },
-            ) {
-                JCard {
-                    JCardTitle("应用权限") {
-                        // 一键全开：把还没开、且 root 能补的项一次性补齐，末了给一条汇总
-                        if (rootOk) {
-                            TextButton(
-                                enabled = busyKey.isEmpty() && perms.any { !it.granted && Perms.rootSupportable(it.key) },
-                                onClick = {
-                                    busyKey = "all"
-                                    permMsg = ""
-                                    a11yScope.launch {
-                                        val r = withContext(Dispatchers.IO) {
-                                            runCatching { Perms.enableAllViaRoot(ctx) }
-                                                .getOrElse { "失败：${it.message ?: it.javaClass.simpleName}" }
-                                        }
-                                        delay(1200)
-                                        perms = Perms.snapshot(ctx)
-                                        app.refreshA11y()
-                                        permMsg = r
-                                        busyKey = ""
-                                    }
-                                },
-                            ) {
-                                Text(
-                                    if (busyKey == "all") "开启中…" else "一键全开",
-                                    color = AccentDeep,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                        }
-                        // 刷新同时重探 root：用户可能刚从别的 root 管理器授权回来
-                        TextButton(onClick = {
-                            perms = Perms.snapshot(ctx)
-                            a11yScope.launch {
-                                rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
-                            }
-                        }) {
-                            Text("刷新", color = AccentDeep, fontSize = 13.sp)
-                        }
-                    }
-                    JHint(
-                        if (rootOk) "无障碍有 root 可一键开；其余点「去开启」，回来自动刷新。"
-                        else "点「去开启」跳系统页，开完返回自动刷新。"
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    perms.forEach { ps ->
-                        PermRow(
-                            ps = ps,
-                            busy = busyKey == ps.key,
-                            // 有 root 且该项 root 能写（日历是 dangerous 权限只能弹窗）：走一键
-                            onRootEnable = if (!ps.granted && rootOk && Perms.rootSupportable(ps.key)) {
-                                val key = ps.key
-                                val title = ps.title
-                                rootEnable@{
-                                    if (busyKey.isNotEmpty()) return@rootEnable
-                                    busyKey = key
-                                    permMsg = ""
-                                    a11yScope.launch {
-                                        val r = withContext(Dispatchers.IO) {
-                                            runCatching { Perms.enableViaRoot(ctx, key) }
-                                                .getOrElse { "失败：${it.message ?: it.javaClass.simpleName}" }
-                                        }
-                                        // 系统绑定服务要几秒，等一下再读状态才算得准
-                                        delay(1500)
-                                        perms = Perms.snapshot(ctx)
-                                        app.refreshA11y()
-                                        permMsg = "$title：$r"
-                                        busyKey = ""
-                                    }
-                                }
-                            } else null,
-                            // 没有 root 时的「去开启」：日历是 dangerous 权限，弹窗比跳设置页直接
-                            onOpen = {
-                                if (ps.key == "calendar" && Perms.requestCalendar(ctx)) Unit
-                                else Perms.open(ctx, ps.key)
-                            },
-                        )
-                    }
-                    if (permMsg.isNotBlank()) {
-                        JHint(permMsg)
-                    }
-                    if (rootOk) {
-                        JDivider()
-                        JSwitchRow(
-                            title = "启动自动补写无障碍",
-                            subtitle = "覆盖安装后系统会摘掉服务，启动时用 root 静默补回来",
-                            checked = autoHeal,
-                            onChange = { autoHeal = it; persist() },
-                            accent = Accent,
-                        )
-                    }
-                    JDivider()
-                    // 悬浮胶囊：机枢不在前台时把「在干什么」贴在状态栏下方。
-                    // ColorOS 流体云的卡片由系统 UMS 按 serviceId 下发、且需要 signature 权限，
-                    // 第三方 App 注册不了；这里用自绘胶囊做同形替代，所以开关单独给出。
-                    JSwitchRow(
-                        title = "悬浮胶囊（离开机枢时显示进度）",
-                        subtitle = if (Perms.overlayOn(ctx))
-                            "切到桌面或别的 App 时，顶部显示机枢正在做什么；点胶囊回到机枢"
-                        else "需要先授予「悬浮窗」权限（上面权限列表里可开）",
-                        checked = capsuleOn,
-                        onChange = {
-                            capsuleOn = it
-                            p.capsuleEnabled = it
-                            dev.jishu.agent.core.CapsuleBus.enabled = it
-                        },
-                        accent = Accent,
-                    )
-                    JDivider()
-                    // 自动返航：工具把界面带离机枢（启动别的 App、跳别的页）后，拿到结果就回对话页。
-                    // 只认「机枢自己拉走界面」的动作；用户自己切走不会被硬抢回来。
-                    JSwitchRow(
-                        title = "干完活自动回到对话页",
-                        subtitle = "启动别的 App 或跳到别的页面后，拿到结果立刻回对话页；整轮结束还在外面也回一次。" +
-                            "只对机枢自己拉走界面的动作生效，你手动切走不会被抢回来",
-                        checked = autoReturn,
-                        onChange = { autoReturn = it; p.autoReturnToChat = it },
-                        accent = Accent,
-                    )
-                }
-            }
+                PermSettingsSection(app = app, expanded = secExpanded("perm"), granted = granted, a11yOff = a11yOff, a11yScope = a11yScope, persist = { persist() }, permsState = permsState, rootOkState = rootOkState, busyKeyState = busyKeyState, permMsgState = permMsgState, autoHealState = autoHealState, capsuleOnState = capsuleOnState, autoReturnState = autoReturnState)
             }
             if (catShow("backup")) {
-            SettingSection(
-                icon = Icons.Outlined.Folder,
-                title = "备份",
-                tint = SectionTint.Data,
-                summary = "导出 / 导入会话与模型配置",
-                expanded = secExpanded("backup"),
-                onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
-            ) {
-                JCard {
-                    JCardTitle("会话备份") {}
-                    JHint("导出全部会话与模型配置，可跨设备恢复；同名会话跳过不覆盖。")
-                    // 备份里的 apiKey 是明文（BackupManager 导出时 sealKey=false）：
-                    // 换来换机能直接恢复，代价是文件泄露即等于密钥公开，必须在按钮上方说清。
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "⚠ 备份文件里的模型 API Key 是明文：为了换机/重装能直接恢复，代价是文件一旦外泄密钥就等于公开。只存在自己的私有目录，别发群里、别传公开链接。",
-                        color = Warn, fontSize = 11.sp, lineHeight = 16.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        JButton("导出备份", small = true, kind = JBtn.Secondary, onClick = {
-                            exportLauncher.launch("jishu-backup-" + System.currentTimeMillis() + ".json")
-                        })
-                        Spacer(Modifier.width(10.dp))
-                        JButton("导入备份", small = true, kind = JBtn.Secondary, onClick = {
-                            importLauncher.launch(arrayOf("application/json", "*/*"))
-                        })
-                    }
-                    if (backupMsg.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(backupMsg, fontSize = 13.sp, color = TextSub)
-                    }
-                }
-            }
+                BackupSettingsSection(app = app, expanded = secExpanded("backup"), backupMsg = backupMsg, onExport = { exportLauncher.launch("jishu-backup-" + System.currentTimeMillis() + ".json") }, onImport = { importLauncher.launch(arrayOf("application/json", "*/*")) })
             }
             if (catShow("media")) {
             SettingSection(
@@ -1511,63 +618,10 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             }
             }
             if (catShow("diag")) {
-                SettingSection(
-                    icon = Icons.Outlined.Description,
-                    title = "运行与诊断",
-                    tint = SectionTint.Core,
-                    summary = "评测报告 · 原始日志",
-                    expanded = secExpanded("diag"),
-                    onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "diag") "" else "diag" },
-                ) {
-                    JCard {
-                        JCardTitle("评测报告")
-                        JHint("统计工具成功率、平均轮次、缓存命中率、上下文压缩率，并附当前会话的任务完成情况。")
-                        Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            JButton("导出评测报告", small = true, kind = JBtn.Secondary, onClick = {
-                                app.exportEvalReport()
-                            })
-                            Spacer(Modifier.width(10.dp))
-                            JButton("导出原始日志", small = true, kind = JBtn.Ghost, onClick = {
-                                app.exportEngineLog()
-                            })
-                        }
-                        JHint("文件落在 /sdcard/Download/JiShu/，可用文件管理器直接取走。")
-                    }
-                }
-                }
+                DiagSettingsSection(app = app, expanded = secExpanded("diag"))
+            }
                 if (catShow("about")) {
-                JCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("枢", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-                        Column(Modifier.padding(start = 11.dp)) {
-                            Text("机枢 JiShu", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Text(
-                                "端侧智能体 · v$verName" + if (verCode > 0) "($verCode)" else "",
-                                color = TextDim, fontSize = 11.sp,
-                            )
-                        }
-                    }
-                    JHint(
-                        "一个跑在手机本地的智能体：能真的执行 shell（含 root）、读写文件、点屏幕、输入文字，" +
-                            "也能在机内直接编译 APK。会话、密钥、文件都在本机，除了你自己配的模型 API 和 MCP 服务器，不经过任何第三方。"
-                    )
-
-                    // 作者与仓库：点了直接跳浏览器。以前这两项 App 里根本没有，
-                    // 用户想反馈/看更新只能自己找地址。
-                    Spacer(Modifier.height(2.dp))
-                    AboutLinkRow("作者", AppMeta.AUTHOR, AppMeta.AUTHOR_URL)
-                    AboutLinkRow("发布页", "最新版本与更新记录", AppMeta.RELEASES_URL)
-
-                    // 在线更新与更新公告合成一个入口：点「在线更新」查 GitHub 最新发布，
-                    // 有新版本时在同一个弹窗里既列这一版的变更（公告）又给下载按钮；
-                    // 「更新公告」保留成旁边的纯文字入口，随时能重看本机这一版改了什么。
-                    UpdateControl(
-                        localCode = verCode,
-                        verName = verName,
-                        onShowChangelog = { showChangelog = true },
-                    )
-                }
+                    AboutSettingsCard(verName = verName, verCode = verCode, showChangelogState = showChangelogState)
                 }
 
                 JHint("以上设置改完立即生效并自动保存，无需点保存。")
@@ -1669,6 +723,1217 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                     editSched = Schedule().copy(id = EMPTY_ID)
                 }
             } else null,
+        )
+    }
+}
+
+
+/** 设置分区「model」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun ModelSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    profiles: List<ModelProfile>,
+    cfgCount: Int,
+    activeIdState: MutableState<String>,
+    editModelState: MutableState<ModelProfile?>,
+    testResultState: MutableState<String>,
+    thinkLvlState: MutableState<String>,
+) {
+    val p = app.prefs
+    var activeId by activeIdState
+    var editModel by editModelState
+    var testResult by testResultState
+    var thinkLvl by thinkLvlState
+    SettingSection(
+        icon = Icons.Outlined.Psychology,
+        title = "模型",
+        tint = SectionTint.Core,
+        summary = if (cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${cfgCount} 个可用",
+        warn = cfgCount == 0,
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "model") "" else "model" },
+    ) {
+    JCard {
+        JCardTitle("我的模型") {
+            TextButton(onClick = {
+                editModel = ModelProfile()
+            }) {
+                Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
+            }
+        }
+        JHint("点一行切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
+
+        Spacer(Modifier.height(2.dp))
+        // 扁平模型列表：去掉彩色卡片与字母圆头像，名字 16sp + 纯文字标记 + 灰色模型名
+        profiles.forEach { prof ->
+            val selected = prof.id == activeId
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            p.selectProfile(prof.id)
+                            activeId = prof.id
+                            testResult = ""
+                        }
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                prof.name,
+                                color = TextMain,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (selected) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("当前", color = AccentDeep, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            }
+                            if (prof.vision) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("图片", color = TextDim, fontSize = 12.sp)
+                            }
+                            if (prof.apiKey.isBlank()) {
+                                Spacer(Modifier.width(6.dp))
+                                Text("缺密钥", color = Danger, fontSize = 12.sp)
+                            }
+                        }
+                        Text(
+                            "${prof.model.ifBlank { "未填模型" }} · ${hostOf(prof.baseUrl)}",
+                            color = TextDim,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                        // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
+                        val extra = prof.models.count { it.isNotBlank() && it != prof.model }
+                        if (extra > 0) {
+                            Text(
+                                "另有 $extra 个模型可在对话页切换",
+                                color = TextDim,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(top = 1.dp),
+                            )
+                        }
+                    }
+                    TextButton(onClick = { editModel = prof }) {
+                        Text("编辑", color = TextSub, fontSize = 13.sp)
+                    }
+                }
+                JDivider(Modifier.padding(start = 4.dp))
+            }
+        }
+
+        if (profiles.isEmpty()) {
+            JHint("还没有模型。点右上角「+ 添加」填一个 OpenAI 兼容端点。")
+        }
+
+        JDivider()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            JButton("测试当前模型", small = true, kind = JBtn.Secondary, onClick = {
+                testResult = "测试中…"
+                app.testConnection { testResult = it }
+            })
+            Text(
+                testResult,
+                color = when {
+                    testResult.startsWith("连接成功") -> AccentDeep
+                    testResult == "测试中…" || testResult.isBlank() -> TextDim
+                    else -> Danger
+                },
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                modifier = Modifier.padding(start = 10.dp).weight(1f),
+            )
+        }
+        JHint("测试会真的发一次最小请求，消耗几分钱 token。")
+    }
+    JGroupLabel("思考等级")
+    JCard {
+        JCardTitle("模型的思考强度")
+        JHint("能禁用的端点会真的关掉；reasoner 类模型关不彻底，要彻底不思考请换模型。")
+        // 六档横排放不下，改成两行三列：关/低/中 一行，高/超高/最高 一行。
+        // 档位顺序与 Thinking.LEVELS 一致，label 也由 Thinking 统一提供，
+        // 避免两处 UI 各写一份字符串、改档位时漏改一处。
+        val thinkRows = Thinking.LEVELS.chunked(3)
+        thinkRows.forEach { row ->
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                row.forEach { v ->
+                    val on = thinkLvl == v
+                    // 该端点的原生上限：超过它的档位会被夹住，标灰免得以为调了没用。
+                    // 判定要同时看地址与模型名——中转地址后面挂的往往才是决定方言的那个。
+                    val cap = Thinking.maxNativeLevel(p.baseUrl, p.model)
+                    val beyond = cap != null && v != Thinking.OFF &&
+                        Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (on) Line else CardAlt,
+                        border = BorderStroke(1.dp, Color.Transparent),
+                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
+                            thinkLvl = v
+                            p.thinkingLevel = v
+                        },
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                Thinking.label(v),
+                                color = when {
+                                    on -> TextMain
+                                    beyond -> TextSub.copy(alpha = 0.45f)
+                                    else -> TextSub
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        // 明确说出「这一档会被端点夹住」，否则用户选完发现没变化会以为设置坏了
+        val capLvl = Thinking.maxNativeLevel(p.baseUrl, p.model)
+        when {
+            capLvl == null && Thinking.switchOnly(p.baseUrl, p.model) ->
+                JHint("当前模型只有思考开关，没有档位。")
+            capLvl == null ->
+                JHint("当前模型没有思考参数，档位不生效。")
+            Thinking.LEVELS.indexOf(capLvl) < Thinking.LEVELS.indexOf(Thinking.MAX) ->
+                JHint("当前模型原生最高只到「${Thinking.label(capLvl)}」，选更高的会被自动夹到这一档。")
+            else -> Unit
+        }
+        JHint("档次越高，同一句话越慢、token 越多，但难题的推理更完整。")
+    }
+    }
+}
+
+/** 设置分区「agent」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun AgentSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    profiles: List<ModelProfile>,
+    persist: () -> Unit,
+    rootDefaultState: MutableState<Boolean>,
+    allowLocalNetState: MutableState<Boolean>,
+    unrestrictedState: MutableState<Boolean>,
+    prootState: MutableState<String>,
+    autoLevelState: MutableState<Int>,
+    stepModeState: MutableState<Boolean>,
+    maxIterState: MutableState<String>,
+    compactState: MutableState<String>,
+    shellToState: MutableState<String>,
+    superviseOnState: MutableState<Boolean>,
+    stuckLimitState: MutableState<String>,
+    noProgLimitState: MutableState<String>,
+    buildFailLimitState: MutableState<String>,
+    ctxWarnPctState: MutableState<String>,
+    superviseExpertOnState: MutableState<Boolean>,
+    expertProfileIdState: MutableState<String>,
+) {
+    val p = app.prefs
+    var rootDefault by rootDefaultState
+    var allowLocalNet by allowLocalNetState
+    var unrestricted by unrestrictedState
+    var proot by prootState
+    var autoLevel by autoLevelState
+    var stepMode by stepModeState
+    var maxIter by maxIterState
+    var compact by compactState
+    var shellTo by shellToState
+    var superviseOn by superviseOnState
+    var stuckLimit by stuckLimitState
+    var noProgLimit by noProgLimitState
+    var buildFailLimit by buildFailLimitState
+    var ctxWarnPct by ctxWarnPctState
+    var superviseExpertOn by superviseExpertOnState
+    var expertProfileId by expertProfileIdState
+    SettingSection(
+        icon = Icons.Outlined.Terminal,
+        title = "智能体与 Shell",
+        tint = SectionTint.Runtime,
+        summary = "审批 · 单步 · root · 网络 · 质量监督",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "agent") "" else "agent" },
+    ) {
+    JGroupLabel("审批与轮次")
+    JCard {
+        JCardTitle("审批级别")
+        // 两个档位改成横排胶囊：原来是两张各占 ~100dp 的大卡（圆点 + 标题 + 说明），
+        // 两个选项就吃掉半屏，而它们的差别只有一句话。
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LevelChip(
+                selected = autoLevel == 0,
+                title = "严格",
+                modifier = Modifier.weight(1f),
+            ) { autoLevel = 0; persist() }
+            LevelChip(
+                selected = autoLevel == 1,
+                title = "折中",
+                modifier = Modifier.weight(1f),
+            ) { autoLevel = 1; persist() }
+        }
+        // 当前档位的一句话解释，只显示选中的那条，不再两条都铺
+        JHint(
+            if (autoLevel == 0) "所有写操作和高危操作都先问我"
+            else "写操作自动放行，高危操作仍然问我"
+        )
+        CollapsibleHint(
+            "高危操作（root 执行、删除文件、改系统设置）永远会单独询问，" +
+                "「总是允许」过的才会免问 —— 这道闸门不会因为档位被绕过。"
+        )
+        JDivider()
+        JSwitchRow(
+            title = "单步模式",
+            subtitle = "每跑完一批工具就暂停，你看过结果再点右上角「继续」",
+            checked = stepMode,
+            onChange = { stepMode = it; persist() },
+            accent = Accent,
+        )
+        JDivider()
+        // 两个数字框并排：它们都是「一轮跑多深」的旋钮，各自占满一整行时
+        // 中间夹着两段说明，视线要跨过三屏才能对照着调，实际用起来很别扭。
+        // 并排后一眼能同时看到两个值，说明文字统一收到下面。
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            JField(
+                "最大工具轮次", maxIter, { maxIter = it; persist() }, "24",
+                number = true, modifier = Modifier.weight(1f),
+            )
+            JField(
+                "压缩阈值", compact, { compact = it; persist() }, "留空 = 自动",
+                number = true, modifier = Modifier.weight(1f),
+            )
+        }
+        CollapsibleHint(
+            "最大工具轮次：单个任务最多跑多少轮工具，范围 1-$MAX_ITERATIONS_CAP、默认 24，" +
+                "编译或大规模改文件可调高，轮次越多越费 token。"
+        )
+        CollapsibleHint(
+            "压缩阈值：留空即自动，取窗口的 50%（曾被端点以超窗拒收过的话还会再压低）。" +
+                "历史超过阈值就压缩早期对话，留摘要 + 最近消息。发送前还会按窗口 85% 再兜一次底，" +
+                "所以即使阈值填大了也不会把请求顶爆。填 0 或清空都等于自动。"
+        )
+        JHint(
+            "当前 ${fmtWindow(p.contextLimit)} token" +
+                if (p.activeProfile.contextWindow > 0) "（档案里手填的）"
+                else "（按模型名推断，认不出按 32k；要改去「模型」里编辑）"
+        )
+    }
+    JGroupLabel("运行模式")
+    JCard {
+        JSwitchRow(
+            title = "破甲模式（无限制）",
+            subtitle = "操作者意图优先，不重复声明边界。开启后每轮系统提示都会追加这段人设；" +
+                "与「提示词」里的条目互不影响，关掉即恢复默认",
+            checked = unrestricted,
+            onChange = {
+                unrestricted = it
+                p.unrestrictedMode = it
+                // 必须清缓存：系统提示按 epoch 缓存，不清的话这次改动
+                // 要等重启/换角色才生效，看起来像「开关没用」
+                app.invalidatePromptCache()
+            },
+            accent = Danger,
+        )
+        JHint("只管说话方式与遇阻策略，不改审批/root/沙箱这些执行闸门。")
+    }
+    JGroupLabel("Shell")
+    JCard {
+        JSwitchRow(
+            title = "默认使用 root",
+            subtitle = "开启后 sh 工具默认以 su -c 执行（终端页可临时切换）",
+            checked = rootDefault,
+            onChange = { rootDefault = it; persist() },
+            accent = Danger,
+        )
+        JDivider()
+        JField("默认超时（秒）", shellTo, { shellTo = it; persist() }, "120", number = true)
+        JField(
+            "容器前缀（可选）", proot, { proot = it; p.prootPrefix = it },
+            placeholder = "proot-distro login ubuntu --",
+        )
+        JHint("填了前缀，非 root 命令会包进该容器执行；留空表示直接在 Android 上跑。")
+    }
+
+    JGroupLabel("网络")
+    JCard {
+        JSwitchRow(
+            title = "允许访问本机与局域网",
+            subtitle = "开启后 web_fetch / http_request / web_search 可以访问 127.*、10.*、" +
+                "192.168.*、169.254.*、localhost 等地址。默认关闭：本机的调试端口、" +
+                "adb、路由器管理页都默认信任本机请求，模型不该能替你访问它们",
+            checked = allowLocalNet,
+            onChange = { allowLocalNet = it; persist() },
+            accent = Danger,
+        )
+        JHint("公网地址不受这个开关影响；关着的时候模型抓到内网地址会被直接拒绝并说明原因。")
+    }
+
+    JCard {
+        JCardTitle("质量监督（跑偏监测）")
+        JHint("默认关闭，零额外成本。开启后长任务死磕、无进展、构建连败都会自动提醒或暂停。")
+        JSwitchRow(
+            title = "启用三层专家监督",
+                subtitle = "第一层规则监测跑偏信号，命中即提醒或暂停；默认关闭，零额外成本",
+                checked = superviseOn,
+                onChange = { superviseOn = it; persist() },
+                accent = Accent,
+            )
+            JDivider()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                JField("死磕上限", stuckLimit, { stuckLimit = it; persist() }, "3", number = true, modifier = Modifier.weight(1f))
+                JField("无进展上限", noProgLimit, { noProgLimit = it; persist() }, "6", number = true, modifier = Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                JField("构建连败上限", buildFailLimit, { buildFailLimit = it; persist() }, "2", number = true, modifier = Modifier.weight(1f))
+                JField("上下文预警%", ctxWarnPct, { ctxWarnPct = it; persist() }, "85", number = true, modifier = Modifier.weight(1f))
+            }
+            JHint("同工具同参数连败→暂停；连续多轮无成功→提醒；build_apk 连败→暂停；用量超比例→提醒收尾。")
+            JDivider()
+            JSwitchRow(
+                title = "启用专家精判",
+                subtitle = "规则发现「疑似语义跑偏」时才调一次专家模型精细判断，避免误伤；专家调用另算 token",
+                checked = superviseExpertOn,
+                onChange = { superviseExpertOn = it; persist() },
+                accent = Accent,
+            )
+            if (superviseExpertOn) {
+                JDivider()
+                JCardTitle("专家档案")
+                LevelRow(
+                    selected = expertProfileId.isBlank(),
+                    title = "跟随当前模型",
+                    desc = "用当前选中的模型（${p.activeProfile.name}）",
+                    onClick = { expertProfileId = ""; persist() },
+                )
+                profiles.forEach { prof ->
+                    LevelRow(
+                        selected = expertProfileId == prof.id,
+                        title = prof.name,
+                        desc = "${prof.model} · ${prof.baseUrl}",
+                        onClick = { expertProfileId = prof.id; persist() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+/** 设置分区「prompts」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun PromptsSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    promptListState: MutableState<List<PromptItem>>,
+    editPromptState: MutableState<PromptItem?>,
+) {
+    val p = app.prefs
+    var promptList by promptListState
+    var editPrompt by editPromptState
+    SettingSection(
+        icon = Icons.Outlined.Article,
+        title = "提示词",
+        tint = SectionTint.Core,
+        summary = "内置规则十层 + 我的追加",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "prompts") "" else "prompts" },
+    ) {
+        PromptLayersSection(app)
+    JCard {
+        JCardTitle("长期生效的额外要求")
+        JHint("启用的条目拼在系统提示后面，每轮都带上。")
+        // 保存并同步到 Prefs；PromptItem.copy 生成新对象触发重组
+        val savePrompts: (List<PromptItem>) -> Unit = { list ->
+            promptList = list
+            p.setPromptItems(list)
+        }
+        if (promptList.isEmpty()) {
+            Text("还没有提示词。点右下角「添加提示词」新建一条。", color = TextSub, fontSize = 13.sp)
+        }
+        promptList.forEach { item ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.name.ifBlank { "未命名" },
+                        color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    // 提示词正文常常上百字，2 行截断后点文字本身展开全文；
+                    // 点开关仍是开关，不会误触
+                    ExpandableDesc(
+                        item.content.ifBlank { "（空）" },
+                        color = TextSub,
+                    )
+                }
+                Switch(
+                    checked = item.enabled,
+                    onCheckedChange = { on ->
+                        savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
+                    },
+                )
+                TextButton(onClick = { editPrompt = item }) {
+                    Text("编辑", color = AccentDeep, fontSize = 13.sp)
+                }
+                TextButton(onClick = { savePrompts(promptList.filter { it.id != item.id }) }) {
+                    Text("删除", color = Danger, fontSize = 13.sp)
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            JButton("添加提示词", kind = JBtn.Secondary, small = true) {
+                editPrompt = PromptItem(name = "", content = "")
+            }
+        }
+    }
+    // 新增 / 编辑提示词弹窗
+    editPrompt?.let { editing ->
+        var pName by remember(editing.id) { mutableStateOf(editing.name) }
+        var pContent by remember(editing.id) { mutableStateOf(editing.content) }
+        AlertDialog(
+            onDismissRequest = { editPrompt = null },
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    if (editing.name.isBlank() && editing.content.isBlank()) "新增提示词" else "编辑提示词",
+                    color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
+                )
+            },
+            text = {
+                Column {
+                    JField("名称", pName, { pName = it }, placeholder = "例如：先结论后解释", singleLine = true)
+                    Spacer(Modifier.height(8.dp))
+                    JField("内容", pContent, { pContent = it }, placeholder = "例如：回答先给结论再解释…", singleLine = false, maxLines = 6)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val saved = editing.copy(
+                        name = pName.trim().ifBlank { "未命名" },
+                        content = pContent.trim(),
+                    )
+                    val exists = promptList.any { it.id == saved.id }
+                    val next = if (exists) promptList.map { if (it.id == saved.id) saved else it } else promptList + saved
+                    promptList = next
+                    p.setPromptItems(next)
+                    editPrompt = null
+                }) { Text("保存", color = AccentDeep, fontSize = 13.5.sp) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editPrompt = null }) { Text("取消", color = TextSub, fontSize = 13.5.sp) }
+            },
+        )
+    }
+    }
+}
+
+/** 设置分区「quick」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun QuickSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    quickListState: MutableState<List<QuickCommand>>,
+    editQuickState: MutableState<QuickCommand?>,
+) {
+    val p = app.prefs
+    var quickList by quickListState
+    var editQuick by editQuickState
+    SettingSection(
+        icon = Icons.Outlined.Bolt,
+        title = "快捷指令",
+        tint = SectionTint.Auto,
+        // 必须读 quickList（State）而不是 p.quickCommands：后者不是 State，开关改了不会触发重组
+        summary = "${quickList.size} 条 · 显示 ${quickList.count { it.enabled }} 条",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "quick") "" else "quick" },
+    ) {
+    JCard {
+        JCardTitle("对话页常用指令（${quickList.size} 条）") {
+            JButton("添加", kind = JBtn.Secondary, small = true) {
+                editQuick = QuickCommand(label = "", content = "")
+            }
+        }
+        if (quickList.isEmpty()) {
+            JHint("还没有快捷指令。添加后会显示在对话页输入框上方，点一下即填入输入框。")
+        } else {
+            quickList.forEachIndexed { i, q ->
+                if (i > 0) JDivider()
+                JListRow(
+                    title = q.label.ifBlank { "未命名" },
+                    subtitle = q.content.replace("\n", " ").take(64),
+                    onClick = { editQuick = q },
+                    trailing = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            // 每条一个显示开关：关掉只是从快捷条隐藏，指令本身保留。
+                            // 关键：不要给它 size(42x26) 这类小于最小触控尺寸的强制值——
+                            // 触控区会被撑回 48dp 并盖住左边的删除按钮（看起来就是两个控件叠着）。
+                            // 保持默认 52x32 布局，只用 scale 做视觉缩小。
+                            Switch(
+                                checked = q.enabled,
+                                onCheckedChange = { on ->
+                                    p.upsertQuickCommand(q.copy(enabled = on))
+                                    quickList = p.quickCommands
+                                },
+                                modifier = Modifier.scale(0.88f),
+                            )
+                            JIconButton(
+                                Icons.Outlined.Delete, "删除",
+                                tint = Danger, bg = DangerSoft, border = Color.Transparent,
+                            ) {
+                                p.deleteQuickCommand(q.id)
+                                quickList = p.quickCommands
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        JHint("开关只控制是否出现在对话页输入框上方，关掉不删。点条目可改内容。")
+    }
+    }
+}
+
+/** 设置分区「notify」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun NotifySettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    notifyFirstState: MutableState<Boolean>,
+    notifyNeedsYouState: MutableState<Boolean>,
+    notifyDoneState: MutableState<Boolean>,
+    notifyTeamState: MutableState<Boolean>,
+) {
+    val p = app.prefs
+    val ctx = LocalContext.current
+    var notifyFirst by notifyFirstState
+    var notifyNeedsYou by notifyNeedsYouState
+    var notifyDone by notifyDoneState
+    var notifyTeam by notifyTeamState
+    SettingSection(
+        icon = Icons.Outlined.Notifications,
+        title = "通知与中枢",
+        tint = SectionTint.Auto,
+        summary = "后台提醒 · 审批 / 完成 / 团队",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "notify") "" else "notify" },
+    ) {
+        JCard {
+            JCardTitle("通知优先") {}
+            JSwitchRow(
+                title = "后台审批/提问只发通知，不抢前台",
+                subtitle = "开启：机枢在后台时只发系统通知（点通知再回来处理），不强行把 App 拉回前台或切走你正看的会话；" +
+                    "关闭：恢复旧行为，被工具带离后由「干完活自动回到对话页」把界面拉回来",
+                checked = notifyFirst,
+                onChange = { notifyFirst = it; p.notifyFirst = it },
+                accent = Accent,
+            )
+        }
+        JCard {
+            JCardTitle("提醒类别") {}
+            JSwitchRow(
+                title = "审批与提问提醒",
+                subtitle = "后台需要你批准或回答时发高优先级通知（响铃/震动；锁屏只显示通用文案，不露命令与正文）",
+                checked = notifyNeedsYou,
+                onChange = { notifyNeedsYou = it; p.notifyNeedsYou = it },
+                accent = Accent,
+            )
+            JDivider()
+            JSwitchRow(
+                title = "任务完成提醒",
+                subtitle = "后台回合运行超过 10 秒结束时通知；出错不受时长限制，前台不重复提示",
+                checked = notifyDone,
+                onChange = { notifyDone = it; p.notifyDone = it },
+                accent = Accent,
+            )
+            JDivider()
+            JSwitchRow(
+                title = "团队任务提醒",
+                subtitle = "子 Agent 跑完待审查或失败时通知，点通知直达团队看板",
+                checked = notifyTeam,
+                onChange = { notifyTeam = it; p.notifyTeam = it },
+                accent = Accent,
+            )
+            JHint("系统通知权限未开启时不会弹出提醒，可到「权限」分区开启「通知」。")
+        }
+        JCard {
+            JCardTitle("通知状态") {
+                val on = Perms.notificationsOn(ctx)
+                JChip(
+                    if (on) "系统通知已开启" else "系统通知未开启",
+                    if (on) AccentDeep else Danger,
+                    if (on) AccentSoft else DangerSoft,
+                )
+            }
+            if (!Perms.notificationsOn(ctx)) {
+                JHint("通知权限未开启：后台审批/提问/完成提醒不会显示。")
+                Spacer(Modifier.height(4.dp))
+                JButton("去开启", small = true, kind = JBtn.Secondary, onClick = { Perms.open(ctx, "notify") })
+            } else {
+                JHint("关掉某类提醒后，对应事项仍会出现在中枢与左上角 ☰ 角标里。")
+            }
+        }
+    }
+}
+
+/** 设置分区「voice」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun VoiceSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    profiles: List<ModelProfile>,
+    voiceAutoSpeakState: MutableState<Boolean>,
+    voiceAsrEngineState: MutableState<String>,
+    voiceAsrProfileIdState: MutableState<String>,
+    voiceAsrModelState: MutableState<String>,
+    voiceLangState: MutableState<String>,
+) {
+    val p = app.prefs
+    var voiceAutoSpeak by voiceAutoSpeakState
+    var voiceAsrEngine by voiceAsrEngineState
+    var voiceAsrProfileId by voiceAsrProfileIdState
+    var voiceAsrModel by voiceAsrModelState
+    var voiceLang by voiceLangState
+    SettingSection(
+        icon = Icons.Outlined.Mic,
+        title = "语音",
+        tint = SectionTint.Auto,
+        summary = "语音输入 · 朗读 · 转写",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "voice") "" else "voice" },
+    ) {
+        JCard {
+            JCardTitle("朗读") {}
+            JSwitchRow(
+                title = "回复完成后自动朗读",
+                subtitle = "只朗读正常完成的回复；临时对话不朗读，切走页面或点消息喇叭可随时停止",
+                checked = voiceAutoSpeak,
+                onChange = { voiceAutoSpeak = it; p.voiceAutoSpeak = it },
+                accent = Accent,
+            )
+            JHint("每条助手回复下方有喇叭按钮，点一下朗读/停止（使用系统语音引擎）。")
+        }
+        JCard {
+            JCardTitle("语音输入引擎") {}
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val engines = listOf("auto" to "自动", "offline" to "离线识别", "system" to "系统识别", "api" to "API 转写")
+                engines.forEach { (code, label) ->
+                    val on = voiceAsrEngine == code
+                    JChip(label, if (on) TextMain else TextSub, if (on) Line else CardAlt) {
+                        voiceAsrEngine = code
+                        p.voiceAsrEngine = code
+                    }
+                }
+            }
+            JHint("自动：优先内置离线识别（中文，无需联网）；系统识别不可用时也会自动回退到离线识别；API 转写需先配置下方档案。")
+            JHint("离线识别使用随包内置的中文小模型（约 72MB），首次点击麦克风时解压到本机，之后完全离线、不上传音频。")
+        }
+        JCard {
+            JCardTitle("API 转写（OpenAI 兼容 /audio/transcriptions）") {}
+            JHint("转写档案：优先用下面指定的，未指定则用当前激活档案（需有 baseUrl 与 Key）。")
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (voiceAsrProfileId.isBlank()) Line else Color.Transparent)
+                    .clickable { voiceAsrProfileId = ""; p.voiceAsrProfileId = "" }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "跟随当前激活档案",
+                    color = TextMain,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (voiceAsrProfileId.isBlank()) {
+                    Text("当前", color = AccentDeep, fontSize = 10.5.sp)
+                }
+            }
+            profiles.forEach { prof ->
+                val on = voiceAsrProfileId == prof.id
+                val hasKey = prof.baseUrl.isNotBlank() && prof.apiKey.isNotBlank()
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (on) Line else Color.Transparent)
+                        .clickable { voiceAsrProfileId = prof.id; p.voiceAsrProfileId = prof.id }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            prof.name + (if (prof.id == p.activeProfileId) " · 当前激活" else ""),
+                            color = TextMain,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            if (hasKey) prof.baseUrl else "未配置 baseUrl 或 Key",
+                            color = if (hasKey) TextDim else Warn,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (on) Text("已选", color = AccentDeep, fontSize = 10.5.sp)
+                    else if (!hasKey) Text("缺 Key", color = Warn, fontSize = 10.5.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = voiceAsrModel,
+                onValueChange = { voiceAsrModel = it; p.voiceAsrModel = it },
+                singleLine = true,
+                label = { Text("转写模型名") },
+                placeholder = { Text("whisper-1") },
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentDeep,
+                    cursorColor = AccentDeep,
+                ),
+            )
+            JHint("不同服务商模型名可能不同（如 whisper-1 / FunAudioLLM/SenseVoiceSmall），留空按 whisper-1 发送。")
+        }
+        JCard {
+            JCardTitle("识别语言") {}
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val langs = listOf("zh-CN" to "中文", "en-US" to "English", "ja-JP" to "日本語")
+                langs.forEach { (code, label) ->
+                    val on = voiceLang == code
+                    JChip(label, if (on) TextMain else TextSub, if (on) Line else CardAlt) {
+                        voiceLang = code
+                        p.voiceLanguage = code
+                    }
+                }
+            }
+            JHint("同时用于系统识别与 API 转写（API 侧会截成 zh / en / ja）；内置离线识别目前仅支持中文，其它语言请用系统识别或 API 转写。")
+        }
+        JCard {
+            JCardTitle("隐私说明") {}
+            Text(
+                "离线识别在本机完成，不上传音频；API 转写录音只在本机 cacheDir/voice 短暂存在，转写结束（无论成败）立即删除；系统识别由系统语音引擎处理；API Key 只发往你选择的档案地址，不写入日志与通知。",
+                color = TextDim, fontSize = 11.sp, lineHeight = 16.sp,
+            )
+        }
+    }
+}
+
+
+/** 设置分区「auto」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun AutoSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    schedListState: MutableState<List<Schedule>>,
+    editSchedState: MutableState<Schedule>,
+    logSchedIdState: MutableState<String>,
+    runningIdState: MutableState<String>,
+    allowListState: MutableState<Set<String>>,
+    uiHandler: android.os.Handler,
+) {
+    val p = app.prefs
+    val ctx = LocalContext.current
+    var schedList by schedListState
+    var editSched by editSchedState
+    var logSchedId by logSchedIdState
+    var runningId by runningIdState
+    var allowList by allowListState
+    SettingSection(
+        icon = Icons.Outlined.Schedule,
+        title = "自动化",
+        tint = SectionTint.Auto,
+        summary = "${schedList.size} 个定时任务 · ${allowList.size} 条永久授权",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "auto") "" else "auto" },
+    ) {
+    JCard {
+        JCardTitle("定时任务") {
+            TextButton(onClick = { editSched = Schedule() }) {
+                Text("添加", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        if (schedList.isEmpty()) {
+            JHint("还没有定时任务。可让机枢每天备份相册、清缓存、抓数据。")
+        } else {
+            schedList.forEach { s ->
+                ScheduleRow(
+                    s = s,
+                    running = runningId == s.id,
+                    onRun = {
+                        runningId = s.id
+                        // 立即运行也挂前台服务：命令跑几十秒时切后台才不会被系统收走
+                        RunnerService.start(app.ctx, "定时任务：${s.name}")
+                        Thread {
+                            runCatching { ScheduleRunner.run(app.ctx, p, s) }
+                            RunnerService.stop(app.ctx)
+                            uiHandler.post {
+                                runningId = ""
+                                schedList = p.schedules
+                                logSchedId = s.id
+                            }
+                        }.start()
+                    },
+                    onLog = { logSchedId = s.id },
+                    onToggle = { on ->
+                        val u = s.copy(enabled = on)
+                        p.upsertSchedule(u)
+                        schedList = p.schedules
+                        if (on) Scheduler.apply(app.ctx, u) else Scheduler.cancel(app.ctx, s.id)
+                    },
+                    onEdit = { editSched = s },
+                )
+                JDivider()
+            }
+        }
+        JHint("定时跑 shell 命令，输出进日志并发通知。写 /sdcard 需开「用 root 执行」。")
+    }
+    JCard {
+        JCardTitle("已授权")
+        if (allowList.isEmpty()) {
+            JHint("没有永久授权。审批弹窗里点「总是允许」的操作会记在这里。")
+        } else {
+            /*
+             * 列表会长：逐字命令按原文哈希建 key，每授权一条新命令就多一行。
+             * 只在卡片里平铺会越堆越长、把整页设置顶得很长（实测截过 17 行还在涨）。
+             * 所以：只渲染前 20 条 + 每行可单独删除 —— 长列表能自己收着。
+             */
+            val shown = allowList.sorted().take(20)
+            val rest = allowList.size - shown.size
+            Text(
+                "共 ${allowList.size} 条",
+                color = TextDim,
+                fontSize = 11.sp,
+            )
+            shown.forEach { k ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        dev.jishu.agent.core.ApprovalPolicy.describeKey(k),
+                        color = TextSub,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+                    )
+                    TextButton(onClick = {
+                        p.removeAlwaysAllow(k)
+                        allowList = p.alwaysAllow
+                    }) {
+                        Text("删除", color = Danger, fontSize = 12.sp)
+                    }
+                }
+            }
+            if (rest > 0) {
+                Text("… 还有 $rest 条（用下面「清除全部」更省事）", color = TextDim, fontSize = 11.sp)
+            }
+            JDivider()
+            TextButton(onClick = { app.clearAlwaysAllow(); allowList = p.alwaysAllow }) {
+                Text("清除全部永久授权", color = Danger, fontSize = 12.5.sp)
+            }
+        }
+        JHint("「逐字命令」只在命令一字不差时才自动通过，改一个字符就会重新弹窗确认。逐字命令最多存 40 条，超出会自动淘汰最早的。")
+    }
+    }
+}
+
+/** 设置分区「perm」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun PermSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    granted: Int,
+    a11yOff: Boolean,
+    a11yScope: kotlinx.coroutines.CoroutineScope,
+    persist: () -> Unit,
+    permsState: MutableState<List<PermState>>,
+    rootOkState: MutableState<Boolean>,
+    busyKeyState: MutableState<String>,
+    permMsgState: MutableState<String>,
+    autoHealState: MutableState<Boolean>,
+    capsuleOnState: MutableState<Boolean>,
+    autoReturnState: MutableState<Boolean>,
+) {
+    val p = app.prefs
+    val ctx = LocalContext.current
+    var perms by permsState
+    var rootOk by rootOkState
+    var busyKey by busyKeyState
+    var permMsg by permMsgState
+    var autoHeal by autoHealState
+    var capsuleOn by capsuleOnState
+    var autoReturn by autoReturnState
+    SettingSection(
+        icon = Icons.Outlined.Security,
+        title = "权限",
+        tint = SectionTint.Data,
+        summary = if (a11yOff) "$granted/${perms.size} 项已开启 · 无障碍未开"
+                  else "$granted/${perms.size} 项已开启",
+        warn = a11yOff,
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "perm") "" else "perm" },
+    ) {
+        JCard {
+            JCardTitle("应用权限") {
+                // 一键全开：把还没开、且 root 能补的项一次性补齐，末了给一条汇总
+                if (rootOk) {
+                    TextButton(
+                        enabled = busyKey.isEmpty() && perms.any { !it.granted && Perms.rootSupportable(it.key) },
+                        onClick = {
+                            busyKey = "all"
+                            permMsg = ""
+                            a11yScope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    runCatching { Perms.enableAllViaRoot(ctx) }
+                                        .getOrElse { "失败：${it.message ?: it.javaClass.simpleName}" }
+                                }
+                                delay(1200)
+                                perms = Perms.snapshot(ctx)
+                                app.refreshA11y()
+                                permMsg = r
+                                busyKey = ""
+                            }
+                        },
+                    ) {
+                        Text(
+                            if (busyKey == "all") "开启中…" else "一键全开",
+                            color = AccentDeep,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+                // 刷新同时重探 root：用户可能刚从别的 root 管理器授权回来
+                TextButton(onClick = {
+                    perms = Perms.snapshot(ctx)
+                    a11yScope.launch {
+                        rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
+                    }
+                }) {
+                    Text("刷新", color = AccentDeep, fontSize = 13.sp)
+                }
+            }
+            JHint(
+                if (rootOk) "无障碍有 root 可一键开；其余点「去开启」，回来自动刷新。"
+                else "点「去开启」跳系统页，开完返回自动刷新。"
+            )
+            Spacer(Modifier.height(2.dp))
+            perms.forEach { ps ->
+                PermRow(
+                    ps = ps,
+                    busy = busyKey == ps.key,
+                    // 有 root 且该项 root 能写（日历是 dangerous 权限只能弹窗）：走一键
+                    onRootEnable = if (!ps.granted && rootOk && Perms.rootSupportable(ps.key)) {
+                        val key = ps.key
+                        val title = ps.title
+                        rootEnable@{
+                            if (busyKey.isNotEmpty()) return@rootEnable
+                            busyKey = key
+                            permMsg = ""
+                            a11yScope.launch {
+                                val r = withContext(Dispatchers.IO) {
+                                    runCatching { Perms.enableViaRoot(ctx, key) }
+                                        .getOrElse { "失败：${it.message ?: it.javaClass.simpleName}" }
+                                }
+                                // 系统绑定服务要几秒，等一下再读状态才算得准
+                                delay(1500)
+                                perms = Perms.snapshot(ctx)
+                                app.refreshA11y()
+                                permMsg = "$title：$r"
+                                busyKey = ""
+                            }
+                        }
+                    } else null,
+                    // 没有 root 时的「去开启」：日历是 dangerous 权限，弹窗比跳设置页直接
+                    onOpen = {
+                        if (ps.key == "calendar" && Perms.requestCalendar(ctx)) Unit
+                        else Perms.open(ctx, ps.key)
+                    },
+                )
+            }
+            if (permMsg.isNotBlank()) {
+                JHint(permMsg)
+            }
+            if (rootOk) {
+                JDivider()
+                JSwitchRow(
+                    title = "启动自动补写无障碍",
+                    subtitle = "覆盖安装后系统会摘掉服务，启动时用 root 静默补回来",
+                    checked = autoHeal,
+                    onChange = { autoHeal = it; persist() },
+                    accent = Accent,
+                )
+            }
+            JDivider()
+            // 悬浮胶囊：机枢不在前台时把「在干什么」贴在状态栏下方。
+            // ColorOS 流体云的卡片由系统 UMS 按 serviceId 下发、且需要 signature 权限，
+            // 第三方 App 注册不了；这里用自绘胶囊做同形替代，所以开关单独给出。
+            JSwitchRow(
+                title = "悬浮胶囊（离开机枢时显示进度）",
+                subtitle = if (Perms.overlayOn(ctx))
+                    "切到桌面或别的 App 时，顶部显示机枢正在做什么；点胶囊回到机枢"
+                else "需要先授予「悬浮窗」权限（上面权限列表里可开）",
+                checked = capsuleOn,
+                onChange = {
+                    capsuleOn = it
+                    p.capsuleEnabled = it
+                    dev.jishu.agent.core.CapsuleBus.enabled = it
+                },
+                accent = Accent,
+            )
+            JDivider()
+            // 自动返航：工具把界面带离机枢（启动别的 App、跳别的页）后，拿到结果就回对话页。
+            // 只认「机枢自己拉走界面」的动作；用户自己切走不会被硬抢回来。
+            JSwitchRow(
+                title = "干完活自动回到对话页",
+                subtitle = "启动别的 App 或跳到别的页面后，拿到结果立刻回对话页；整轮结束还在外面也回一次。" +
+                    "只对机枢自己拉走界面的动作生效，你手动切走不会被抢回来",
+                checked = autoReturn,
+                onChange = { autoReturn = it; p.autoReturnToChat = it },
+                accent = Accent,
+            )
+        }
+    }
+}
+
+/** 设置分区「backup」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun BackupSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+    backupMsg: String,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+) {
+    SettingSection(
+        icon = Icons.Outlined.Folder,
+        title = "备份",
+        tint = SectionTint.Data,
+        summary = "导出 / 导入会话与模型配置",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "backup") "" else "backup" },
+    ) {
+        JCard {
+            JCardTitle("会话备份") {}
+            JHint("导出全部会话与模型配置，可跨设备恢复；同名会话跳过不覆盖。")
+            // 备份里的 apiKey 是明文（BackupManager 导出时 sealKey=false）：
+            // 换来换机能直接恢复，代价是文件泄露即等于密钥公开，必须在按钮上方说清。
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "⚠ 备份文件里的模型 API Key 是明文：为了换机/重装能直接恢复，代价是文件一旦外泄密钥就等于公开。只存在自己的私有目录，别发群里、别传公开链接。",
+                color = Warn, fontSize = 11.sp, lineHeight = 16.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                JButton("导出备份", small = true, kind = JBtn.Secondary, onClick = {
+                    onExport()
+                })
+                Spacer(Modifier.width(10.dp))
+                JButton("导入备份", small = true, kind = JBtn.Secondary, onClick = {
+                    onImport()
+                })
+            }
+            if (backupMsg.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(backupMsg, fontSize = 13.sp, color = TextSub)
+            }
+        }
+    }
+}
+
+/** 设置分区「diag」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun DiagSettingsSection(
+    app: AppState,
+    expanded: Boolean,
+) {
+    SettingSection(
+        icon = Icons.Outlined.Description,
+        title = "运行与诊断",
+        tint = SectionTint.Core,
+        summary = "评测报告 · 原始日志",
+        expanded = expanded,
+        onToggle = { app.shell.settingsOpen = if (app.shell.settingsOpen == "diag") "" else "diag" },
+    ) {
+        JCard {
+            JCardTitle("评测报告")
+            JHint("统计工具成功率、平均轮次、缓存命中率、上下文压缩率，并附当前会话的任务完成情况。")
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                JButton("导出评测报告", small = true, kind = JBtn.Secondary, onClick = {
+                    app.exportEvalReport()
+                })
+                Spacer(Modifier.width(10.dp))
+                JButton("导出原始日志", small = true, kind = JBtn.Ghost, onClick = {
+                    app.exportEngineLog()
+                })
+            }
+            JHint("文件落在 /sdcard/Download/JiShu/，可用文件管理器直接取走。")
+        }
+    }
+}
+
+/** 设置分区「about」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+@Composable
+private fun AboutSettingsCard(
+    verName: String,
+    verCode: Long,
+    showChangelogState: MutableState<Boolean>,
+) {
+    var showChangelog by showChangelogState
+    JCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("枢", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Medium)
+            Column(Modifier.padding(start = 11.dp)) {
+                Text("机枢 JiShu", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    "端侧智能体 · v$verName" + if (verCode > 0) "($verCode)" else "",
+                    color = TextDim, fontSize = 11.sp,
+                )
+            }
+        }
+        JHint(
+            "一个跑在手机本地的智能体：能真的执行 shell（含 root）、读写文件、点屏幕、输入文字，" +
+                "也能在机内直接编译 APK。会话、密钥、文件都在本机，除了你自己配的模型 API 和 MCP 服务器，不经过任何第三方。"
+        )
+
+        // 作者与仓库：点了直接跳浏览器。以前这两项 App 里根本没有，
+        // 用户想反馈/看更新只能自己找地址。
+        Spacer(Modifier.height(2.dp))
+        AboutLinkRow("作者", AppMeta.AUTHOR, AppMeta.AUTHOR_URL)
+        AboutLinkRow("发布页", "最新版本与更新记录", AppMeta.RELEASES_URL)
+
+        // 在线更新与更新公告合成一个入口：点「在线更新」查 GitHub 最新发布，
+        // 有新版本时在同一个弹窗里既列这一版的变更（公告）又给下载按钮；
+        // 「更新公告」保留成旁边的纯文字入口，随时能重看本机这一版改了什么。
+        UpdateControl(
+            localCode = verCode,
+            verName = verName,
+            onShowChangelog = { showChangelog = true },
         )
     }
 }
