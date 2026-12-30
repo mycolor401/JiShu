@@ -275,7 +275,13 @@ dependencies {
     implementation 'androidx.compose.material:material-icons-extended'
     // COUI 2.3.0 (ColorOS 17 风格组件库) -- 编译验证分支
     implementation 'io.github.suqi8.coui.kmp:coui-ui:2.3.0'
-    implementation 'androidx.activity:activity-compose:1.8.1'
+    // 必须 >=1.12：COUI WindowDialog/WindowListPopup 内部无条件用
+    // NavigationBackHandler，它 checkNotNull(LocalNavigationEventDispatcherOwner)；
+    // owner 由 ComponentActivity/ComponentDialog（Compose Dialog 的宿主）实现并
+    // 写进 decorView 的 view-tree tag，这套是 activity 1.12 才有的。1.8.1 时
+    // owner 恒为 null，所有 COUI 弹窗/菜单一打开就 IllegalStateException 闪退
+    // （批3真机实证：编辑/添加弹窗、主页三点菜单全崩）。
+    implementation 'androidx.activity:activity-compose:1.12.4'
     implementation 'androidx.core:core-ktx:1.12.0'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.6.2'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.6.2'
