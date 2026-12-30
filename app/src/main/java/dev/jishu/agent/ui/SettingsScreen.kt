@@ -167,7 +167,7 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
         SettingsRowMeta("voice", Icons.Outlined.Mic, "语音", "语音输入 · 朗读 · 转写", JTint.Core),
         SettingsRowMeta(
             "auto", Icons.Outlined.Schedule, "自动化",
-            "${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", JTint.Core,
+            "简报 · 场景规则 · ${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", JTint.Core,
         ),
         SettingsRowMeta(
             "tool-ui", Icons.Outlined.TouchApp, "界面操作",
@@ -239,7 +239,7 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
             },
             JTint.Auto, warn = !p.imageCfg.ready && !p.videoCfg.ready,
         ),
-        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "评测报告 · 原始日志", JTint.Data),
+        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "设备 · 垃圾清理 · 评测报告 · 原始日志", JTint.Data),
         SettingsRowMeta(
             "about", Icons.Outlined.Star, "关于",
             "机枢 JiShu · v${host.verName}" + if (host.verCode > 0) "(${host.verCode})" else "",
@@ -272,7 +272,7 @@ private val settingsSearchIndex = listOf(
     "theme" to "主题 外观 颜色 配色 暗色 深色 夜间 玻璃 模糊 高光 圆角 字号 字体 大小 行距 代码字号",
     "notify" to "通知 提醒 中枢 后台 审批 完成提醒 团队提醒 铃 震动 锁屏",
     "voice" to "语音 朗读 输入 转写 麦克风 asr 识别 离线 引擎 tts",
-    "auto" to "自动化 定时任务 定时 计划 日程 schedule 闹钟",
+    "auto" to "自动化 定时任务 定时 计划 日程 schedule 闹钟 每日简报 简报 场景规则 规则 推送",
     "tool-ui" to "界面操作 无障碍 读屏 点控件 打字 虚拟屏 终端 工具与能力",
     "tool-script" to "脚本库 脚本 重放 点击流程 工具与能力",
     "tool-team" to "多 agent 团队 git 子 agent 派遣 分支 合并 工具与能力",
@@ -286,7 +286,7 @@ private val settingsSearchIndex = listOf(
     "perm" to "权限 无障碍 悬浮胶囊 悬浮 胶囊 自动回到对话页 日历 定位 通知权限 存储 所有文件 电池优化 后台运行",
     "backup" to "备份 导出 导入 恢复 迁移 还原",
     "media" to "生图 生视频 图片 视频 图像 绘图 画图 image video",
-    "diag" to "运行与诊断 诊断 评测 日志 排查 报告 调试 导出日志",
+    "diag" to "运行与诊断 诊断 评测 日志 排查 报告 调试 导出日志 设备 内存 电量 存储 垃圾清理 清理 缓存",
     "about" to "关于 版本 更新 作者 发布 公告 检查更新 更新日志",
 )
 
@@ -1561,6 +1561,9 @@ private fun AutoSettingsSection(
         }
         JHint("定时跑 shell 命令，输出进日志并发通知。写 /sdcard 需开「用 root 执行」。")
     }
+    // 原任务中枢「状态与自动化」二级页迁入：简报与场景规则和定时任务语义同属自动化
+    BriefingCard(app)
+    AutomationCard(app)
     JCard {
         JCardTitle("已授权")
         if (allowList.isEmpty()) {
@@ -1794,6 +1797,9 @@ private fun DiagSettingsSection(
     app: AppState,
 ) {
     SettingsSectionContent {
+        // 原任务中枢「状态与自动化」二级页迁入：设备状态与垃圾清理属运行诊断
+        DeviceCard(app)
+        JunkCleanCard(app)
         JCard {
             JCardTitle("评测报告")
             JHint("统计工具成功率、平均轮次、缓存命中率、上下文压缩率，并附当前会话的任务完成情况。")

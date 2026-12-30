@@ -1,7 +1,6 @@
 package dev.jishu.agent.ui
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
@@ -28,7 +26,6 @@ import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.RunCard
 import dev.jishu.agent.core.RunCenter
 import dev.jishu.agent.core.RunKind
-import dev.jishu.agent.store.SessionMeta
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -288,52 +285,6 @@ private fun TeamDoneHubCard(card: RunCard, app: AppState) {
         )
         CardHeadline(card.title, size = 15)
         Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
-    }
-}
-
-/** 空状态「开始」卡：仿输入框文案，点主体一键开新对话 */
-@Composable
-fun HubStartCard(app: AppState) {
-    JCard(onClick = { app.newSession(); app.shell.navIntent = NavIntent(Screen.Home) }) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "问点什么，或把活交给机枢…",
-                color = TextSub,
-                fontSize = 15.sp,
-                modifier = Modifier.weight(1f),
-            )
-            Text("→", color = Accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            JButton("新建对话", kind = JBtn.Secondary, small = true) {
-                app.newSession(); app.shell.navIntent = NavIntent(Screen.Home)
-            }
-            JButton("新建团队", kind = JBtn.Secondary, small = true) { app.openTeamBoard() }
-            JButton("定时任务", kind = JBtn.Ghost, small = true) {
-                app.shell.navIntent = NavIntent(Screen.Settings, "auto")
-            }
-        }
-    }
-}
-
-/** 置顶会话横向 chips：点一下进入对应会话 */
-@Composable
-fun PinnedSessionsRow(app: AppState, pinned: List<SessionMeta>) {
-    JCard {
-        JCardTitle("置顶会话") {
-            Text("${pinned.size} 个", color = TextDim, fontSize = 11.sp)
-        }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            pinned.forEach { m ->
-                JButton(
-                    m.title.ifBlank { "未命名会话" },
-                    kind = JBtn.Secondary, small = true,
-                ) { app.openSessionFromHub(m.id) }
-            }
-        }
     }
 }
 

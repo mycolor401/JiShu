@@ -320,7 +320,7 @@ fun JiShuApp(state: AppState) {
                     fun rank(s: Screen): Int = when (s) {
                         Screen.Home -> 0
                         Screen.Hub, Screen.Settings, Screen.Sessions -> 1
-                        is Screen.SettingsSection, is Screen.Review, Screen.HubStatus -> 2
+                        is Screen.SettingsSection, is Screen.Review -> 2
                         // 工具类页已并入管理中心一级之下：分区页二级，mcp:<id> 清单三级
                         is Screen.ToolsSection -> if (s.id.startsWith("mcp:")) 3 else 2
                         Screen.Tools -> 1
@@ -348,8 +348,7 @@ fun JiShuApp(state: AppState) {
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onOpenMemory = { nav.open(Screen.Editor("memory", "")) },
                     )
-                    Screen.Hub -> HubScreen(state, onOpenStatus = { nav.open(Screen.HubStatus) }, onBack = { nav.back() })
-                    Screen.HubStatus -> HubStatusScreen(state, onBack = { nav.back() })
+                    Screen.Hub -> HubScreen(state, onBack = { nav.back() })
                     // 管理中心一级（含原工具与能力 8 项 + 全部工具清单，中间层已取消）
                     Screen.Settings, Screen.Tools -> SettingsScreen(
                         state,

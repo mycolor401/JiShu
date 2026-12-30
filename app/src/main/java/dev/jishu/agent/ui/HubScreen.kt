@@ -2,20 +2,15 @@ package dev.jishu.agent.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,40 +27,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import dev.jishu.agent.core.NotifyBus
-import dev.jishu.agent.core.Schedule
-import dev.jishu.agent.core.TaskItem
-import dev.jishu.agent.core.Usage
-import dev.jishu.agent.core.UsageSnapshot
-import dev.jishu.agent.core.nextTriggerText
-import dev.jishu.agent.core.unfinishedTasks
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-/** 一条「会话 + 它的任务」：sid 用数据库主键，点行跳会话不靠标题反查（重名会跳错）。 */
-private data class SessionTask(val sid: Long, val sessionTitle: String, val task: TaskItem)
 
 /**
- * 中枢页：机枢的 mission control —— 「需要你 / 运行中 / 最近完成」三段，置顶优先。
+ * 中枢页：机枢的 mission control —— 只留「需要你 / 运行中 / 最近完成」三段。
  *
- * 替换旧「总览」页：旧页的每日简报 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理
- * 全部保留在二级页「状态与自动化」（底部入口行压栈打开），避免功能回退；
- * 用量与余额已统一在右侧面板显示，中枢不再重复。
+ * 空闲时一句话「一切安静」，忙时才是主场：多会话并行、多审批排队时
+ * 全 App 只有这里能跨会话总览处置。开始卡/置顶/刷新等与抽屉重复的
+ * 入口已删；每日简报/场景自动化迁管理中心「自动化」，设备/垃圾清理
+ * 迁「运行与诊断」，用量与余额在右侧面板。
  *
  * 数据流：状态驱动 —— 读取 AppState 的 Compose 状态（runningJobs / teamTasks /
  * approvalState / sessionMetas / recentFinishes），经纯函数 RunCenter.build 组装成卡片；
- * 不再做旧的 30 秒全量扫描轮询（状态与自动化页内才有自己的 30 秒轻量轮询）。
  * 秒级「已用时 / 剩余秒数」由本页一个独立秒针 tick 驱动，只影响中枢页自身重组。
  */
 @Composable
-fun HubScreen(app: AppState, onOpenStatus: () -> Unit = {}, onBack: (() -> Unit)? = null) {
+fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
-    // 进页刷一次：会话列表（置顶 / 标题）与团队任务（跨会话持久化）
+    // 进页刷一次：会话列表（标题）与团队任务（跨会话持久化）
     LaunchedEffect(Unit) {
         app.refreshSessions()
         app.refreshTeamTasks()
@@ -109,13 +89,6 @@ fun HubScreen(app: AppState, onOpenStatus: () -> Unit = {}, onBack: (() -> Unit)
                 .align(Alignment.TopStart)
                 .zIndex(1f)
                 .onSizeChanged { headerPx = it.height },
-            actions = {
-                JButton("刷新", kind = JBtn.Secondary, small = true) {
-                    app.refreshSessions()
-                    app.refreshTeamTasks()
-                    tick = System.currentTimeMillis()
-                }
-            },
         )
 
         LazyColumn(
@@ -135,10 +108,9 @@ fun HubScreen(app: AppState, onOpenStatus: () -> Unit = {}, onBack: (() -> Unit)
             val needsYou = snap.needsYou
             val running = snap.running
             val done = snap.done
-            val pinnedSessions = app.sessions().filter { it.pinned }
 
             if (needsYou.isEmpty() && running.isEmpty() && done.isEmpty()) {
-                item { HubStartCard(app) }
+                item { JHint("一切安静。没有需要你处置、运行中或刚完成的任务") }
             }
             if (needsYou.isNotEmpty()) {
                 item { HubSectionHeader("需要你", "${needsYou.size} 项", Danger) }
@@ -148,14 +120,10 @@ fun HubScreen(app: AppState, onOpenStatus: () -> Unit = {}, onBack: (() -> Unit)
                 item { HubSectionHeader("运行中", "${running.size} 个", AccentDeep) }
                 items(running, key = { it.key }) { card -> HubRunCard(card, app, tick) }
             }
-            if (pinnedSessions.isNotEmpty()) {
-                item { PinnedSessionsRow(app, pinnedSessions) }
-            }
             if (done.isNotEmpty()) {
                 item { HubSectionHeader("最近完成", "${done.size} 条", TextSub) }
                 itemsIndexed(done, key = { i, c -> c.key + "#" + i }) { _, card -> HubRunCard(card, app, tick) }
             }
-            item { HubStatusEntry(onOpenStatus) }
         }
     }
 }
@@ -179,166 +147,5 @@ private fun HubNotifyHintCard() {
             )
             Text("去开启 ›", color = AccentDeep, fontSize = 12.sp)
         }
-    }
-}
-
-/** 「状态与自动化」入口行：与管理中心一级同款分组卡，点进二级页（不再折叠裸行）。 */
-@Composable
-private fun HubStatusEntry(onOpenStatus: () -> Unit) {
-    JGroupCard(null) {
-        JEntryRow(
-            icon = Icons.Outlined.MonitorHeart,
-            title = "状态与自动化",
-            summary = "每日简报 / 进行中任务 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
-            tint = Accent,
-            showDivider = false,
-            onClick = onOpenStatus,
-        )
-    }
-}
-
-/** 状态与自动化二级页：旧总览全部卡片整页，顶栏+滚动与其它二级页同口径。 */
-@Composable
-fun HubStatusScreen(app: AppState, onBack: () -> Unit) {
-    Box(Modifier.fillMaxSize()) {
-        val density = LocalDensity.current
-        var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
-        JHeader(
-            title = "状态与自动化",
-            subtitle = "每日简报 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
-            subtitleColor = TextDim,
-            titleSize = 24.sp,
-            titleWeight = FontWeight.Normal,
-            titleEllipsize = true,
-            titleColor = TextMain,
-            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .zIndex(1f)
-                .onSizeChanged { headerPx = it.height },
-        )
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = 16.dp, end = 16.dp,
-                    top = with(density) { headerPx.toDp() } + 4.dp,
-                    bottom = 24.dp,
-                ),
-        ) {
-            HubStatusArea(app)
-        }
-    }
-}
-
-/**
- * 旧总览全部卡片（状态与自动化二级页内容）。
- *
- * 只在本页可见时组合，内部 30 秒轻量轮询随之启停；
- * 卡片本体（BriefingCard / AutomationCard / DeviceCard / JunkCleanCard）原样复用。
- * 余额与用量不在这里：已统一在右侧面板「账户余量 / 消耗洞察」显示。
- */
-@Composable
-private fun HubStatusArea(app: AppState) {
-    var tick by remember { mutableStateOf(0) }
-    var snap by remember { mutableStateOf(UsageSnapshot()) }
-    var allTasks by remember { mutableStateOf<List<SessionTask>>(emptyList()) }
-    var schedules by remember { mutableStateOf<List<Schedule>>(emptyList()) }
-    var notices by remember { mutableStateOf<List<NotifyBus.N>>(emptyList()) }
-
-    LaunchedEffect(tick) {
-        while (isActive) {
-            val sessions = app.sessions().take(30)
-            allTasks = withContext(Dispatchers.IO) {
-                runCatching {
-                    sessions.flatMap { meta ->
-                        app.repo.listTasks(meta.id).map { SessionTask(meta.id, meta.title, it) }
-                    }
-                }.getOrDefault(emptyList())
-            }
-            snap = Usage.snapshot(app.prefs)
-            schedules = app.prefs.schedules
-            notices = NotifyBus.recent(5).reversed()
-            delay(30_000)
-        }
-    }
-
-    val busySessions = app.busySessions()
-    val active = remember(allTasks) {
-        val unfinished = unfinishedTasks(allTasks.map { it.task })
-        unfinished.mapNotNull { t -> allTasks.firstOrNull { it.task.id == t.id } }
-    }
-    val enabledScheds = schedules.count { it.enabled }
-    val fmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
-    val idle = active.isEmpty() && busySessions.isEmpty()
-
-    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        /* ---- 每日简报（自带生成/定时推送/解读入口） ---- */
-        BriefingCard(app)
-
-        /* ---- 进行中任务 ---- */
-        JFlatSection(title = "进行中", trailing = {
-            JStatusChip(
-                if (idle) "空闲" else "${active.size} 个任务",
-                if (idle) JChipKind.Neutral else JChipKind.Ok,
-            )
-        }) {
-            if (active.isEmpty()) {
-                JHint(
-                    if (busySessions.isNotEmpty()) "有会话正在工作，但还没建任务清单"
-                    else "没有进行中的任务。去对话页给机枢派活",
-                )
-            } else {
-                active.take(5).forEach { st ->
-                    JNavRow(
-                        title = st.task.title,
-                        subtitle = "${st.sessionTitle} · ${st.task.statusText}",
-                        trailing = {
-                            Text(st.task.progressText, color = AccentDeep, fontSize = 12.sp)
-                        },
-                        onClick = { app.openSessionFromHub(st.sid) },
-                    )
-                }
-                if (active.size > 5) JHint("另有 ${active.size - 5} 个进行中任务")
-            }
-        }
-
-        /* ---- 场景自动化 ---- */
-        AutomationCard(app)
-
-        /* ---- 定时任务 ---- */
-        JFlatSection(title = "定时任务", trailing = {
-            JStatusChip("$enabledScheds 个启用")
-        }) {
-            if (schedules.isEmpty()) {
-                JHint("还没有定时任务。设置 → 自动化里添加，或直接跟机枢说「每天 8 点…」")
-            } else {
-                val now = System.currentTimeMillis()
-                schedules.sortedByDescending { it.enabled }.take(5).forEach { s ->
-                    JInfoRow(s.name, "${s.human()} · 下次：${nextTriggerText(s, now)}")
-                }
-                if (schedules.size > 5) JHint("另有 ${schedules.size - 5} 个，见设置 → 自动化")
-            }
-        }
-
-        /* ---- 最近通知 ---- */
-        JFlatSection(title = "最近通知", trailing = {
-            JStatusChip("${NotifyBus.size()} 条缓存")
-        }) {
-            if (notices.isEmpty()) {
-                JHint("暂无通知。开启通知读取权限后，这里显示最近几条")
-            } else {
-                notices.forEach { n ->
-                    JInfoRow("${n.app} · ${fmt.format(Date(n.ts))}", n.title.ifBlank { n.text })
-                }
-            }
-        }
-
-        /* ---- 设备状态 ---- */
-        DeviceCard(app)
-
-        /* ---- 垃圾清理 ---- */
-        JunkCleanCard(app)
     }
 }

@@ -31,10 +31,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 总览页的两张新卡：每日简报 + 场景自动化。
+ * 管理中心「自动化」分区的两张卡：每日简报 + 场景自动化
+ * （原任务中枢「状态与自动化」二级页迁入，与定时任务同页）。
  *
- * 单独成文件而不是塞进 OverviewScreen：这两张卡自带弹窗与编辑状态，
- * 混进总览页会让那个「纯展示」文件长出一倍。数据口径：
+ * 单独成文件：这两张卡自带弹窗与编辑状态。数据口径：
  *  - 简报文本读 files/briefing/latest.txt（BriefingRunner 落盘），生成是显式按钮或定时闹钟；
  *  - 规则存 prefs.autoRules，任何变更立刻 RuleEngine.apply 重挂闹钟。
  */
@@ -126,7 +126,7 @@ fun AutomationCard(app: AppState) {
 
     fun reload() { rules = app.prefs.autoRules }
 
-    JFlatSection(title = "自动化", trailing = {
+    JFlatSection(title = "场景自动化", trailing = {
         JButton("+ 新建", kind = JBtn.Secondary, small = true) { editing = AutoRule() }
     }) {
         if (rules.isEmpty()) {

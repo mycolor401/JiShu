@@ -11,8 +11,6 @@ import androidx.compose.runtime.setValue
 sealed interface Screen {
     data object Home : Screen
     data object Hub : Screen
-    /** 中枢二级页：状态与自动化（原中枢底部折叠区，改入口行压栈打开）。 */
-    data object HubStatus : Screen
     data object Settings : Screen
     data object Tools : Screen
     /** 全屏「会话管理」二级页（取代旧的会话弹窗） */
@@ -71,7 +69,6 @@ class AppNavigator {
         stack = when (val s = intent.screen) {
             Screen.Home -> listOf(Screen.Home)
             Screen.Hub -> listOf(Screen.Home, Screen.Hub)
-            Screen.HubStatus -> listOf(Screen.Home, Screen.Hub, Screen.HubStatus)
             Screen.Settings -> when (val sec = intent.section) {
                 null, "" -> listOf(Screen.Home, Screen.Settings)
                 // 旧「工具与能力」中间层已取消：section=tools 落管理中心一级（工具入口已并入）
