@@ -634,8 +634,9 @@ internal fun MessageRow(
                         }
                     }
                 }
-                // 底部一行：图标左、时间右，基线对齐；放不下时时间折到第二行左对齐（MsgFooterRow）
-                MsgFooterRow(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+                // 用户气泡右对齐，页脚整组（图标+时间）贴气泡右端，不能复用助手
+                // 的图标贴左布局——否则图标孤悬屏幕左缘、与气泡脱节（真机截图）。
+                MsgFooterRow(Modifier.fillMaxWidth(), alignEnd = true) {
                     MsgIcons(
                         onCopy = onCopy?.let { c -> { c(m.text) } },
                         onEdit = onEdit,
@@ -879,6 +880,8 @@ internal fun PendingBubble(
 @Composable
 internal fun MsgFooterRow(
     modifier: Modifier = Modifier,
+    /** 用户消息：图标+时间整组贴右（气泡右对齐）；助手默认图标左、统计右分置两端 */
+    alignEnd: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     Layout(content = content, modifier = modifier.padding(top = 4.dp)) { measurables, constraints ->
@@ -888,20 +891,28 @@ internal fun MsgFooterRow(
         val placeables = measurables.map { it.measure(Constraints(maxWidth = maxW)) }
         if (placeables.size < 2) {
             val p = placeables.firstOrNull()
-            layout(maxW, p?.height ?: 0) { p?.placeRelative(0, 0) }
+            layout(maxW, p?.height ?: 0) {
+                if (p != null) p.placeRelative(if (alignEnd) maxW - p.width else 0, 0)
+            }
         } else {
             val icons = placeables[0]
             val stamp = placeables[1]
             if (icons.width + gap + stamp.width <= maxW) {
                 val h = maxOf(icons.height, stamp.height)
                 layout(maxW, h) {
-                    icons.placeRelative(0, (h - icons.height) / 2)
-                    stamp.placeRelative(maxW - stamp.width, (h - stamp.height) / 2)
+                    if (alignEnd) {
+                        val groupW = icons.width + gap + stamp.width
+                        icons.placeRelative(maxW - groupW, (h - icons.height) / 2)
+                        stamp.placeRelative(maxW - stamp.width, (h - stamp.height) / 2)
+                    } else {
+                        icons.placeRelative(0, (h - icons.height) / 2)
+                        stamp.placeRelative(maxW - stamp.width, (h - stamp.height) / 2)
+                    }
                 }
             } else {
                 layout(maxW, icons.height + stamp.height) {
-                    icons.placeRelative(0, 0)
-                    stamp.placeRelative(0, icons.height)
+                    icons.placeRelative(if (alignEnd) maxW - icons.width else 0, 0)
+                    stamp.placeRelative(if (alignEnd) maxW - stamp.width else 0, icons.height)
                 }
             }
         }
