@@ -44,6 +44,11 @@ import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.basic.CardListGroup
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.preference.PreferenceCategory
+import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ThemeController
 
@@ -192,6 +197,24 @@ fun CouiProbeScreen() {
                         ),
                     )
                     check(probeEntry.toString().isNotEmpty())
+                    // 批4 Preference 范式探针：验证 coui-preference 2.3.0 签名
+                    PreferenceCategory(title = "probe")
+                    Card {
+                        CardListGroup {
+                            item {
+                                SwitchPreference(
+                                    title = "probe", summary = "probe",
+                                    checked = true, onCheckedChange = {},
+                                )
+                            }
+                            item {
+                                ArrowPreference(
+                                    title = "probe", summary = "probe",
+                                    onClick = {},
+                                )
+                            }
+                        }
+                    }
                     OverlayDialog(
                         title = "probe",
                         summary = "probe",

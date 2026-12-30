@@ -35,9 +35,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -73,7 +73,6 @@ import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.IconButton
-import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.SwitchDefaults
 import io.github.suqi8.coui.kmp.basic.InputField
 import io.github.suqi8.coui.kmp.basic.TextField
@@ -81,6 +80,8 @@ import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.DpSize
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.ThemeController
@@ -613,8 +614,9 @@ fun JIconButton(
  * 54dp 框上半部、下方留空（真机实证）。
  * editor=true 是编辑器型大框（固定 height / heightIn(min=大)）：COUI
  * TextField 内容天生垂直居中且无对齐参数，340dp 框里一行字悬在正中
- * （真机实证）。改外框自绘描边、内层 None 模式顶对齐贴合内容，
- * 内容超框高时内层自己滚动。editor 时 modifier 的高度约束作用于
+ * （真机实证）。改外框自绘描边、内层 BasicTextField 顶对齐，
+ * 内容超框高时内层自己滚动（COUI None 模式内层真机空白，已弃）。
+ * editor 时 modifier 的高度约束作用于
  * 编辑框本体（label 在框外，不占框高）。
  */
 @Composable
@@ -656,13 +658,34 @@ fun JInput(
                 ),
             contentAlignment = Alignment.TopStart,
         ) {
-            JInput(
-                value = value, onChange = onChange, placeholder = placeholder,
-                singleLine = false, maxLines = maxLines, minLines = minLines,
-                textStyle = textStyle, keyboardOptions = keyboardOptions,
+            // 内层不用 COUI TextField None 模式：真机实证它在固定高框里
+            // 内容不显示（提示词层编辑打开空白，批3后回归）。编辑器是
+            // 长文本场景，foundation BasicTextField 顶对齐+内滚动行为确定。
+            BasicTextField(
+                value = value,
+                onValueChange = onChange,
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .onFocusChanged { focused = it.isFocused },
+                enabled = enabled,
+                textStyle = textStyle.copy(
+                    color = if (textStyle.color == Color.Unspecified) TextMain else textStyle.color,
+                    lineHeight = if (textStyle.lineHeight == androidx.compose.ui.unit.TextUnit.Unspecified &&
+                        textStyle.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified
+                    ) (textStyle.fontSize.value * 1.4f).sp else textStyle.lineHeight,
+                ),
+                keyboardOptions = keyboardOptions,
                 visualTransformation = visualTransformation,
-                mode = TextFieldMode.None, enabled = enabled, isError = isError,
-                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+                cursorBrush = SolidColor(Accent),
+                decorationBox = { inner ->
+                    Box {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                            Text(placeholder, color = TextDim, fontSize = textStyle.fontSize)
+                        }
+                        inner()
+                    }
+                },
             )
         }
     } else if (label.isEmpty()) {
@@ -924,31 +947,23 @@ fun JSwitchRow(
     onChange: (Boolean) -> Unit,
     accent: Color = Accent,
 ) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            if (title.isNotEmpty()) {
-                Text(title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal)
-            }
-            if (subtitle != null) {
-                ExpandableDesc(
-                    subtitle,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.switchColors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = accent,
-                uncheckedThumbColor = Color.White,
-                uncheckedTrackColor = Track,
-            ),
-        )
-    }
+    // COUI 批4：内部换 SwitchPreference（整行可点、开关拖拽跟手），签名不变。
+    // insideMargin 横向清零：行都在 JCard/页面 padding 内，COUI 默认 16dp 会双重缩进；
+    // 纵向 12dp 与原自研行高对齐。长说明由 summary 全文展示（原 ExpandableDesc
+    // 折叠展开不再有，信息不丢、行变高）。
+    SwitchPreference(
+        title = title,
+        summary = subtitle,
+        checked = checked,
+        onCheckedChange = onChange,
+        insideMargin = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+        switchColors = SwitchDefaults.switchColors(
+            checkedThumbColor = Color.White,
+            checkedTrackColor = accent,
+            uncheckedThumbColor = Color.White,
+            uncheckedTrackColor = Track,
+        ),
+    )
 }
 
 @Composable
@@ -1006,40 +1021,17 @@ fun JNavRow(
     trailing: @Composable (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
-            .padding(vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                color = if (enabled) TextMain else TextDim,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                ExpandableDesc(
-                    subtitle,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
-        }
-        if (trailing != null) {
-            Box(Modifier.padding(start = 10.dp)) { trailing() }
-        } else if (enabled) {
-            Icon(
-                Icons.Filled.ChevronRight,
-                null,
-                tint = TextDim,
-                modifier = Modifier.padding(start = 6.dp).size(18.dp),
-            )
-        }
-    }
+    // COUI 批4：内部换 ArrowPreference（自带右箭头/按压层），签名不变。
+    // trailing 自定义尾件走 endActions（箭头仍在；现无 trailing 调用点）；
+    // insideMargin 同 JSwitchRow 口径。
+    ArrowPreference(
+        title = title,
+        summary = subtitle?.takeIf { it.isNotBlank() },
+        enabled = enabled,
+        onClick = if (enabled) onClick else null,
+        insideMargin = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
+        endActions = { trailing?.invoke() },
+    )
 }
 
 /** 说明行：只描述事实，不可点。标题比可点行淡一档，避免看起来像按钮。 */

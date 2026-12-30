@@ -116,12 +116,17 @@ object PromptAssets {
         }.getOrNull()
     }
 
-    fun write(ctx: Context, layer: String, text: String): Boolean = runCatching {
-        val f = File(dir(ctx), "$layer.md")
-        f.parentFile?.mkdirs()
-        f.writeText(text)
-        true
-    }.getOrNull() ?: false
+    fun write(ctx: Context, layer: String, text: String): Boolean {
+        // 空内容不落盘：编辑框显示异常时点保存不能把整层提示词冲掉，
+        // 想停用某层走开关，想回默认走 reset。
+        if (text.isBlank()) return false
+        return runCatching {
+            val f = File(dir(ctx), "$layer.md")
+            f.parentFile?.mkdirs()
+            f.writeText(text)
+            true
+        }.getOrNull() ?: false
+    }
 
     /** 删私有文件 → 之后 read 回落 assets 默认。 */
     fun reset(ctx: Context, layer: String) {

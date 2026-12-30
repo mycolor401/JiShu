@@ -3201,7 +3201,7 @@ private fun PromptLayersSection(app: AppState) {
                 )
             },
             confirmButton = {
-                JDialogTextButton(onClick = {
+                JDialogTextButton(enabled = editText.isNotBlank(), onClick = {
                     PromptAssets.write(ctx, name, editText)
                     layers = PromptAssets.list(ctx)
                     editing = null
