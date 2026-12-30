@@ -1,27 +1,10 @@
 package dev.jishu.agent.ui
 
 import androidx.compose.ui.draw.drawBehind
-import android.content.Intent
-import android.content.Context
-import android.webkit.MimeTypeMap
-import androidx.core.content.FileProvider
-import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -33,8 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -42,169 +23,61 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Code
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
-import android.graphics.Rect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.Attachment
 import dev.jishu.agent.core.formatCost
 import dev.jishu.agent.core.formatTokens
-import java.util.Locale
-import dev.jishu.agent.core.Attachments
 import dev.jishu.agent.core.Images
-import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.QuickCommand
-import dev.jishu.agent.core.Role
-import dev.jishu.agent.core.StepState
-import dev.jishu.agent.core.TaskItem
-import dev.jishu.agent.core.TaskLogic
-import dev.jishu.agent.core.clipForRender
-import dev.jishu.agent.core.formatCharCount
-import dev.jishu.agent.core.formatThoughtMs
-import dev.jishu.agent.core.formatToolMs
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.BrokenImage
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.runtime.key
-import android.graphics.Bitmap
-
-/** 列表末尾的「继续」按钮：发一条极简指令，让模型接着上一轮往下做。 */
-
-/** 顶部可点小 chip：文字，点开弹选框（不再显示下拉小箭头）。 */
-@Composable
-/**
- * 标题行上的可点 chip。
- *
- * @param modifier 由调用方传 `Modifier.weight(1f, fill = false)`：
- *   绑了子模型后模型 chip 文案变成「buddy · qwenwork/…」这类长串，
- *   原先只有 widthIn(max=130.dp) 而没有 weight，两个 chip 一起把行内剩余空间吃光，
- *   标题「对话」被压成竖排两行（实测截图）。weight + fill=false 的语义是
- *   「最多可以占这么多，但内容短时不撑满」，长文案时按权重分配并 Ellipsis 截断。
- */
-internal fun SwitchChip(
-    label: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        shape = RoundedCornerShape(9.dp),
-        color = CardAlt,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-        // 标题行里位置有限：模型名过长时截断，不挤压右侧的余额 / 会话按钮
-        modifier = modifier.widthIn(max = 130.dp).clip(RoundedCornerShape(9.dp)).clickable(onClick = onClick),
-    ) {
-        Text(
-            label,
-            color = TextSub,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
-    }
-}
 
 /**
  * 输入框内的参数入口：只有文字，没有背景、描边和下拉小箭头。
  *
- * 与 [SwitchChip] 的区别就在这——chip 是「独立控件」的画法（底色 + 边框），
- * 适合放在顶栏那种灰底上；放进白色输入胶囊里再套一层浅灰底，
+ * 这里不套 chip 的「独立控件」画法（底色 + 边框，那适合放在顶栏灰底上）；
+ * 放进白色输入胶囊里再套一层浅灰底，
  * 就成了「白块里嵌灰块」，视觉上割裂。这里靠文字色表达可点，
  * 点击热区仍然有约 27dp 高；外层 widthIn 限制最大宽度，长模型名单行省略。
  * 按用户要求去掉尾部「▾」箭头后，不再需要拆出箭头 Text 的权重分配，
@@ -228,22 +101,6 @@ internal fun ParamText(
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 8.dp),
     )
-}
-
-/** 把一段文本交给系统分享面板（只分享，不往输入框里塞）。 */
-internal fun shareOut(ctx: android.content.Context, text: String) {
-    if (text.isBlank()) return
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(android.content.Intent.EXTRA_TEXT, text)
-    }
-    runCatching {
-        ctx.startActivity(
-            android.content.Intent.createChooser(send, "分享到").apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
-    }
 }
 
 /* ---------------- 输入区 ---------------- */
@@ -1008,42 +865,3 @@ internal fun AttachOption(
         }
     }
 }
-
-/* ---------------- 加载骨架 ---------------- */
-
-/** 待发队列里的一条：点文字取回输入框继续编辑，点 × 移除。 */
-@Composable
-internal fun PendingChip(
-    p: AppState.PendingMsg,
-    onEdit: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    Surface(
-        color = CardAlt,
-        shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-    ) {
-        Row(
-            Modifier.padding(start = 10.dp, end = 5.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(Modifier.size(6.dp).clip(CircleShape).background(Accent))
-            Spacer(Modifier.width(6.dp))
-            Text(
-                p.text,
-                color = TextMain,
-                fontSize = 13.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 150.dp).clickable { onEdit() },
-            )
-            Icon(
-                Icons.Filled.Close,
-                contentDescription = "移除待发",
-                tint = TextDim,
-                modifier = Modifier.size(20.dp).clip(CircleShape).clickable { onRemove() }.padding(3.dp),
-            )
-        }
-    }
-}
-

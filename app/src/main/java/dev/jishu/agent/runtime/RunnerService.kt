@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import dev.jishu.agent.MainActivity
 import dev.jishu.agent.core.Prefs
@@ -25,6 +27,19 @@ import dev.jishu.agent.core.Prefs
 class RunnerService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+
+    /**
+     * wakelock 续期：acquire 带 30 分钟超时只拿一次的话，超过 30 分钟的长任务
+     * 后半程就裸奔了。服务活着就说明还有活（任务结束会 stop），到期前续上；
+     * onDestroy 摘掉回调并释放，不会留尾巴。
+     */
+    private val renewHandler = Handler(Looper.getMainLooper())
+    private val renewWakeLock = object : Runnable {
+        override fun run() {
+            runCatching { wakeLock?.acquire(WAKELOCK_MS) }
+            renewHandler.postDelayed(this, WAKELOCK_RENEW_MS)
+        }
+    }
 
     /** 正在执行的定时任务数；归零且没人要求保活时才停服务 */
     private val pendingSchedules = java.util.concurrent.atomic.AtomicInteger(0)
@@ -89,10 +104,17 @@ class RunnerService : Service() {
                 acquire(WAKELOCK_MS)
             }
         }
+        renewHandler.postDelayed(renewWakeLock, WAKELOCK_RENEW_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val text = intent?.getStringExtra("text")?.takeIf { it.isNotBlank() }
+        // intent 为 null = 进程被杀后系统 sticky 重启：原来的任务/线程都随进程没了，
+        // 这里没有任何活可保，立刻自停，别挂着通知和 wakelock 当僵尸。
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val text = intent.getStringExtra("text")?.takeIf { it.isNotBlank() }
         if (text != null) updateNotification("机枢正在执行任务", text)
 
         // 定时任务也走这里：广播只有 10 秒预算，命令稍长就会被系统掐断，
@@ -110,11 +132,13 @@ class RunnerService : Service() {
         } else if (intent?.action == ACTION_BRIEFING) {
             pendingSchedules.incrementAndGet()
             runGenericAsync("每日简报") { BriefingRunner.generate(applicationContext, notifyUser = true) }
-        } else {
-            // 没有 action 的启动 = 外部要求保活（智能体正在跑长任务）
+        } else if (intent.action == null) {
+            // 没有 action 的启动 = 外部要求保活（智能体正在跑长任务）；
+            // 未知 action 不算保活请求，别把闩锁误打开
             keepAlive = true
         }
-        return START_STICKY
+        // 不 sticky：被杀后重启也恢复不了已死的任务，只会留僵尸服务
+        return START_NOT_STICKY
     }
 
     private fun updateNotification(title: String, text: String) {
@@ -176,6 +200,7 @@ class RunnerService : Service() {
         keepAlive = false
         // 摘掉通知监听，否则服务重启后会挂两份
         runCatching { dev.jishu.agent.core.CapsuleBus.removeListener(notifier) }
+        renewHandler.removeCallbacks(renewWakeLock)
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
         wakeLock = null
         runCatching { stopForeground(true) }
@@ -222,6 +247,8 @@ class RunnerService : Service() {
         private const val CHANNEL = "jishu_run"
         private const val NOTI_ID = 1001
         private const val WAKELOCK_MS = 30L * 60 * 1000
+        /** 提前 5 分钟续期，留出主线程忙时的余量 */
+        private const val WAKELOCK_RENEW_MS = 25L * 60 * 1000
 
         @Volatile
         var active: Boolean = false
@@ -272,6 +299,9 @@ class RunnerService : Service() {
          */
         fun stop(ctx: Context) {
             val inst = instance
+            // 先清保活闩锁再判断：还有定时任务时靠它收尾时 stopSelf，
+            // 闩锁不清的话它永远以为有人保活，服务就再也停不下来。
+            inst?.keepAlive = false
             if (inst != null && inst.pendingSchedules.get() > 0) return
             runCatching { ctx.stopService(Intent(ctx, RunnerService::class.java)) }
         }

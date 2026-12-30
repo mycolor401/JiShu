@@ -602,13 +602,27 @@ class ChatState(
         job?.cancel()
         clearReturnState(cur)
         AskBus.abort()          // 正在等用户回答的 ask_user 也要放行，否则协程挂到超时
+        // 先摘登记再收尾，收尾必须在这里同步做完：摘掉之后 launchTurn 的 finally
+        // 身份检查（runningJobs[sid] === self）必然失败，它那份收尾（finishRound /
+        // RunnerService.stop / CapsuleBus.end）不会再跑。旧写法只摘登记不收尾，
+        // 胶囊继续计时、前台服务通知与 wakelock 一直挂到下一个回合，
+        // clockJob 还以 1Hz 空转。也不改成「保留登记等 finally 收尾」：
+        // finally 会再记一条 ok 的完成记录、可能发完成通知甚至自动朗读，
+        // 与这里「已手动停止」的语义冲突。同步收尾还有个好处：旧协程若卡在
+        // 不响应取消的工具里，胶囊与服务也不用等它。
         runningJobs.remove(cur)
-        turn.busy = false
-        turn.runningTool = ""
+        // finishRound 是回合的统一收尾：busy/工具/进度复位 + stopClock 停 1Hz 时钟。
+        // 它不清 runningToolArgs 与 turnLimitHit，这两个仍手动清。
+        turn.finishRound()
         turn.runningToolArgs = ""
-        turn.runningToolCount = 0
-        turn.stepPaused = false
         turn.turnLimitHit = false
+        // 全局资源只在「确实停掉了一个回合、且全机再没有回合在跑」时收：
+        // wasRunning 为假时胶囊/服务可能属于别的活（如生图），不能顺手关掉；
+        // 还有别的会话在跑时同理，留给那个回合的 finally 收。
+        if (wasRunning && runningJobs.isEmpty()) {
+            RunnerService.stop(ctx)
+            dev.jishu.agent.core.CapsuleBus.end()
+        }
         clearApproval()
         // 用户明确喊停了，排队中的消息一并作废——否则续跑逻辑会把它们重新拉起来，
         // 出现「我明明按了停止，它却还在跑」的灵异现象。

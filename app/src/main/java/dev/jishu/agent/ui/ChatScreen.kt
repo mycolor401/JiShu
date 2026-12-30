@@ -1,14 +1,9 @@
 package dev.jishu.agent.ui
 
-import android.content.Intent
-import android.content.Context
-import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.infiniteRepeatable
@@ -17,82 +12,50 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.ui.focus.FocusManager
-import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Menu
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -106,7 +69,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -114,16 +76,11 @@ import androidx.compose.runtime.withFrameNanos
 import android.graphics.Rect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -131,55 +88,21 @@ import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.Attachment
 import dev.jishu.agent.core.isBindingDangling
-import java.util.Locale
 import dev.jishu.agent.core.Attachments
-import dev.jishu.agent.core.Images
-import dev.jishu.agent.core.Risk
-import dev.jishu.agent.core.QuickCommand
-import dev.jishu.agent.core.Role
-import dev.jishu.agent.core.StepState
 import dev.jishu.agent.core.Thinking
-import dev.jishu.agent.core.TaskItem
-import dev.jishu.agent.core.TaskLogic
 import dev.jishu.agent.core.decodeSessionBinding
-import dev.jishu.agent.core.clipForRender
-import dev.jishu.agent.core.formatCharCount
 import dev.jishu.agent.core.formatElapsed
-import dev.jishu.agent.core.formatThoughtMs
-import dev.jishu.agent.core.formatToolMs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.BrokenImage
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.key
-import android.graphics.Bitmap
 import dev.jishu.agent.ui.voice.VoiceBar
 import dev.jishu.agent.ui.voice.rememberVoiceInput
 
@@ -617,6 +540,19 @@ fun ChatScreen(
         }
     }
 
+    // ChatActions 必须 remember：LocalChatActions 是 staticCompositionLocal，
+    // 实例一换整棵子树失效重组。之前每帧新建，打字停手 250ms 回写触发
+    // ChatScreen 重组时，整页连同整棵消息列表跟着重组一遍。
+    // lambda 只捕获 state（引用稳定）；speakingText 是唯一会变的值，
+    // 做 key 保证朗读态变化时换新实例、不 stale。
+    val chatActions = remember(state, state.speakingText) {
+        ChatActions(
+            onSpeak = { t -> state.toggleSpeak(t) },
+            speakingText = state.speakingText,
+            onOpenDoc = { t, i -> state.openDocReader(t, i) },
+        )
+    }
+
     androidx.compose.runtime.CompositionLocalProvider(
         LocalReasoningTranslator provides translator,
         // 键盘开着时选区容器不许抢焦点（保键盘）；键盘没开时让它拿焦点换回原生拖动手柄
@@ -626,11 +562,7 @@ fun ChatScreen(
         // 关掉「焦点把内容滚进视口」：没键盘时长按，列表会跳一下就是这个引起的
         LocalBringIntoViewSpec provides NoScrollIntoSight,
         // 消息操作（朗读 / 全屏阅读）下发给深层 MessageRow，避免逐层加参数
-        LocalChatActions provides ChatActions(
-            onSpeak = { t -> state.toggleSpeak(t) },
-            speakingText = state.speakingText,
-            onOpenDoc = { t, i -> state.openDocReader(t, i) },
-        ),
+        LocalChatActions provides chatActions,
     ) {
     Box(Modifier.fillMaxSize()) {
     // 对话页顶栏玻璃（独立开关）：开 = 顶栏+任务面板浮到 Box 层，消息从下面滚过；
@@ -1222,7 +1154,8 @@ fun ChatScreen(
             containerColor = Card,
             shape = CardShape,
             title = {
-                Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // 文件名全显不省略（用户硬规则）：长名折行，不许 Ellipsis 裁掉
+                Text(f.name, fontSize = 15.sp)
             },
             text = {
                 Box(Modifier.heightIn(max = 420.dp)) {

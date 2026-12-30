@@ -87,7 +87,12 @@ object CapsuleOverlay : CapsuleBus.Listener {
         override fun onDisplayRemoved(displayId: Int) = Unit
         override fun onDisplayChanged(displayId: Int) {
             if (displayId != overlayDisplayId) return
-            main.post { if (root?.parent != null && refreshScreen() && shouldShow()) relayoutNow() }
+            // 隐藏时也要刷新几何：旋转/折叠多半发生在胶囊不在屏上时，
+            // 只在可见时刷新，下次 show() 会拿旧 screen 尺寸/挖孔排版。
+            main.post {
+                val changed = refreshScreen()
+                if (changed && root?.parent != null && shouldShow()) relayoutNow()
+            }
         }
     }
 
@@ -376,6 +381,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
         val c = ctx ?: return
         if (wm == null) return
         if (!canDraw()) return
+        // 重新上屏前对齐一次几何，兜住隐藏期间漏掉的旋转/折叠事件；
+        // 已在屏上时不刷（状态回调很密，refreshScreen 要读 metrics）。
+        if (root?.parent == null) refreshScreen()
 
         val v = root ?: build(c).also { root = it }
 
@@ -657,6 +665,9 @@ object CapsuleOverlay : CapsuleBus.Listener {
         // 视图的 context 与目标 WindowManager 必须同源：换宿主就整棵树重建，
         // 把一个 A 上下文 inflate 的 View 塞进 B 上下文的 WM 属于越界行为。
         root = null
+        // stepRows 指向旧树的行：不清的话 build() 往后追加新行，
+        // renderSteps 按下标写进已脱离窗口的旧行，新卡片步骤流永远空白。
+        stepRows.clear()
         boxGeometry = null
         lastTitle = ""
         lastDetail = ""
@@ -1001,6 +1012,10 @@ object CapsuleOverlay : CapsuleBus.Listener {
         applyBox(measureTarget(c))
     }
 
+    /** 已挂的 touch region 监听与其 observer：重挂窗口时先摘旧的，只增不减会叠一串重复计算 */
+    private var touchRegionObserver: android.view.ViewTreeObserver? = null
+    private var touchRegionListener: Any? = null
+
     /**
      * 把触摸区域收紧到圆角轮廓，并把挖孔矩形挖穿（让手指在镜头处落回系统）。
      *
@@ -1011,6 +1026,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
     private fun installTouchRegion(v: View) {
         runCatching {
             val observer = v.viewTreeObserver
+            if (observer === touchRegionObserver && touchRegionListener != null) return@runCatching
             val listenerType = Class.forName("android.view.ViewTreeObserver\$OnComputeInternalInsetsListener")
             val infoType = Class.forName("android.view.ViewTreeObserver\$InternalInsetsInfo")
             val regionField = infoType.getField("touchableRegion")
@@ -1051,7 +1067,18 @@ object CapsuleOverlay : CapsuleBus.Listener {
                     else -> null
                 }
             }
+            // 换了 observer（重挂窗口/换宿主）先把旧监听摘掉，再挂新的
+            val oldObserver = touchRegionObserver
+            val oldListener = touchRegionListener
+            if (oldObserver != null && oldListener != null) {
+                runCatching {
+                    oldObserver.javaClass.getMethod("removeOnComputeInternalInsetsListener", listenerType)
+                        .invoke(oldObserver, oldListener)
+                }
+            }
             observer.javaClass.getMethod("addOnComputeInternalInsetsListener", listenerType).invoke(observer, listener)
+            touchRegionObserver = observer
+            touchRegionListener = listener
         }.onFailure { Safe.warn("capsule.input.region.fallback", it) }
     }
 
@@ -1369,6 +1396,7 @@ object CapsuleOverlay : CapsuleBus.Listener {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(c, 10), 0, 0)
         }
+        stepRows.clear()
         for (i in 0 until MAX_VISIBLE_STEPS) {
             val row = buildStepRow(c)
             stepRows.add(row)

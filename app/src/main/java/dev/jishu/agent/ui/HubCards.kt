@@ -2,13 +2,11 @@ package dev.jishu.agent.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
@@ -112,7 +110,12 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
                 color = AccentDeep,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.clickable { app.openSessionFromHub(card.sessionId) },
+                // 裸字热区原本只有字高约 16dp，太难点：padding 把热区撑到约 32dp 高
+                // （左对齐不动，只向右/上下扩），clip 让涟漪带圆角不露方角
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { app.openSessionFromHub(card.sessionId) }
+                    .padding(vertical = 8.dp, end = 12.dp),
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1725,9 +1725,10 @@ private fun PermSettingsSection(
             // 第三方 App 注册不了；这里用自绘胶囊做同形替代，所以开关单独给出。
             JSwitchRow(
                 title = "悬浮胶囊（离开机枢时显示进度）",
-                subtitle = if (Perms.overlayOn(ctx))
-                    "切到桌面或别的 App 时，顶部显示机枢正在做什么；点胶囊回到机枢"
-                else "需要先授予「悬浮窗」权限（上面权限列表里可开）",
+                // 无障碍连着时走 accessibility overlay，不需要悬浮窗权限，别误报
+                subtitle = if (Perms.overlayOn(ctx) || dev.jishu.agent.gui.A11yService.instance != null)
+                    "切到桌面或别的 App 时，顶部显示机枢正在做什么；点按切换圆点/胶囊/卡片，长按拖动，卡片里可回到机枢"
+                else "需要先授予「悬浮窗」权限或开启无障碍（上面权限列表里可开）",
                 checked = capsuleOn,
                 onChange = {
                     capsuleOn = it

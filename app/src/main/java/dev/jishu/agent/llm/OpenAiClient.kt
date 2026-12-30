@@ -9,10 +9,11 @@ import dev.jishu.agent.core.Thinking
 import dev.jishu.agent.core.ToolCall
 import dev.jishu.agent.core.ToolSpec
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
@@ -142,11 +143,17 @@ class OpenAiClient(private val prefs: Prefs) {
         // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
         val prof = profile ?: prefs.activeProfile
         // 多协议分流：默认 OpenAI Chat Completions；Anthropic Messages 请求/响应格式不同，走独立路径。
+        // 出口统一加无限缓冲：三协议内部都是 callbackFlow + trySend，默认缓冲只有 64，
+        // 突发增量或主线程卡顿时 trySend 会静默丢弃——Delta 丢了正文缺字，
+        // Finished 丢了 tool_calls 被静默截断。buffer 必须排在 flowOn 之前：
+        // 这样抽水协程跑在 IO 线程上，主线程再卡也能把增量搬进无限队列；
+        // 排在 flowOn 之后抽水协程跟收集者在主线程，主线程卡住照样丢。
+        // 队列总量以一轮回答长度为界（Finished 本就含全文），不会无界膨胀。
         return when (prof.apiType) {
             "anthropic" -> streamAnthropic(prof, messages, tools, onDegrade)
             "responses" -> streamResponses(prof, messages, tools, onDegrade)
             else -> streamOpenAi(prof, messages, tools, onDegrade)
-        }
+        }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
     }
 
     /** OpenAI Chat Completions（默认协议，兼容绝大多数端点）。 */
@@ -156,6 +163,13 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
+        // 取消句柄必须在建连/读流之前就注册好：旧写法把 awaitClose 写在读流循环之后，
+        // 用户点「停止」时生产者还阻塞在 execute()/readUtf8Line() 里，awaitClose 根本没注册，
+        // 上游连接不断、服务端继续生成照常计费。invokeOnClose 在收集者取消时立刻掐 Call，
+        // 阻塞的 execute/读行随即抛 IOException 退出。AtomicReference 是因为写在 IO 线程、
+        // 读在点停止的线程，普通 var 没有可见性保证。
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        channel.invokeOnClose { activeCall.get()?.cancel() }
         // strict=true 时用「只保留纯文本」的历史重建请求体，仅在 400 自愈时使用。
         // 用 degradedHistory 而不是 sanitizeHistoryStrict：必须让模型知道工具结果被剥离了，
         // 否则它会以为工具没跑过而反复重做同一件事（见 degradedHistory 注释）。
@@ -213,14 +227,13 @@ class OpenAiClient(private val prefs: Prefs) {
                 .build()
         }
 
-        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连，
-        // 否则用户点「停止」后得等满 readTimeout(300s) 才真正退出。
-        var activeCall: okhttp3.Call? = null
         // 思考参数被端点拒过就记下来：历史降级那一步不该把它又加回去
         var thinkStripped = false
         val conn = executeWithRetry(
             req = buildReq(false),
-            onCall = { activeCall = it },
+            // 竞态兜底：取消若发生在 invokeOnClose 注册后、onCall 存句柄前，
+            // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
+            onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             // 400 第一级：按错误内容分三种情况处置，**从轻到重**：
             //  a) 档位值非法 → 降一档重发（thinking_effort 合法值集合比想象中小）
@@ -315,12 +328,12 @@ class OpenAiClient(private val prefs: Prefs) {
         // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
         // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
         // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
-        val watchdog = StreamWatchdog(this) { activeCall }
+        val watchdog = StreamWatchdog(this) { activeCall.get() }
         watchdog.start()
 
         try {
             val source = streamResp.body!!.source()
-            while (!source.exhausted()) {
+            while (isActive && !source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
                 watchdog.poke()
                 if (line.isEmpty() || !line.startsWith("data:")) continue
@@ -422,12 +435,7 @@ class OpenAiClient(private val prefs: Prefs) {
             )
         )
         close()
-        awaitClose {
-            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
-            runCatching { activeCall?.cancel() }
-            runCatching { streamResp.close() }
-        }
-    }.flowOn(Dispatchers.IO)
+    }
 
     private fun streamAnthropic(
         prof: ModelProfile,
@@ -435,6 +443,9 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
+        // 取消句柄提前注册，原因见 streamOpenAi 同处注释（awaitClose 在循环后等于没注册）。
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        channel.invokeOnClose { activeCall.get()?.cancel() }
         // 把「构建 messages 数组 + 请求体」封成函数：400 自愈时能用纯文本历史重建一份再发。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         fun buildReq(strict: Boolean): Request {
@@ -514,11 +525,11 @@ class OpenAiClient(private val prefs: Prefs) {
             .build()
         }
 
-        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
-        var activeCall: okhttp3.Call? = null
         val conn = executeWithRetry(
             req = buildReq(false),
-            onCall = { activeCall = it },
+            // 竞态兜底：取消若发生在 invokeOnClose 注册后、onCall 存句柄前，
+            // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
+            onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             rebuildOn400 = { buildReq(true) },
             onDegrade = onDegrade,
@@ -540,14 +551,14 @@ class OpenAiClient(private val prefs: Prefs) {
         // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
         // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
         // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
-        val watchdog = StreamWatchdog(this) { activeCall }
+        val watchdog = StreamWatchdog(this) { activeCall.get() }
         watchdog.start()
         var promptTokens = 0
         var completionTokens = 0
         var curEvent = ""
         try {
             val source = streamResp.body!!.source()
-            while (!source.exhausted()) {
+            while (isActive && !source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
                 watchdog.poke()
                 if (line.isEmpty()) continue
@@ -635,12 +646,7 @@ class OpenAiClient(private val prefs: Prefs) {
             truncated = interrupted || reason == "length",
         ))
         close()
-        awaitClose {
-            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
-            runCatching { activeCall?.cancel() }
-            runCatching { streamResp.close() }
-        }
-    }.flowOn(Dispatchers.IO)
+    }
 
     /**
      * OpenAI Responses API（POST {base}/v1/responses）。
@@ -653,6 +659,9 @@ class OpenAiClient(private val prefs: Prefs) {
         tools: List<ToolSpec>,
         onDegrade: (String) -> Unit = {},
     ): Flow<StreamEvent> = callbackFlow {
+        // 取消句柄提前注册，原因见 streamOpenAi 同处注释（awaitClose 在循环后等于没注册）。
+        val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
+        channel.invokeOnClose { activeCall.get()?.cancel() }
         // 400 自愈时可重建：strict=true 时丢弃工具调用与结果，只保留纯文本历史。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         // withThinking=false 是两级自愈里最轻的一级：只摘思考参数，历史原样。
@@ -737,13 +746,13 @@ class OpenAiClient(private val prefs: Prefs) {
             .build()
         }
 
-        // 取消句柄：awaitClose 要能中断还阻塞在 execute() 里的建连。
-        var activeCall: okhttp3.Call? = null
         // 思考参数被端点拒过就记下来：历史降级那一步不该把它又加回去
         var thinkStripped = false
         val conn = executeWithRetry(
             req = buildReq(false),
-            onCall = { activeCall = it },
+            // 竞态兜底：取消若发生在 invokeOnClose 注册后、onCall 存句柄前，
+            // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
+            onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
             // 第零级：档位值非法就降档重发，不许关闭就把「关」按最低档发——
             // 这两种都保得住思考能力，不该动「摘掉思考参数」那条不可逆的路。
@@ -801,13 +810,13 @@ class OpenAiClient(private val prefs: Prefs) {
         // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
         // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
         // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
-        val watchdog = StreamWatchdog(this) { activeCall }
+        val watchdog = StreamWatchdog(this) { activeCall.get() }
         watchdog.start()
         var promptTokens = 0
         var completionTokens = 0
         try {
             val source = streamResp.body!!.source()
-            while (!source.exhausted()) {
+            while (isActive && !source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
                 watchdog.poke()
                 if (line.isEmpty()) continue
@@ -893,12 +902,7 @@ class OpenAiClient(private val prefs: Prefs) {
             truncated = interrupted || reason == "length",
         ))
         close()
-        awaitClose {
-            // 先掐断在途请求：execute()/读流阻塞时靠 close() 要等到超时才会返回。
-            runCatching { activeCall?.cancel() }
-            runCatching { streamResp.close() }
-        }
-    }.flowOn(Dispatchers.IO)
+    }
 
     /** 建连结果：成功时给 response，失败时给用户能看懂的原因。 */
     private class Conn(val response: okhttp3.Response?, val error: String)
