@@ -148,18 +148,18 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
             if (host.cfgCount == 0) "还没配置，点开添加" else "当前 ${p.activeProfile.name} · ${host.cfgCount} 个可用",
             SectionTint.Core, warn = host.cfgCount == 0,
         ),
-        SettingsRowMeta("agent", Icons.Outlined.Terminal, "智能体与 Shell", "审批 · 单步 · root · 网络 · 质量监督", SectionTint.Runtime),
-        SettingsRowMeta("prompts", Icons.Outlined.Article, "提示词", "内置规则十层 + 我的追加", SectionTint.Core),
+        SettingsRowMeta("agent", Icons.Outlined.Terminal, "智能体与 Shell", "审批模式 · 执行步数 · 质量监督", SectionTint.Runtime),
+        SettingsRowMeta("prompts", Icons.Outlined.Article, "提示词", "内置规则十层 + 我的追加", SectionTint.Look),
         SettingsRowMeta(
             "quick", Icons.Outlined.Bolt, "快捷指令",
             "${host.quickList.size} 条 · 显示 ${host.quickList.count { it.enabled }} 条", SectionTint.Auto,
         ),
         SettingsRowMeta("theme", Icons.Outlined.Palette, "主题外观", "预设 · 配色 · 玻璃 · 字号", SectionTint.Look),
-        SettingsRowMeta("notify", Icons.Outlined.Notifications, "通知与中枢", "后台提醒 · 审批 / 完成 / 团队", SectionTint.Auto),
-        SettingsRowMeta("voice", Icons.Outlined.Mic, "语音", "语音输入 · 朗读 · 转写", SectionTint.Auto),
+        SettingsRowMeta("notify", Icons.Outlined.Notifications, "通知与中枢", "审批、完成与团队提醒", SectionTint.Auto),
+        SettingsRowMeta("voice", Icons.Outlined.Mic, "语音", "语音输入 · 朗读 · 转写", SectionTint.Core),
         SettingsRowMeta(
             "auto", Icons.Outlined.Schedule, "自动化",
-            "${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", SectionTint.Auto,
+            "${host.schedList.size} 个定时任务 · ${host.allowList.size} 条永久授权", SectionTint.Core,
         ),
         SettingsRowMeta(
             "tools", Icons.Outlined.Extension, "工具与能力",
@@ -167,13 +167,13 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
         ),
         // env 的就绪状态在 BuildEnvSection 内部探测，一级行不重复探（文件系统调用太贵），
         // 摘要只写构成；进二级页看实时状态。
-        SettingsRowMeta("env", Icons.Outlined.Build, "Linux 工具环境", "JDK · Gradle · Android SDK · PRoot", SectionTint.Runtime),
+        SettingsRowMeta("env", Icons.Outlined.Build, "Linux 工具环境", "JDK · Gradle · Android SDK · PRoot", SectionTint.Data),
         SettingsRowMeta(
             "perm", Icons.Outlined.Security, "权限",
             if (a11yOff) "$granted/${host.perms.size} 项已开启 · 无障碍未开" else "$granted/${host.perms.size} 项已开启",
             SectionTint.Data, warn = a11yOff,
         ),
-        SettingsRowMeta("backup", Icons.Outlined.Folder, "备份", "导出 / 导入会话与模型配置", SectionTint.Data),
+        SettingsRowMeta("backup", Icons.Outlined.Folder, "备份", "导出 / 导入会话与模型配置", SectionTint.Runtime),
         SettingsRowMeta(
             "media", Icons.Outlined.Image, "生图与生视频",
             run {
@@ -183,7 +183,7 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
             },
             SectionTint.Auto, warn = !p.imageCfg.ready && !p.videoCfg.ready,
         ),
-        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "评测报告 · 原始日志", SectionTint.Core),
+        SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "评测报告 · 原始日志", SectionTint.Data),
         SettingsRowMeta(
             "about", Icons.Outlined.Star, "关于",
             "机枢 JiShu · v${host.verName}" + if (host.verCode > 0) "(${host.verCode})" else "",
@@ -191,6 +191,18 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
         ),
     )
 }
+
+/**
+ * 一级列表分组（ColorOS 设置式）：15 行按用途收进四张卡，
+ * 高频在上、低频（诊断/关于）沉底；组内顺序即使用频率。
+ * id 必须与 settingsRows 一一对应，漏一个该行就从一级列表消失（搜索也搜不到）。
+ */
+private val settingsGroups: List<Pair<String, List<String>>> = listOf(
+    "模型与智能体" to listOf("model", "agent", "prompts", "media"),
+    "工具与自动化" to listOf("tools", "quick", "auto", "env"),
+    "个性化" to listOf("theme", "voice", "notify"),
+    "系统与数据" to listOf("perm", "backup", "diag", "about"),
+)
 
 /** 全量搜索索引：按分区 id 记录可搜词（子功能名 + 同义词），解决「知道功能名却不知道在哪个分类」 */
 private val settingsSearchIndex = listOf(
@@ -313,18 +325,21 @@ fun SettingsScreen(
                 else "在全部设置中搜索「${host.settingsQuery.trim()}」，命中 ${matchedIds.size} 个分区。"
             )
         }
-        Spacer(Modifier.height(2.dp))
-        rows.filter { settingsQ.isEmpty() || matchedIds.contains(it.id) }.forEach { row ->
-            JumpSection(
-                icon = row.icon,
-                title = row.title,
-                summary = row.summary,
-                tint = row.tint,
-                warn = row.warn,
-                onClick = { if (row.id == "tools") onOpenTools() else onOpenSection(row.id) },
-            )
+        val byId = rows.associateBy { it.id }
+        settingsGroups.forEach { (groupTitle, ids) ->
+            val groupRows = ids.mapNotNull { byId[it] }
+                .filter { settingsQ.isEmpty() || matchedIds.contains(it.id) }
+            if (groupRows.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                SettingsGroupCard(groupTitle, groupRows) { row ->
+                    if (row.id == "tools") onOpenTools() else onOpenSection(row.id)
+                }
+            }
         }
-        JHint("以上设置改完立即生效并自动保存，无需点保存。")
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            JHint("以上设置改完立即生效并自动保存，无需点保存。")
+        }
     }
 }
 
@@ -360,13 +375,16 @@ fun SettingsSectionPage(
                 "notify" -> NotifySettingsSection(app = app, notifyFirstState = host.notifyFirstState, notifyNeedsYouState = host.notifyNeedsYouState, notifyDoneState = host.notifyDoneState, notifyTeamState = host.notifyTeamState)
                 "voice" -> VoiceSettingsSection(app = app, profiles = host.profiles, voiceAutoSpeakState = host.voiceAutoSpeakState, voiceAsrEngineState = host.voiceAsrEngineState, voiceAsrProfileIdState = host.voiceAsrProfileIdState, voiceAsrModelState = host.voiceAsrModelState, voiceLangState = host.voiceLangState)
                 "auto" -> AutoSettingsSection(app = app, schedListState = host.schedListState, editSchedState = host.editSchedState, logSchedIdState = host.logSchedIdState, runningIdState = host.runningIdState, allowListState = host.allowListState, uiHandler = host.uiHandler)
-                "tools" -> JumpSection(
-                    icon = Icons.Outlined.Extension,
-                    title = "工具与能力",
-                    tint = SectionTint.Runtime,
-                    summary = "${app.registry.specs.size} 个工具 · ${host.mcpList.size} 个 MCP · 团队与技能",
-                    onClick = onOpenTools,
-                )
+                "tools" -> SettingsGroupCard(
+                    title = null,
+                    rows = listOf(
+                        SettingsRowMeta(
+                            "tools", Icons.Outlined.Extension, "工具与能力",
+                            "${app.registry.specs.size} 个工具 · ${host.mcpList.size} 个 MCP · 团队与技能",
+                            SectionTint.Runtime,
+                        )
+                    ),
+                ) { onOpenTools() }
                 "env" -> BuildEnvSection(app = app)
                 "perm" -> PermSettingsSection(app = app, a11yScope = host.scope, persist = { host.persist() }, permsState = host.permsState, rootOkState = host.rootOkState, busyKeyState = host.busyKeyState, permMsgState = host.permMsgState, autoHealState = host.autoHealState, capsuleOnState = host.capsuleOnState, autoReturnState = host.autoReturnState)
                 "backup" -> BackupSettingsSection(
@@ -2581,61 +2599,116 @@ private fun SettingsSectionContent(content: @Composable ColumnScope.() -> Unit) 
     )
 }
 
-/** 管理中心一级列表行：图标+标题+摘要+›，点一下进二级页（工具与能力行直达工具页）。 */
+/**
+ * 管理中心一级分组卡（ColorOS 设置式）：组标题 + 白卡容器，
+ * 行与行之间只有与文字对齐的内缩分割线，最后一行无线。
+ * 白卡落在灰底上就是分界，不再靠一排裸行+通栏线硬撑层次。
+ * title 为 null 时不画组标题（tools 二级页单行复用同一容器）。
+ */
 @Composable
-private fun JumpSection(
-    icon: ImageVector,
-    title: String,
-    summary: String,
-    tint: Color,
-    warn: Boolean = false,
-    onClick: () -> Unit,
+private fun SettingsGroupCard(
+    title: String?,
+    rows: List<SettingsRowMeta>,
+    onRowClick: (SettingsRowMeta) -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onClick() }
-            .padding(horizontal = 4.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = if (warn) Warn else TextMain, modifier = Modifier.size(22.dp))
-        Column(Modifier.weight(1f).padding(start = 14.dp)) {
+    Column(Modifier.fillMaxWidth()) {
+        if (title != null) {
             Text(
                 title,
-                color = if (warn) Warn else TextMain,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                summary,
-                color = if (warn) Warn else TextDim,
+                color = TextDim,
                 fontSize = 13.sp,
-                lineHeight = 17.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
+                modifier = Modifier.padding(start = 6.dp, bottom = 8.dp),
             )
         }
-        if (warn) {
-            JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
-            Spacer(Modifier.width(6.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CardShape,
+            color = Card,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                rows.forEachIndexed { i, row ->
+                    SettingsEntryRow(row, showDivider = i < rows.lastIndex) { onRowClick(row) }
+                }
+            }
         }
-        Icon(
-            Icons.Outlined.ChevronRight,
-            null,
-            tint = TextDim,
-            modifier = Modifier.size(20.dp),
-        )
     }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(start = 40.dp, end = 4.dp)
-            .height(1.dp)
-            .background(Line.copy(alpha = 0.7f)),
-    )
+}
+
+/** 一级列表行：彩色图标块 + 标题/摘要 + 待处理徽标 + ›。行高全组统一。 */
+@Composable
+private fun SettingsEntryRow(
+    row: SettingsRowMeta,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable { onClick() }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 图标块：分组色实底 + 白字形（ColorOS 设置同款）；warn 时转浅警示底+警示色字形
+            // （暗色 Warn 是浅橙，实底配白字形对比不够），标题/摘要保持正常色——
+            // 旧版 warn 把整行染橙，太吵且和徽标重复表达。
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (row.warn) WarnSoft else row.tint),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    row.icon, null,
+                    tint = if (row.warn) Warn else Color.White,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(
+                    row.title,
+                    color = TextMain,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    row.summary,
+                    color = TextDim,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
+            }
+            if (row.warn) {
+                JChip("待处理", Warn, Warn.copy(alpha = 0.14f))
+                Spacer(Modifier.width(4.dp))
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                null,
+                tint = TextDim.copy(alpha = 0.6f),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        if (showDivider) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    // 分割线与标题文字左对齐（14 内边距 + 34 图标块 + 12 间距），
+                    // 不穿过图标块，组内分界一眼可辨。
+                    .padding(start = 60.dp, end = 14.dp)
+                    .height(1.dp)
+                    .background(Line.copy(alpha = 0.7f)),
+            )
+        }
+    }
 }
 
 /* ---------------- 权限行 ---------------- */
