@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,7 +112,7 @@ fun BalancesCard(app: AppState) {
     }
 
     JFlatSection(title = "订阅余额", trailing = {
-        TextButton(onClick = { refreshTick++ }, enabled = !loading) {
+        JTextButton(onClick = { refreshTick++ }, enabled = !loading) {
             Text(if (loading) "查询中…" else "刷新", color = AccentDeep, fontSize = 12.sp)
         }
     }) {

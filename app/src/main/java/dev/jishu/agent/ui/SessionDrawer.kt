@@ -25,13 +25,12 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.SpaceDashboard
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.HorizontalDivider
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import io.github.suqi8.coui.kmp.basic.IconButton
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -269,6 +268,7 @@ fun SessionDrawer(
                                         IconButton(
                                             onClick = { menuOpen = true },
                                             modifier = Modifier.size(36.dp),
+                                            backgroundColor = Color.Transparent, cornerRadius = 18.dp, minWidth = 36.dp, minHeight = 36.dp,
                                         ) {
                                             Icon(
                                                 Icons.Filled.MoreVert,

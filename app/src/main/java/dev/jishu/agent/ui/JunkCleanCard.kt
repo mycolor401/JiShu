@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,7 +84,7 @@ fun JunkCleanCard(app: AppState) {
     }
 
     JFlatSection(title = "垃圾清理", trailing = {
-        TextButton(onClick = { scan() }, enabled = !busy) {
+        JTextButton(onClick = { scan() }, enabled = !busy) {
             Text(if (busy) "处理中…" else "扫描", color = AccentDeep, fontSize = 12.sp)
         }
     }) {
@@ -129,10 +128,10 @@ fun JunkCleanCard(app: AppState) {
                     Text(humanSize(total), color = AccentDeep, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { showDetail = !showDetail }) {
+                    JTextButton(onClick = { showDetail = !showDetail }) {
                         Text(if (showDetail) "收起明细" else "查看明细", color = TextSub, fontSize = 11.5.sp)
                     }
-                    TextButton(onClick = { if (confirming) clean() else confirming = true }, enabled = !busy) {
+                    JTextButton(onClick = { if (confirming) clean() else confirming = true }, enabled = !busy) {
                         Text(if (confirming) "确认删除 ${items.size} 项" else "清理", color = Danger, fontSize = 11.5.sp)
                     }
                 }

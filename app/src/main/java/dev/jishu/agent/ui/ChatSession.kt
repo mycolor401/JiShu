@@ -73,12 +73,11 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -304,6 +303,7 @@ internal fun SessionDialog(
                                         IconButton(
                                             onClick = { menuOpen = true },
                                             modifier = Modifier.size(32.dp),
+                                            backgroundColor = Color.Transparent, cornerRadius = 16.dp, minWidth = 32.dp, minHeight = 32.dp,
                                         ) {
                                             Icon(
                                                 Icons.Filled.MoreVert,

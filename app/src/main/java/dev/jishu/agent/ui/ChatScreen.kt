@@ -94,12 +94,8 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -1603,7 +1599,7 @@ internal fun RollbackDialog(state: AppState, onDismiss: () -> Unit) {
                     Text("这个对话还没有提交记录。", color = TextDim, fontSize = 13.sp)
                 } else {
                     commits.forEach { (oid, msg) ->
-                        TextButton(onClick = { state.rollbackTo(oid); onDismiss() }) {
+                        JTextButton(onClick = { state.rollbackTo(oid); onDismiss() }) {
                             Text(oid.take(7) + "  " + msg, fontSize = 13.sp, color = TextMain)
                         }
                     }

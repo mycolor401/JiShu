@@ -23,10 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import io.github.suqi8.coui.kmp.basic.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -200,6 +199,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                                 IconButton(
                                     onClick = { menuOpen = true },
                                     modifier = Modifier.size(32.dp),
+                                            backgroundColor = Color.Transparent, cornerRadius = 16.dp, minWidth = 32.dp, minHeight = 32.dp,
                                 ) {
                                     Icon(
                                         Icons.Filled.MoreVert,

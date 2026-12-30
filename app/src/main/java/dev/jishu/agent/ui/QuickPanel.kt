@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,7 +57,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -642,7 +640,7 @@ fun QuickPanel(
 
                 /* ---- 账户余量 ---- */
                 JFlatSection(title = "账户余量", trailing = {
-                    TextButton(onClick = { tick++ }, enabled = !loading) {
+                    JTextButton(onClick = { tick++ }, enabled = !loading) {
                         Text(if (loading) "查询中…" else "刷新", color = TextSub, fontSize = 12.sp)
                     }
                 }) {

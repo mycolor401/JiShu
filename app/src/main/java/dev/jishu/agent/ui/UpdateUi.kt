@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -242,7 +241,7 @@ internal fun UpdateControl(
             },
         )
         Spacer(Modifier.width(8.dp))
-        TextButton(onClick = onShowChangelog) {
+        JTextButton(onClick = onShowChangelog) {
             Text("更新公告", color = TextSub, fontSize = 12.sp)
         }
     }

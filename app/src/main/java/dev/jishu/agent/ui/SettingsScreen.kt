@@ -8,7 +8,6 @@ import android.widget.Toast
 import dev.jishu.agent.store.BackupManager
 import dev.jishu.agent.store.TeamTask
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
 import dev.jishu.agent.tools.TeamTaskSpec
@@ -73,7 +72,6 @@ import io.github.suqi8.coui.kmp.basic.Switch
 import dev.jishu.agent.core.PromptAssets
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.DisposableEffect
@@ -678,7 +676,7 @@ private fun ModelSettingsSection(
     ) {
     JCard {
         JCardTitle("我的模型") {
-            TextButton(onClick = {
+            JTextButton(onClick = {
                 editModel = ModelProfile()
             }) {
                 Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
@@ -747,7 +745,7 @@ private fun ModelSettingsSection(
                             )
                         }
                     }
-                    TextButton(onClick = { editModel = prof }) {
+                    JTextButton(onClick = { editModel = prof }) {
                         Text("编辑", color = TextSub, fontSize = 13.sp)
                     }
                 }
@@ -1114,10 +1112,10 @@ private fun PromptsSettingsSection(
                         savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
                     },
                 )
-                TextButton(onClick = { editPrompt = item }) {
+                JTextButton(onClick = { editPrompt = item }) {
                     Text("编辑", color = AccentDeep, fontSize = 13.sp)
                 }
-                TextButton(onClick = { savePrompts(promptList.filter { it.id != item.id }) }) {
+                JTextButton(onClick = { savePrompts(promptList.filter { it.id != item.id }) }) {
                     Text("删除", color = Danger, fontSize = 13.sp)
                 }
             }
@@ -1492,7 +1490,7 @@ private fun AutoSettingsSection(
     ) {
     JCard {
         JCardTitle("定时任务") {
-            TextButton(onClick = { editSched = Schedule() }) {
+            JTextButton(onClick = { editSched = Schedule() }) {
                 Text("添加", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
@@ -1559,7 +1557,7 @@ private fun AutoSettingsSection(
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f).padding(vertical = 2.dp),
                     )
-                    TextButton(onClick = {
+                    JTextButton(onClick = {
                         p.removeAlwaysAllow(k)
                         allowList = p.alwaysAllow
                     }) {
@@ -1571,7 +1569,7 @@ private fun AutoSettingsSection(
                 Text("… 还有 $rest 条（用下面「清除全部」更省事）", color = TextDim, fontSize = 11.sp)
             }
             JDivider()
-            TextButton(onClick = { app.clearAlwaysAllow(); allowList = p.alwaysAllow }) {
+            JTextButton(onClick = { app.clearAlwaysAllow(); allowList = p.alwaysAllow }) {
                 Text("清除全部永久授权", color = Danger, fontSize = 12.5.sp)
             }
         }
@@ -1620,7 +1618,7 @@ private fun PermSettingsSection(
             JCardTitle("应用权限") {
                 // 一键全开：把还没开、且 root 能补的项一次性补齐，末了给一条汇总
                 if (rootOk) {
-                    TextButton(
+                    JTextButton(
                         enabled = busyKey.isEmpty() && perms.any { !it.granted && Perms.rootSupportable(it.key) },
                         onClick = {
                             busyKey = "all"
@@ -1646,7 +1644,7 @@ private fun PermSettingsSection(
                     }
                 }
                 // 刷新同时重探 root：用户可能刚从别的 root 管理器授权回来
-                TextButton(onClick = {
+                JTextButton(onClick = {
                     perms = Perms.snapshot(ctx)
                     a11yScope.launch {
                         rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
@@ -1898,10 +1896,9 @@ private fun ScheduleRow(
         Column(horizontalAlignment = Alignment.End) {
             Switch(checked = s.enabled, onCheckedChange = onToggle)
             Row {
-                TextButton(
+                JTextButton(
                     onClick = onRun,
                     enabled = !running,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
                     Text(
                         if (running) "运行中" else "运行",
@@ -1909,9 +1906,8 @@ private fun ScheduleRow(
                         fontSize = 11.5.sp,
                     )
                 }
-                TextButton(
+                JTextButton(
                     onClick = onLog,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                 ) {
                     Text("日志", color = TextSub, fontSize = 11.5.sp)
                 }
@@ -3094,7 +3090,7 @@ private fun BuildEnvSection(app: AppState) {
                         JHint("选一个在线下载的发行版")
                     }
                     Box {
-                        TextButton(onClick = { envMenuOpen = true }) {
+                        JTextButton(onClick = { envMenuOpen = true }) {
                             Text(curEnv.name, color = AccentDeep, fontSize = 13.sp)
                             Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, tint = AccentDeep, modifier = Modifier.size(16.dp))
                         }

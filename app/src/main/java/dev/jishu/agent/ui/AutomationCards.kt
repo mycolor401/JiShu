@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,9 +55,9 @@ fun BriefingCard(app: AppState) {
     }
 
     JFlatSection(title = "每日简报", trailing = {
-            TextButton(
+            JTextButton(
                 onClick = {
-                    if (busy) return@TextButton
+                    if (busy) return@JTextButton
                     busy = true
                     scope.launch {
                         text = withContext(Dispatchers.IO) {
@@ -81,10 +80,10 @@ fun BriefingCard(app: AppState) {
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { expanded = !expanded }) {
+                JTextButton(onClick = { expanded = !expanded }) {
                     Text(if (expanded) "收起" else "展开全文", color = TextSub, fontSize = 12.sp)
                 }
-                TextButton(onClick = {
+                JTextButton(onClick = {
                     // 模型解读是显式动作：填进对话输入框并跳对话页，用户按发送才花钱
                     app.composer.draftRequest = "帮我解读这份简报，指出值得注意的事：\n\n$text"
                     app.shell.navIntent = NavIntent(Screen.Home)
@@ -126,7 +125,7 @@ fun AutomationCard(app: AppState) {
     fun reload() { rules = app.prefs.autoRules }
 
     JFlatSection(title = "自动化", trailing = {
-        TextButton(onClick = { editing = AutoRule() }) {
+        JTextButton(onClick = { editing = AutoRule() }) {
             Text("+ 新建", color = AccentDeep, fontSize = 12.sp)
         }
     }) {
@@ -146,10 +145,10 @@ fun AutomationCard(app: AppState) {
                     },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { editing = r }) {
+                    JTextButton(onClick = { editing = r }) {
                         Text("编辑", color = TextSub, fontSize = 11.5.sp)
                     }
-                    TextButton(onClick = {
+                    JTextButton(onClick = {
                         scope.launch {
                             msg = withContext(Dispatchers.IO) {
                                 runCatching { RuleEngine.fire(app.ctx, r.id) }

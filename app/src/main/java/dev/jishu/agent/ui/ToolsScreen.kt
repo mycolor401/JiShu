@@ -29,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
@@ -75,8 +74,7 @@ import dev.jishu.agent.mcp.McpTool
 import dev.jishu.agent.core.McpServerConfig
 import dev.jishu.agent.store.TeamTask
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.TextButton
+import io.github.suqi8.coui.kmp.basic.IconButton
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Close
 import dev.jishu.agent.tools.TeamTaskSpec
@@ -661,7 +659,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         fontSize = 11.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { editMcp = McpServerConfig() }) {
+                    JTextButton(onClick = { editMcp = McpServerConfig() }) {
                         Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
                     }
                 }
@@ -680,7 +678,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                                     st == null -> JChip("待连", Warn, WarnSoft)
                                     else -> JChip("失败", Danger, DangerSoft)
                                 }
-                                TextButton(onClick = { editMcp = cfg }) {
+                                JTextButton(onClick = { editMcp = cfg }) {
                                     Text("编辑", color = TextSub, fontSize = 11.5.sp)
                                 }
                                 if (names.isNotEmpty()) {
@@ -1313,7 +1311,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                             modifier = Modifier.weight(1f),
                         )
                         if (rows.size > 1) {
-                            IconButton(onClick = { rows.removeAt(i) }) {
+                            IconButton(onClick = { rows.removeAt(i) }, backgroundColor = Color.Transparent, cornerRadius = 20.dp, minWidth = 40.dp, minHeight = 40.dp) {
                                 Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -1359,7 +1357,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
                         }
                     }
                 }
-                TextButton(onClick = { rows.add("") }) {
+                JTextButton(onClick = { rows.add("") }) {
                     Text("+ 再加一个子任务", color = AccentDeep, fontSize = 13.sp)
                 }
             }
@@ -1446,7 +1444,7 @@ private fun TeamSection(
 
     JCard {
         JCardTitle("团队总览") {
-            TextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 13.sp) }
+            JTextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 13.sp) }
         }
         val project = File(prefs.projectDir).name.ifBlank { "未设置" }
         val active = app.teamTasks.count { it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED) }

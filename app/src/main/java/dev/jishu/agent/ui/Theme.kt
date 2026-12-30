@@ -5,61 +5,44 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import dev.jishu.agent.core.sanitizeCountInput
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,6 +54,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.Chip
+import io.github.suqi8.coui.kmp.basic.ChipDefaults
+import io.github.suqi8.coui.kmp.basic.Slider
+import io.github.suqi8.coui.kmp.basic.SliderDefaults
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.SwitchDefaults
@@ -170,7 +157,7 @@ fun JiShuTheme(
             COUITheme(controller = couiController) {
                 // COUI 迁移批0 曾在根部套 COUI Scaffold 给 Overlay* 提供 PopupHost，
                 // 真机反馈主页右缘返回/面板拖动被宿主层拦截，已撤下：当前生产页面
-                // 还没有 Overlay* 组件（只有 CouiProbe 探针自带 Scaffold），批3 弹窗
+                // 还没有 Overlay* 组件，批3 弹窗
                 // 改走 Window* 变体（窗口级、无需宿主），或届时只在需要 Overlay 的
                 // 层级局部挂宿主，不再全屏常驻一层。
                 Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
@@ -569,6 +556,37 @@ fun JButton(
     }
 }
 
+/**
+ * COUI 批5：行内文字操作（编辑/删除/刷新…）统一入口，内部 COUI Button
+ * 透明底。原 M3 TextButton 直用 29 处收编到这里，调用点只改名，
+ * content 里的 Text 字号/颜色原样保留。minWidth/minHeight 压到 0：
+ * COUI 默认 132/44 是大档值，行内小操作会被撑爆（批3 三按钮教训）。
+ */
+@Composable
+fun JTextButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        cornerRadius = 999.dp,
+        minWidth = 0.dp,
+        minHeight = 0.dp,
+        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        colors = ButtonDefaults.buttonColors(
+            color = Color.Transparent,
+            disabledColor = Color.Transparent,
+            contentColor = TextMain,
+            disabledContentColor = TextDim,
+        ),
+        content = content,
+    )
+}
+
 @Composable
 fun JIconButton(
     icon: ImageVector,
@@ -797,6 +815,12 @@ fun JSearchField(
 
 /* ---------------- 其它小组件 ---------------- */
 
+/**
+ * 只读状态标签保留自研（批5 评估）：COUI Chip 是可勾选筛选件
+ * （minHeight 32/minWidth 52、选中态语义），TagView 只有约 14dp 高，
+ * 都与现 11.5sp 胶囊标签（68 处、多为只读状态）尺寸/语义不合，
+ * 硬迁会全仓行高跳动。可点选的胶囊走 JPill（已换 COUI Chip）。
+ */
 @Composable
 fun JChip(text: String, fg: Color, bg: Color, onClick: (() -> Unit)? = null) {
     val shape = RoundedCornerShape(999.dp)
@@ -827,38 +851,38 @@ fun JPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 中性选中态：不再用主色实心胶囊，选中是一块浅灰底 + 深色字（ChatGPT / Muse 风格）
-    val fg = if (selected) TextMain else TextSub
-    val bg = if (selected) Line else CardAlt
-    Surface(
-        modifier = modifier.clip(RoundedCornerShape(999.dp)).clickable { onClick() },
-        color = bg,
-        border = BorderStroke(1.dp, Color.Transparent),
-    ) {
-        Box(
-            Modifier
-                .heightIn(min = 36.dp)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text,
-                color = fg,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+    // COUI 批5：内部换 COUI Chip（可勾选胶囊正是它的语义），签名不变。
+    // 中性选中态保留：选中浅灰底+深色字、未选更浅底+次级字，
+    // 靠 chipColors 映射 token，不用 COUI 默认的主色实心选中。
+    // minWidth 压到 0（默认 52 会撑宽短标签），minHeight 36 对齐原行高。
+    Chip(
+        selected = selected,
+        onClick = onClick,
+        label = text,
+        modifier = modifier,
+        minWidth = 0.dp,
+        minHeight = 36.dp,
+        insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+        colors = ChipDefaults.chipColors(
+            containerColor = CardAlt,
+            selectedContainerColor = Line,
+            disabledContainerColor = CardAlt,
+            selectedDisabledContainerColor = Line,
+            contentColor = TextSub,
+            selectedContentColor = TextMain,
+            disabledContentColor = TextSub,
+            selectedDisabledContentColor = TextMain,
+        ),
+    )
 }
 
 /* ---------------- 自定义滑块行 ---------------- */
 /**
  * 滑块行：标题 / 轨道 / 当前值。
- * 不用 material3 的 Slider —— 它自带 48dp 触摸高度 + 上下留白，一排放 4 个会把卡片撑得稀松，
- * 而且拇指是默认的紫色调体系里的样式，和这里「实心绿轨道 + 白底圆环拇指」不一致。
- * 轨道自己做：6dp 圆头轨道 + 主色进度段 + 9dp 拇指；整行 30dp 可点可拖。
+ * COUI 批5：内部换 COUI Slider。原自研理由是 M3 Slider 48dp 触摸高度
+ * 撑卡片；COUI Slider 布局高 28dp（轨道 20 按压涨到 28），与原自研
+ * 30dp 整行接近，高度结论成立才迁。颜色靠 sliderColors 映射 token，
+ * 值仍保留两位小数（避免浮点尾巴反复触发重组）。
  */
 @Composable
 fun JRangeRow(
@@ -871,9 +895,6 @@ fun JRangeRow(
     val fmt = valueText
     val accent = Accent
     val track = Line
-    val thumbRing = Card
-    val span = (valueRange.endInclusive - valueRange.start).let { if (it == 0f) 1f else it }
-    val frac = ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
     Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -888,54 +909,16 @@ fun JRangeRow(
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(30.dp)
-                .pointerInput(valueRange, span) {
-                    fun emit(x: Float) {
-                        val f = (x / size.width.toFloat()).coerceIn(0f, 1f)
-                        val v = valueRange.start + f * span
-                        // 保留两位，避免 0.30000004 这类浮点尾巴反复触发重组
-                        onChange(Math.round(v * 100f) / 100f)
-                    }
-                    awaitEachGesture {
-                        val down = awaitFirstDown()
-                        emit(down.position.x)
-                        down.consume()
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            emit(change.position.x)
-                            change.consume()
-                        }
-                    }
-                }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val trackH = 6.dp.toPx()
-                val cy = size.height / 2f
-                val r = trackH / 2f
-                drawRoundRect(
-                    color = track,
-                    topLeft = Offset(0f, cy - r),
-                    size = Size(size.width, trackH),
-                    cornerRadius = CornerRadius(r, r),
-                )
-                val fillW = (size.width * frac).coerceAtLeast(trackH)
-                drawRoundRect(
-                    color = accent,
-                    topLeft = Offset(0f, cy - r),
-                    size = Size(fillW, trackH),
-                    cornerRadius = CornerRadius(r, r),
-                )
-                val tr = 9.dp.toPx()
-                val cx = (size.width * frac).coerceIn(tr, size.width - tr)
-                drawCircle(thumbRing, radius = tr, center = Offset(cx, cy))
-                drawCircle(accent, radius = tr, center = Offset(cx, cy), style = Stroke(width = 2.dp.toPx()))
-            }
-        }
+        Slider(
+            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+            onValueChange = { onChange(Math.round(it * 100f) / 100f) },
+            valueRange = valueRange,
+            modifier = Modifier.fillMaxWidth(),
+            colors = SliderDefaults.sliderColors(
+                foregroundColor = accent,
+                backgroundColor = track,
+            ),
+        )
     }
 }
 
@@ -1293,6 +1276,11 @@ fun parseHexColor(input: String): Int? {
 /**
  * 一体式分段选择：外框连成一体，选中项是一块高亮胶囊，表达「多选一」。
  * 相比一排分散的 JPill，边界更清楚、选中态更聚焦。纯表现层，选中回调由调用方处理。
+ *
+ * 批5 评估后保留自研，不换 COUI SegmentButton：唯一调用点是主题预设，
+ * selectedIndex 可为 -1（用户调过滑杆、无预设命中），COUI 文档未声明
+ * 支持无选中态，硬迁要么误显第一项选中、要么赌它不崩，都不值。
+ * 等 COUI 明确支持 -1 或调用点不再需要无选中态时再迁。
  */
 @Composable
 fun JSegmented(
