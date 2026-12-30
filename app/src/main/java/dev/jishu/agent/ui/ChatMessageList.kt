@@ -538,14 +538,14 @@ private fun StreamMeta(state: AppState) {
     if (tok <= 0 && spd <= 0) return
     Text(
         buildString {
-            if (tok > 0) append("输出 ≈").append(formatTokens(tok.toLong()))
+            if (tok > 0) append("↓≈").append(formatTokens(tok.toLong()))
             if (spd > 0) {
                 if (isNotEmpty()) append(" · ")
                 append(spd).append(" tok/s")
             }
         },
         color = TextDim.copy(alpha = 0.85f),
-        fontSize = 10.sp,
+        fontSize = 9.sp,
         textAlign = androidx.compose.ui.text.style.TextAlign.End,
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 10.dp),
     )
@@ -730,7 +730,7 @@ internal fun MessageRow(
                         }
                     }
                 }
-                // 操作图标与时间并成一排，省掉单独一行
+                // 图标行与时间行拆两行：并排时图标一多时间就被省略，拆开永不截断
                 Row(
                     Modifier.fillMaxWidth().padding(end = 10.dp),
                     horizontalArrangement = Arrangement.End,
@@ -743,11 +743,11 @@ internal fun MessageRow(
                         onDelete = onDelete,
                         onFork = onFork,
                     )
-                    MsgStamp(
-                        m.createdAt, "", alignEnd = true,
-                        modifier = Modifier.padding(start = 4.dp),
-                    )
                 }
+                MsgStamp(
+                    m.createdAt, "", alignEnd = true,
+                    modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
+                )
             }
         }
 
@@ -798,17 +798,15 @@ internal fun MessageRow(
                     )
                 }
             }
-            // 操作图标与「时间 · 用量」并成同一排：图标在左、统计在右，省掉单独一行。
+            // 操作图标与「时间 · 用量」拆两行：图标一行、统计单独一行右对齐。
+            // 原来并排时统计一长就被省略号截掉（输入/输出/tok/s 全挤在图标右边）。
             // 正文为空时也不画操作条：没有东西可复制，图标只是噪音。
             // liveTail（当前轮里、还没收尾）也先不画图标：流式气泡没有它，交接时冒出来会顶高。
             // createdAt<=0（流式中）不渲染统计：流式阶段的实时统计由 StreamMeta 负责。
             // 统计行在 liveTail 下照样画：与流式气泡底下的 StreamMeta 同高，交接时抵消不跳动。
             val showActions = m.text.isNotBlank() && !liveTail
             if (showActions || m.createdAt > 0L) {
-                Row(
-                    Modifier.fillMaxWidth().padding(end = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(Modifier.fillMaxWidth().padding(end = 10.dp)) {
                     if (showActions) {
                         val actions = LocalChatActions.current
                         MsgIcons(
@@ -826,15 +824,11 @@ internal fun MessageRow(
                         val usage = remember(
                             m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
                         ) { msgUsageText(m) }
-                        Box(
-                            Modifier.weight(1f).padding(start = if (showActions) 8.dp else 0.dp),
-                            contentAlignment = Alignment.CenterEnd,
-                        ) {
-                            MsgStamp(
-                                m.createdAt, m.model, alignEnd = true,
-                                usageShort = usage.first, usageFull = usage.second,
-                            )
-                        }
+                        MsgStamp(
+                            m.createdAt, m.model, alignEnd = true,
+                            usageShort = usage.first, usageFull = usage.second,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }
@@ -1001,7 +995,7 @@ internal fun MsgIcons(
     Row(
         // 上 4dp / 下由列表自身 12dp 间距承担：原来 2dp 时图标几乎贴着气泡下沿
         Modifier.padding(top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(1.dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (onCopy != null) MsgIcon(Icons.Outlined.ContentCopy, "复制", onCopy)
@@ -1044,7 +1038,7 @@ internal fun MsgStamp(
     createdAt: Long,
     model: String,
     alignEnd: Boolean,
-    /** 收起态附在时间后面的用量摘要（如「输入 28.0k · 输出 601 · 105 tok/s」）；空 = 不显示 */
+    /** 收起态附在时间后面的用量摘要（如「↑28.0k · ↓601 · 105 tok/s」）；空 = 不显示 */
     usageShort: String = "",
     /** 展开态附在完整日期+模型名后面的用量明细（多带缓存命中数） */
     usageFull: String = "",
@@ -1054,7 +1048,7 @@ internal fun MsgStamp(
     var open by remember { mutableStateOf(false) }
     val now = remember(createdAt) { System.currentTimeMillis() }
     val short = remember(createdAt, now, usageShort) {
-        // 当天省掉「今天」前缀：这一行要和操作图标挤在同一排，越短越好
+        // 当天省掉「今天」前缀：统计行越短越干净
         dev.jishu.agent.core.formatMsgTime(createdAt, now).removePrefix("今天 ") +
             if (usageShort.isNotBlank()) " · $usageShort" else ""
     }
@@ -1071,12 +1065,15 @@ internal fun MsgStamp(
         Text(
             if (open) full else short,
             color = TextDim.copy(alpha = 0.75f),
-            fontSize = 10.sp,
-            // 展开态带输入/缓存明细，窄屏会超一行；收起态保持单行省略
-            maxLines = if (open) 3 else 1,
-            overflow = TextOverflow.Ellipsis,
+            fontSize = 9.sp,
+            lineHeight = 12.sp,
+            // 统计已单独一行右对齐，收起态也不省略（超宽自动折行）；展开态带明细同样折行
+            maxLines = 3,
+            overflow = TextOverflow.Visible,
             textAlign = if (alignEnd) androidx.compose.ui.text.style.TextAlign.End
             else androidx.compose.ui.text.style.TextAlign.Start,
+            // Text 撑满行宽 textAlign 才生效，否则在 Box 里 shrink-wrap 贴左
+            modifier = Modifier.fillMaxWidth(),
         )
     }
 }
@@ -1098,11 +1095,11 @@ internal fun msgUsageText(m: UiMessage): Pair<String, String> {
     } else 0
     val short = buildString {
         if (m.promptTokens > 0) {
-            append("输入 ").append(formatTokens(m.promptTokens.toLong()))
+            append("↑").append(formatTokens(m.promptTokens.toLong()))
             if (outTok > 0 || speed > 0) append(" · ")
         }
         if (outTok > 0) {
-            append("输出 ")
+            append("↓")
             if (!real) append("≈")
             append(formatTokens(outTok.toLong()))
             if (speed > 0) append(" · ")
@@ -1182,7 +1179,7 @@ private fun VariantArrow(left: Boolean, enabled: Boolean, onClick: (() -> Unit)?
 internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
     Box(
         Modifier
-            .size(26.dp)
+            .size(24.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
