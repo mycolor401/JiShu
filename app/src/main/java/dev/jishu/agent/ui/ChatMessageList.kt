@@ -111,6 +111,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -546,7 +548,8 @@ private fun StreamMeta(state: AppState) {
         },
         color = TextDim.copy(alpha = 0.85f),
         fontSize = 9.sp,
-        textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        // 与消息底部行同口径：左对齐、与图标同起点（右对齐时和图标斜对角，难看）
+        textAlign = androidx.compose.ui.text.style.TextAlign.Start,
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 10.dp),
     )
 }
@@ -730,24 +733,18 @@ internal fun MessageRow(
                         }
                     }
                 }
-                // 图标行与时间行拆两行：并排时图标一多时间就被省略，拆开永不截断
-                Row(
-                    Modifier.fillMaxWidth().padding(end = 10.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                // 底部一行：图标左、时间右，基线对齐；放不下时时间折到第二行左对齐（MsgFooterRow）
+                MsgFooterRow(Modifier.fillMaxWidth().padding(end = 10.dp)) {
                     MsgIcons(
                         onCopy = onCopy?.let { c -> { c(m.text) } },
                         onEdit = onEdit,
                         onRetry = null,
                         onDelete = onDelete,
                         onFork = onFork,
+                        modifier = Modifier,
                     )
+                    MsgStamp(m.createdAt, "")
                 }
-                MsgStamp(
-                    m.createdAt, "", alignEnd = true,
-                    modifier = Modifier.fillMaxWidth().padding(end = 10.dp),
-                )
             }
         }
 
@@ -798,15 +795,17 @@ internal fun MessageRow(
                     )
                 }
             }
-            // 操作图标与「时间 · 用量」拆两行：图标一行、统计单独一行右对齐。
-            // 原来并排时统计一长就被省略号截掉（输入/输出/tok/s 全挤在图标右边）。
+            // 操作图标与「时间 · 用量」同一行：图标左、统计右，基线对齐。
+            // 统计已缩写（↑/↓），一行放得下；放不下时 MsgFooterRow 把统计折到
+            // 第二行左对齐与图标同起点，永不省略。拆两行右对齐的旧版图标左上
+            // 统计右下斜对角，用户嫌错位。
             // 正文为空时也不画操作条：没有东西可复制，图标只是噪音。
             // liveTail（当前轮里、还没收尾）也先不画图标：流式气泡没有它，交接时冒出来会顶高。
             // createdAt<=0（流式中）不渲染统计：流式阶段的实时统计由 StreamMeta 负责。
-            // 统计行在 liveTail 下照样画：与流式气泡底下的 StreamMeta 同高，交接时抵消不跳动。
+            // 统计在 liveTail 下照样画：与流式气泡底下的 StreamMeta 同高，交接时抵消不跳动。
             val showActions = m.text.isNotBlank() && !liveTail
             if (showActions || m.createdAt > 0L) {
-                Column(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+                MsgFooterRow(Modifier.fillMaxWidth().padding(end = 10.dp)) {
                     if (showActions) {
                         val actions = LocalChatActions.current
                         MsgIcons(
@@ -818,6 +817,7 @@ internal fun MessageRow(
                             onFullscreen = actions
                                 ?.takeIf { index >= 0 && !streaming && dev.jishu.agent.core.AnnotationFormat.shouldOfferFullscreen(m.text) }
                                 ?.let { a -> { a.onOpenDoc(m.text, index) } },
+                            modifier = Modifier,
                         )
                     }
                     if (m.createdAt > 0L) {
@@ -825,9 +825,8 @@ internal fun MessageRow(
                             m.promptTokens, m.completionTokens, m.cachedTokens, m.genMs, m.text, m.reasoning
                         ) { msgUsageText(m) }
                         MsgStamp(
-                            m.createdAt, m.model, alignEnd = true,
+                            m.createdAt, m.model,
                             usageShort = usage.first, usageFull = usage.second,
-                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -968,6 +967,47 @@ internal fun PendingBubble(
 }
 
 /**
+ * 消息底部行：图标左、统计（MsgStamp）右，同一行垂直居中对齐。
+ *
+ * 为什么不用 Row+Spacer：统计放不下时 Row 只会把它在右半区内折行，
+ * 第二行还是贴右——用户要的是折到第二行左对齐、与图标同起点。
+ * 自定义 Layout 先量两个子项的固有宽：放得下同行（统计贴右），
+ * 放不下统计整块落到图标下方左对齐。只有一个子项时贴左单行
+ * （liveTail 只有统计、或老数据只有图标）。
+ */
+@Composable
+internal fun MsgFooterRow(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content, modifier = modifier.padding(top = 4.dp)) { measurables, constraints ->
+        val maxW = constraints.maxWidth
+        val gap = 12.dp.roundToPx()
+        // 子项按固有宽量（上限整行宽）：统计超长时在这里就折行量出真实高度
+        val placeables = measurables.map { it.measure(Constraints(maxWidth = maxW)) }
+        if (placeables.size < 2) {
+            val p = placeables.firstOrNull()
+            layout(maxW, p?.height ?: 0) { p?.placeRelative(0, 0) }
+        } else {
+            val icons = placeables[0]
+            val stamp = placeables[1]
+            if (icons.width + gap + stamp.width <= maxW) {
+                val h = maxOf(icons.height, stamp.height)
+                layout(maxW, h) {
+                    icons.placeRelative(0, (h - icons.height) / 2)
+                    stamp.placeRelative(maxW - stamp.width, (h - stamp.height) / 2)
+                }
+            } else {
+                layout(maxW, icons.height + stamp.height) {
+                    icons.placeRelative(0, 0)
+                    stamp.placeRelative(0, icons.height)
+                }
+            }
+        }
+    }
+}
+
+/**
  * 气泡下方的小图标操作条：复制 / 重新编辑 / 重答。
  * 只放图标不铺文字，鼠标/手指点一下就执行，比长按浮层更容易被发现，也不会每条消息拖一行灰字。
  */
@@ -984,6 +1024,8 @@ internal fun MsgIcons(
     speakActive: Boolean = false,
     /** 全屏阅读 + 批注（长回复才提供） */
     onFullscreen: (() -> Unit)? = null,
+    /** 默认带上 4dp 顶部留白（独立成行时）；底部行内与统计同行时传 Modifier 去掉，免得基线错位 */
+    modifier: Modifier = Modifier.padding(top = 4.dp),
 ) {
     if (onCopy == null && onEdit == null && onRetry == null && onDelete == null && onFork == null &&
         onSpeak == null && onFullscreen == null) return
@@ -994,7 +1036,7 @@ internal fun MsgIcons(
     var more by remember { mutableStateOf(false) }
     Row(
         // 上 4dp / 下由列表自身 12dp 间距承担：原来 2dp 时图标几乎贴着气泡下沿
-        Modifier.padding(top = 4.dp),
+        modifier,
         horizontalArrangement = Arrangement.spacedBy(0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1037,7 +1079,6 @@ internal fun MsgIcons(
 internal fun MsgStamp(
     createdAt: Long,
     model: String,
-    alignEnd: Boolean,
     /** 收起态附在时间后面的用量摘要（如「↑28.0k · ↓601 · 105 tok/s」）；空 = 不显示 */
     usageShort: String = "",
     /** 展开态附在完整日期+模型名后面的用量明细（多带缓存命中数） */
@@ -1067,13 +1108,11 @@ internal fun MsgStamp(
             color = TextDim.copy(alpha = 0.75f),
             fontSize = 9.sp,
             lineHeight = 12.sp,
-            // 统计已单独一行右对齐，收起态也不省略（超宽自动折行）；展开态带明细同样折行
+            // 收起态不省略（超宽折行，MsgFooterRow 决定它在行右还是折到第二行左）；
+            // 展开态带明细同样折行。shrink-wrap 贴左，宽度由内容决定。
             maxLines = 3,
             overflow = TextOverflow.Visible,
-            textAlign = if (alignEnd) androidx.compose.ui.text.style.TextAlign.End
-            else androidx.compose.ui.text.style.TextAlign.Start,
-            // Text 撑满行宽 textAlign 才生效，否则在 Box 里 shrink-wrap 贴左
-            modifier = Modifier.fillMaxWidth(),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Start,
         )
     }
 }

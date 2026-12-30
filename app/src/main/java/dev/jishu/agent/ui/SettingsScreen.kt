@@ -2,6 +2,7 @@ package dev.jishu.agent.ui
 
 
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -124,6 +125,14 @@ private object SectionTint {
  * （行头已在一级列表，二级页顶栏就是标题）。Section 组件签名因此不用动。
  */
 private val LocalSettingsPageMode = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/**
+ * 打开编辑三级页（批 2）：分区里的编辑入口先把 origin 写进 host.editX，
+ * 再调这里压 Editor 页。走 CompositionLocal 是因为入口散在各 Section 深处，
+ * 逐层传参要改一串 Section 签名；缺省空实现保证非二级页场景点按无副作用。
+ */
+private val LocalOpenEditor =
+    androidx.compose.runtime.staticCompositionLocalOf<(String, String) -> Unit> { { _, _ -> } }
 
 /** 一级列表行元数据：图标/标题/摘要与各 Section 行头同口径，warn 显示「待处理」徽标。 */
 private data class SettingsRowMeta(
@@ -332,6 +341,7 @@ fun SettingsSectionPage(
     app: AppState,
     sectionId: String,
     onOpenTools: () -> Unit = {},
+    onOpenEditor: (String, String) -> Unit = { _, _ -> },
     onBack: (() -> Unit)? = null,
 ) {
     val host = app.settingsHost
@@ -347,7 +357,10 @@ fun SettingsSectionPage(
         scroll = host.sectionScroll(sectionId),
         onBack = onBack,
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(LocalSettingsPageMode provides true) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            LocalSettingsPageMode provides true,
+            LocalOpenEditor provides onOpenEditor,
+        ) {
             when (sectionId) {
                 "model" -> ModelSettingsSection(app = app, expanded = true, profiles = host.profiles, cfgCount = host.cfgCount, activeIdState = host.activeIdState, editModelState = host.editModelState, testResultState = host.testResultState, thinkLvlState = host.thinkLvlState)
                 "agent" -> AgentSettingsSection(app = app, expanded = true, profiles = host.profiles, persist = { host.persist() }, rootDefaultState = host.rootDefaultState, allowLocalNetState = host.allowLocalNetState, unrestrictedState = host.unrestrictedState, prootState = host.prootState, autoLevelState = host.autoLevelState, stepModeState = host.stepModeState, maxIterState = host.maxIterState, compactState = host.compactState, shellToState = host.shellToState, superviseOnState = host.superviseOnState, stuckLimitState = host.stuckLimitState, noProgLimitState = host.noProgLimitState, buildFailLimitState = host.buildFailLimitState, ctxWarnPctState = host.ctxWarnPctState, superviseExpertOnState = host.superviseExpertOnState, expertProfileIdState = host.expertProfileIdState)
@@ -378,21 +391,18 @@ fun SettingsSectionPage(
             }
         }
     }
-    // 编辑弹窗本批保留原样（批 2 改三级页）：挂在二级页之上，行为同折叠时代。
-    SettingsDialogs(app)
+    // 编辑入口已改三级页（批 2）；只剩更新公告这类告知弹窗挂在二级页之上。
+    SettingsChangelogDialog(app)
 }
 
-/** 管理中心编辑弹窗尾部（模型/快捷/定时/日志/更新公告），状态全在 host。 */
+/** 更新公告弹窗（告知类，保留弹窗）：手动查看入口，状态在 host。 */
 @Composable
-private fun SettingsDialogs(app: AppState) {
+private fun SettingsChangelogDialog(app: AppState) {
     val host = app.settingsHost
-    val p = app.prefs
     val ctx = LocalContext.current
     // 本次构建的自动公告（构建期生成 assets/changelog.txt）。和根级自动弹窗读同一份，
     // 免得「自动弹的是这版，手动点开却是上一版」。
     val autoNote = rememberAutoNote()
-
-    /* ---------------- 更新公告（手动查看） ---------------- */
     if (host.showChangelog) {
         // 和根级自动弹窗读同一份：优先构建期生成的本次公告，其次手写 releases
         val note = autoNote ?: Changelog.forVersion(host.verName) ?: Changelog.latest()
@@ -402,89 +412,232 @@ private fun SettingsDialogs(app: AppState) {
             onOpenRepo = { openUrl(ctx, AppMeta.RELEASES_URL) },
         )
     }
+}
 
-    /* ---------------- 模型编辑弹窗 ---------------- */
-    host.editModel?.let { origin ->
-        ModelEditorDialog(
-            initial = origin,
-            isNew = host.profiles.none { it.id == origin.id },
-            onDismiss = { host.editModel = null },
-            onSave = { edited ->
-                p.upsertProfile(edited)
-                if (p.activeProfileId.isBlank()) p.selectProfile(edited.id)
-                host.reloadModels()
-                host.testResult = ""
-                host.editModel = null
-            },
-            onDelete = if (host.profiles.any { it.id == origin.id }) {
-                {
-                    p.deleteProfile(origin.id)
-                    // 档案没了，指向它的会话绑定就是悬空 id：引擎会静默回落全局，
-                    // 列表页却还显示一个不存在的模型名。这里一并清成「跟随全局」。
-                    app.clearProfileBindings(origin.id)
-                    host.reloadModels()
-                    host.editModel = null
+/**
+ * 编辑三级页骨架（批 2）：顶栏 + 滚动表单 + 页底固定按钮栏。
+ *
+ * 与弹窗时代的差别：整页表单误触返回丢草稿的代价比弹窗大，
+ * 所以 dirty 时顶栏返回 / 系统返回 / 取消都先弹「放弃修改」确认；
+ * 不 dirty 时直接弹栈。按钮栏固定页底（长表单键盘顶起时保存键常驻），
+ * 按钮在 RowScope 里用 weight 等宽（沿用三按钮等宽规则）。
+ */
+@Composable
+private fun EditorPageScaffold(
+    app: AppState,
+    title: String,
+    subtitle: String = "",
+    dirty: Boolean,
+    onBack: () -> Unit,
+    bottomBar: @Composable RowScope.(requestBack: () -> Unit) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var showDiscardConfirm by remember { mutableStateOf(false) }
+    val requestBack: () -> Unit = { if (dirty) showDiscardConfirm = true else onBack() }
+    // 系统返回同样先确认；本 BackHandler 在 App 根级之后组合，dirty 时优先命中，
+    // 不 dirty 时不启用，落回根级弹栈（右缘/抽屉/键盘优先级不变）。
+    BackHandler(enabled = dirty) { showDiscardConfirm = true }
+    if (showDiscardConfirm) {
+        JAlertDialog(
+            onDismissRequest = { showDiscardConfirm = false },
+            containerColor = Card,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("放弃修改？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Normal) },
+            text = { Text("还没保存，返回后这次改动会丢掉。", color = TextSub, fontSize = 13.sp) },
+            confirmButton = {
+                JDialogTextButton(onClick = { showDiscardConfirm = false; onBack() }) {
+                    Text("放弃", color = Danger, fontSize = 13.5.sp)
                 }
-            } else null,
-            onFetchModels = { b, k -> app.fetchModels(b, k) },
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { showDiscardConfirm = false }) {
+                    Text("继续编辑", color = AccentDeep, fontSize = 13.5.sp)
+                }
+            },
         )
     }
+    Box(Modifier.fillMaxSize().background(Bg)) {
+        val density = LocalDensity.current
+        var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
+        var barPx by remember { mutableStateOf(with(density) { 76.dp.roundToPx() }) }
+        JHeader(
+            title = title,
+            subtitle = subtitle.ifBlank { null },
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { requestBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .zIndex(1f)
+                .onSizeChanged { headerPx = it.height },
+        )
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(
+                PaddingValues(
+                    start = 16.dp, end = 16.dp,
+                    top = with(density) { headerPx.toDp() } + 10.dp,
+                    bottom = with(density) { barPx.toDp() } + 16.dp,
+                )
+            ),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            content = content,
+        )
+        Row(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Bg)
+                .onSizeChanged { barPx = it.height }
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            bottomBar(requestBack)
+        }
+    }
+}
 
-    /* ---------------- 快捷指令编辑弹窗 ---------------- */
-    host.editQuick?.let { origin ->
-        QuickEditorDialog(
-            initial = origin,
-            isNew = host.quickList.none { it.id == origin.id },
-            onDismiss = { host.editQuick = null },
-            onSave = { edited ->
-                p.upsertQuickCommand(edited)
-                host.quickList = p.quickCommands
-                host.editQuick = null
-            },
-            onDelete = if (host.quickList.any { it.id == origin.id }) {
-                {
-                    p.deleteQuickCommand(origin.id)
+/**
+ * 编辑三级页分发（批 2）：kind=model/quick/schedule/scheduleLog/promptItem/promptLayer。
+ *
+ * origin 优先取 host.editX（入口点按时写入，含新建的默认对象），
+ * 找不到再按 targetId 查列表（进程重建/直达时兜底）；两者都没有按新建处理。
+ * 保存/删除逻辑与弹窗时代 SettingsDialogs 逐项一致，只是收尾多一步弹栈。
+ */
+@Composable
+fun EditorPage(app: AppState, kind: String, targetId: String, onBack: () -> Unit) {
+    val host = app.settingsHost
+    val p = app.prefs
+    when (kind) {
+        "model" -> {
+            val origin = host.editModel?.takeIf { it.id == targetId }
+                ?: host.profiles.firstOrNull { it.id == targetId }
+                ?: ModelProfile(id = targetId.ifBlank { ModelProfile().id })
+            ModelEditorPage(
+                app = app,
+                initial = origin,
+                isNew = host.profiles.none { it.id == origin.id },
+                onSave = { edited ->
+                    p.upsertProfile(edited)
+                    if (p.activeProfileId.isBlank()) p.selectProfile(edited.id)
+                    host.reloadModels()
+                    host.testResult = ""
+                    host.editModel = null
+                    onBack()
+                },
+                onDelete = if (host.profiles.any { it.id == origin.id }) {
+                    {
+                        p.deleteProfile(origin.id)
+                        // 档案没了，指向它的会话绑定就是悬空 id：引擎会静默回落全局，
+                        // 列表页却还显示一个不存在的模型名。这里一并清成「跟随全局」。
+                        app.clearProfileBindings(origin.id)
+                        host.reloadModels()
+                        host.editModel = null
+                        onBack()
+                    }
+                } else null,
+                onFetchModels = { b, k -> app.fetchModels(b, k) },
+                onBack = { host.editModel = null; onBack() },
+            )
+        }
+        "quick" -> {
+            val origin = host.editQuick?.takeIf { it.id == targetId }
+                ?: host.quickList.firstOrNull { it.id == targetId }
+                ?: QuickCommand(id = targetId.ifBlank { QuickCommand().id }, label = "", content = "")
+            QuickEditorPage(
+                app = app,
+                initial = origin,
+                isNew = host.quickList.none { it.id == origin.id },
+                onSave = { edited ->
+                    p.upsertQuickCommand(edited)
                     host.quickList = p.quickCommands
                     host.editQuick = null
-                }
-            } else null,
-        )
-    }
-
-    /* ---------------- 定时任务日志弹窗 ---------------- */
-    val logTarget = host.schedList.firstOrNull { it.id == host.logSchedId }
-    if (logTarget != null) {
-        ScheduleLogDialog(
-            ctx = app.ctx,
-            s = logTarget,
-            onDismiss = { host.logSchedId = "" },
-            onCleared = { host.schedList = p.schedules },
-        )
-    }
-
-    /* ---------------- 定时任务编辑弹窗 ---------------- */
-    if (host.editSched.id != EMPTY_ID) {
-        val origin = host.editSched
-        ScheduleEditorDialog(
-            initial = origin,
-            isNew = host.schedList.none { it.id == origin.id },
-            onDismiss = { host.editSched = Schedule().copy(id = EMPTY_ID) },
-            onSave = { edited ->
-                p.upsertSchedule(edited)
-                host.schedList = p.schedules
-                if (edited.enabled && edited.command.isNotBlank()) Scheduler.apply(app.ctx, edited)
-                else Scheduler.cancel(app.ctx, edited.id)
-                host.editSched = Schedule().copy(id = EMPTY_ID)
-            },
-            onDelete = if (host.schedList.any { it.id == origin.id }) {
-                {
-                    p.deleteSchedule(origin.id)
-                    Scheduler.cancel(app.ctx, origin.id)
+                    onBack()
+                },
+                onDelete = if (host.quickList.any { it.id == origin.id }) {
+                    {
+                        p.deleteQuickCommand(origin.id)
+                        host.quickList = p.quickCommands
+                        host.editQuick = null
+                        onBack()
+                    }
+                } else null,
+                onBack = { host.editQuick = null; onBack() },
+            )
+        }
+        "schedule" -> {
+            val origin = host.editSched.takeIf { it.id == targetId && it.id != EMPTY_ID }
+                ?: host.schedList.firstOrNull { it.id == targetId }
+                ?: Schedule(id = targetId.ifBlank { Schedule().id })
+            ScheduleEditorPage(
+                app = app,
+                initial = origin,
+                isNew = host.schedList.none { it.id == origin.id },
+                onSave = { edited ->
+                    p.upsertSchedule(edited)
                     host.schedList = p.schedules
+                    if (edited.enabled && edited.command.isNotBlank()) Scheduler.apply(app.ctx, edited)
+                    else Scheduler.cancel(app.ctx, edited.id)
                     host.editSched = Schedule().copy(id = EMPTY_ID)
-                }
-            } else null,
-        )
+                    onBack()
+                },
+                onDelete = if (host.schedList.any { it.id == origin.id }) {
+                    {
+                        p.deleteSchedule(origin.id)
+                        Scheduler.cancel(app.ctx, origin.id)
+                        host.schedList = p.schedules
+                        host.editSched = Schedule().copy(id = EMPTY_ID)
+                        onBack()
+                    }
+                } else null,
+                onBack = { host.editSched = Schedule().copy(id = EMPTY_ID); onBack() },
+            )
+        }
+        "scheduleLog" -> {
+            val target = host.schedList.firstOrNull { it.id == targetId }
+            if (target != null) {
+                ScheduleLogPage(
+                    app = app,
+                    s = target,
+                    onCleared = { host.schedList = p.schedules },
+                    onBack = { host.logSchedId = ""; onBack() },
+                )
+            } else {
+                EditorPageScaffold(
+                    app = app, title = "运行日志", dirty = false, onBack = onBack,
+                    bottomBar = { JButton("关闭", modifier = Modifier.weight(1f), small = true) { onBack() } },
+                ) { JHint("这个定时任务已经不在了。") }
+            }
+        }
+        "promptItem" -> {
+            val origin = host.editPrompt?.takeIf { it.id == targetId }
+                ?: host.promptList.firstOrNull { it.id == targetId }
+                ?: PromptItem(id = targetId.ifBlank { PromptItem().id }, name = "", content = "")
+            PromptItemEditorPage(
+                app = app,
+                initial = origin,
+                isNew = host.promptList.none { it.id == origin.id },
+                onSave = { saved ->
+                    val next = if (host.promptList.any { it.id == saved.id }) {
+                        host.promptList.map { if (it.id == saved.id) saved else it }
+                    } else host.promptList + saved
+                    host.promptList = next
+                    p.setPromptItems(next)
+                    host.editPrompt = null
+                    onBack()
+                },
+                onBack = { host.editPrompt = null; onBack() },
+            )
+        }
+        "promptLayer" -> PromptLayerEditorPage(app = app, name = targetId, onBack = onBack)
+        else -> EditorPageScaffold(
+            app = app, title = "编辑", dirty = false, onBack = onBack,
+            bottomBar = { JButton("关闭", modifier = Modifier.weight(1f), small = true) { onBack() } },
+        ) { JHint("未知编辑页：$kind") }
     }
 }
 
@@ -506,6 +659,7 @@ private fun ModelSettingsSection(
     var editModel by editModelState
     var testResult by testResultState
     var thinkLvl by thinkLvlState
+    val openEditor = LocalOpenEditor.current
     SettingSection(
         icon = Icons.Outlined.Psychology,
         title = "模型",
@@ -518,7 +672,9 @@ private fun ModelSettingsSection(
     JCard {
         JCardTitle("我的模型") {
             JTextButton(onClick = {
-                editModel = ModelProfile()
+                val fresh = ModelProfile()
+                editModel = fresh
+                openEditor("model", fresh.id)
             }) {
                 Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
             }
@@ -586,7 +742,7 @@ private fun ModelSettingsSection(
                             )
                         }
                     }
-                    JTextButton(onClick = { editModel = prof }) {
+                    JTextButton(onClick = { editModel = prof; openEditor("model", prof.id) }) {
                         Text("编辑", color = TextSub, fontSize = 13.sp)
                     }
                 }
@@ -910,6 +1066,7 @@ private fun PromptsSettingsSection(
     val p = app.prefs
     var promptList by promptListState
     var editPrompt by editPromptState
+    val openEditor = LocalOpenEditor.current
     SettingSection(
         icon = Icons.Outlined.Article,
         title = "提示词",
@@ -953,7 +1110,7 @@ private fun PromptsSettingsSection(
                         savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
                     },
                 )
-                JTextButton(onClick = { editPrompt = item }) {
+                JTextButton(onClick = { editPrompt = item; openEditor("promptItem", item.id) }) {
                     Text("编辑", color = AccentDeep, fontSize = 13.sp)
                 }
                 JTextButton(onClick = { savePrompts(promptList.filter { it.id != item.id }) }) {
@@ -963,48 +1120,11 @@ private fun PromptsSettingsSection(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             JButton("添加提示词", kind = JBtn.Secondary, small = true) {
-                editPrompt = PromptItem(name = "", content = "")
+                val fresh = PromptItem(name = "", content = "")
+                editPrompt = fresh
+                openEditor("promptItem", fresh.id)
             }
         }
-    }
-    // 新增 / 编辑提示词弹窗
-    editPrompt?.let { editing ->
-        var pName by remember(editing.id) { mutableStateOf(editing.name) }
-        var pContent by remember(editing.id) { mutableStateOf(editing.content) }
-        JAlertDialog(
-            onDismissRequest = { editPrompt = null },
-            containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
-            title = {
-                Text(
-                    if (editing.name.isBlank() && editing.content.isBlank()) "新增提示词" else "编辑提示词",
-                    color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
-                )
-            },
-            text = {
-                Column {
-                    JField("名称", pName, { pName = it }, placeholder = "例如：先结论后解释", singleLine = true)
-                    Spacer(Modifier.height(8.dp))
-                    JField("内容", pContent, { pContent = it }, placeholder = "例如：回答先给结论再解释…", singleLine = false, maxLines = 6)
-                }
-            },
-            confirmButton = {
-                JDialogTextButton(onClick = {
-                    val saved = editing.copy(
-                        name = pName.trim().ifBlank { "未命名" },
-                        content = pContent.trim(),
-                    )
-                    val exists = promptList.any { it.id == saved.id }
-                    val next = if (exists) promptList.map { if (it.id == saved.id) saved else it } else promptList + saved
-                    promptList = next
-                    p.setPromptItems(next)
-                    editPrompt = null
-                }) { Text("保存", color = AccentDeep, fontSize = 13.5.sp) }
-            },
-            dismissButton = {
-                JDialogTextButton(onClick = { editPrompt = null }) { Text("取消", color = TextSub, fontSize = 13.5.sp) }
-            },
-        )
     }
     }
 }
@@ -1020,6 +1140,7 @@ private fun QuickSettingsSection(
     val p = app.prefs
     var quickList by quickListState
     var editQuick by editQuickState
+    val openEditor = LocalOpenEditor.current
     SettingSection(
         icon = Icons.Outlined.Bolt,
         title = "快捷指令",
@@ -1032,7 +1153,9 @@ private fun QuickSettingsSection(
     JCard {
         JCardTitle("对话页常用指令（${quickList.size} 条）") {
             JButton("添加", kind = JBtn.Secondary, small = true) {
-                editQuick = QuickCommand(label = "", content = "")
+                val fresh = QuickCommand(label = "", content = "")
+                editQuick = fresh
+                openEditor("quick", fresh.id)
             }
         }
         if (quickList.isEmpty()) {
@@ -1043,7 +1166,7 @@ private fun QuickSettingsSection(
                 JListRow(
                     title = q.label.ifBlank { "未命名" },
                     subtitle = q.content.replace("\n", " ").take(64),
-                    onClick = { editQuick = q },
+                    onClick = { editQuick = q; openEditor("quick", q.id) },
                     trailing = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1321,6 +1444,11 @@ private fun AutoSettingsSection(
     var logSchedId by logSchedIdState
     var runningId by runningIdState
     var allowList by allowListState
+    val openEditor = LocalOpenEditor.current
+    // 「立即运行」跑完自动打开日志页：仅当用户还停在本分区时才跳，
+    // 已经切走再把人拽回来是弹窗时代没有的新打扰（旧版弹窗只挂在本页组合里）。
+    val sectionAlive = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(Unit) { onDispose { sectionAlive.set(false) } }
     SettingSection(
         icon = Icons.Outlined.Schedule,
         title = "自动化",
@@ -1331,7 +1459,11 @@ private fun AutoSettingsSection(
     ) {
     JCard {
         JCardTitle("定时任务") {
-            JTextButton(onClick = { editSched = Schedule() }) {
+            JTextButton(onClick = {
+                val fresh = Schedule()
+                editSched = fresh
+                openEditor("schedule", fresh.id)
+            }) {
                 Text("添加", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
         }
@@ -1353,17 +1485,18 @@ private fun AutoSettingsSection(
                                 runningId = ""
                                 schedList = p.schedules
                                 logSchedId = s.id
+                                if (sectionAlive.get()) openEditor("scheduleLog", s.id)
                             }
                         }.start()
                     },
-                    onLog = { logSchedId = s.id },
+                    onLog = { logSchedId = s.id; openEditor("scheduleLog", s.id) },
                     onToggle = { on ->
                         val u = s.copy(enabled = on)
                         p.upsertSchedule(u)
                         schedList = p.schedules
                         if (on) Scheduler.apply(app.ctx, u) else Scheduler.cancel(app.ctx, s.id)
                     },
-                    onEdit = { editSched = s },
+                    onEdit = { editSched = s; openEditor("schedule", s.id) },
                 )
                 JDivider()
             }
@@ -1759,45 +1892,37 @@ private fun ScheduleRow(
 
 /** 定时任务日志：跑过什么、报了什么错，都在这里看到，不用去翻文件。 */
 @Composable
-private fun ScheduleLogDialog(
-    ctx: android.content.Context,
+private fun ScheduleLogPage(
+    app: AppState,
     s: Schedule,
-    onDismiss: () -> Unit,
     onCleared: () -> Unit,
+    onBack: () -> Unit,
 ) {
-    var text by remember(s.id) { mutableStateOf(ScheduleRunner.readLog(ctx, s)) }
-    JAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text("日志 · ${s.name}", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        },
-        text = {
-            if (text.isBlank()) {
-                Text("还没有执行记录。点「运行」可以立刻跑一次。", color = TextSub, fontSize = 13.sp)
-            } else {
-                Column(
-                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text,
-                        color = TextSub,
-                        fontSize = 11.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                    )
-                }
+    var text by remember(s.id) { mutableStateOf(ScheduleRunner.readLog(app.ctx, s)) }
+    EditorPageScaffold(
+        app = app,
+        title = "运行日志",
+        subtitle = s.name,
+        dirty = false,
+        onBack = onBack,
+        bottomBar = {
+            JButton("清空", modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true) {
+                ScheduleRunner.clearLog(app.ctx, s); text = ""; onCleared()
             }
+            JButton("关闭", modifier = Modifier.weight(1f), small = true) { onBack() }
         },
-        confirmButton = {
-            JDialogTextButton(onClick = onDismiss) { Text("关闭", color = AccentDeep, fontSize = 13.5.sp) }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = { ScheduleRunner.clearLog(ctx, s); text = ""; onCleared() }) {
-                Text("清空", color = Danger, fontSize = 13.5.sp)
-            }
-        },
-    )
+    ) {
+        if (text.isBlank()) {
+            JHint("还没有执行记录。点「运行」可以立刻跑一次。")
+        } else {
+            Text(
+                text,
+                color = TextSub,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1819,12 +1944,13 @@ private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ScheduleEditorDialog(
+private fun ScheduleEditorPage(
+    app: AppState,
     initial: Schedule,
     isNew: Boolean,
-    onDismiss: () -> Unit,
     onSave: (Schedule) -> Unit,
     onDelete: (() -> Unit)?,
+    onBack: () -> Unit,
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var mode by remember { mutableStateOf(initial.mode) }
@@ -1834,21 +1960,41 @@ private fun ScheduleEditorDialog(
     var root by remember { mutableStateOf(initial.root) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    JAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                if (isNew) "新建定时任务" else "编辑定时任务",
-                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
+    val dirty = name != initial.name || mode != initial.mode || time != initial.time ||
+        every != initial.everyMin.toString() || cmd != initial.command ||
+        root != initial.root || enabled != initial.enabled
+    EditorPageScaffold(
+        app = app,
+        title = if (isNew) "新建定时任务" else "编辑定时任务",
+        subtitle = "自动化",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            if (onDelete != null) {
+                JButton("删除", modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true) { onDelete() }
+            }
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton(
+                if (isNew) "创建" else "保存",
+                modifier = Modifier.weight(1f),
+                small = true,
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            name = name.ifBlank { "定时任务" },
+                            mode = mode,
+                            time = time.ifBlank { "08:00" },
+                            everyMin = parseCount(every)?.coerceIn(5, 1440) ?: 60,
+                            command = cmd.trim(),
+                            root = root,
+                            enabled = enabled,
+                        )
+                    )
+                },
             )
         },
-        text = {
-            Column(
-                Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+    ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 JField("名称", name, { name = it }, "例如：每日备份相册")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ModeChip("每天定时", mode == "daily") { mode = "daily" }
@@ -1880,33 +2026,7 @@ private fun ScheduleEditorDialog(
                 )
                 JHint("锁屏/省电模式下可能有几分钟偏差；这是系统闹钟的限制，不是任务失败。")
             }
-        },
-        confirmButton = {
-            JButton(
-                if (isNew) "创建" else "保存",
-                small = true,
-                onClick = {
-                    onSave(
-                        initial.copy(
-                            name = name.ifBlank { "定时任务" },
-                            mode = mode,
-                            time = time.ifBlank { "08:00" },
-                            everyMin = parseCount(every)?.coerceIn(5, 1440) ?: 60,
-                            command = cmd.trim(),
-                            root = root,
-                            enabled = enabled,
-                        )
-                    )
-                },
-            )
-        },
-        secondaryButton = if (onDelete != null) {
-            { JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) } }
-        } else null,
-        dismissButton = {
-            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-        },
-    )
+    }
 }
 
 /* ---------------- 模型编辑 ---------------- */
@@ -1914,13 +2034,14 @@ private fun ScheduleEditorDialog(
 // FlowRow 在 compose-foundation 1.5.x（BOM 2023.10.01）仍是实验 API，不加这个注解编译不过
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun ModelEditorDialog(
+private fun ModelEditorPage(
+    app: AppState,
     initial: ModelProfile,
     isNew: Boolean,
-    onDismiss: () -> Unit,
     onSave: (ModelProfile) -> Unit,
     onDelete: (() -> Unit)?,
     onFetchModels: suspend (String, String) -> Result<List<String>>,
+    onBack: () -> Unit,
 ) {
     // 新建时名称留空，靠 placeholder 提示；否则默认「新模型」会和用户输入拼在一起
     var name by remember { mutableStateOf(if (isNew) "" else initial.name) }
@@ -1969,18 +2090,57 @@ private fun ModelEditorDialog(
     var fetching by remember { mutableStateOf(false) }
     var fetchErr by remember { mutableStateOf("") }
 
-    JAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                if (isNew) "添加模型" else "编辑模型",
-                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
-            )
+    val dirty = name != (if (isNew) "" else initial.name) || baseUrl != initial.baseUrl ||
+        apiKey != initial.apiKey || model != initial.model || vision != initial.vision ||
+        apiType != initial.apiType.ifBlank { "openai" } ||
+        ctxWin != (if (initial.contextWindow > 0) initial.contextWindow.toString() else "") ||
+        maxOut != (if (initial.maxOutput > 0) initial.maxOutput.toString() else "") ||
+        priceIn != (if (initial.priceIn > 0) trimNum(initial.priceIn) else "") ||
+        priceOut != (if (initial.priceOut > 0) trimNum(initial.priceOut) else "") ||
+        balUrl != initial.balanceUrl || balPath != initial.balancePath ||
+        balUnit != initial.balanceUnit || fetched.isNotEmpty()
+    EditorPageScaffold(
+        app = app,
+        title = if (isNew) "添加模型" else "编辑模型",
+        subtitle = "模型",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            if (onDelete != null) {
+                JButton("删除", modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true) { onDelete() }
+            }
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton("保存", modifier = Modifier.weight(1f), small = true) {
+                onSave(
+                    initial.copy(
+                        name = name.trim().ifBlank { "未命名模型" },
+                        baseUrl = baseUrl.trim(),
+                        apiKey = apiKey.trim(),
+                        model = model.trim(),
+                        vision = vision,
+                        // 协议：以前这个弹窗没暴露它，anthropic / responses 只能靠导入备份用上
+                        apiType = apiType,
+                        // 留空/填 0 = 自动推断；填了值就收敛到合法区间。
+                        // 用 parseCount 而不是 toIntOrNull：用户照提示填 128k / 1M / 20万 都要认。
+                        contextWindow = parseCount(ctxWin)?.takeIf { it > 0 }?.coerceIn(8_000, 2_000_000) ?: 0,
+                        // 0 = 跟随端点默认；上限给到 2M 是为了兼容极端模型，实际以端点为准
+                        maxOutput = parseCount(maxOut)?.takeIf { it > 0 }?.coerceIn(1, 2_000_000) ?: 0,
+                        // 留空/非法 = 0 = 不估算成本。不做上限收敛：
+                        // 天价模型（如某些推理模型）真实单价可能很高，拦下来会让成本算错。
+                        priceIn = parsePrice(priceIn),
+                        priceOut = parsePrice(priceOut),
+                        balanceUrl = balUrl.trim(),
+                        balancePath = balPath.trim(),
+                        balanceUnit = balUnit.trim(),
+                        // pool = 拉取到的清单，没拉过则回落到档案原有清单 → 两者都不会把已存的冲成空。
+                        // 拉取过就以拉取结果为准（用户可能换了端点，旧清单已失效）。
+                        models = pool,
+                    )
+                )
+            }
         },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+    ) {
+            Column {
                 JField("名称", name, { name = it }, "DeepSeek 日常")
                 Spacer(Modifier.height(10.dp))
 
@@ -2214,45 +2374,7 @@ private fun ModelEditorDialog(
                 Spacer(Modifier.height(6.dp))
                 JHint("任意 OpenAI 兼容端点（DeepSeek / 通义 / Kimi / GLM / Ollama），需支持 function calling。")
             }
-        },
-        confirmButton = {
-            JButton("保存", small = true) {
-                onSave(
-                    initial.copy(
-                        name = name.trim().ifBlank { "未命名模型" },
-                        baseUrl = baseUrl.trim(),
-                        apiKey = apiKey.trim(),
-                        model = model.trim(),
-                        vision = vision,
-                        // 协议：以前这个弹窗没暴露它，anthropic / responses 只能靠导入备份用上
-                        apiType = apiType,
-                        // 留空/填 0 = 自动推断；填了值就收敛到合法区间。
-                        // 用 parseCount 而不是 toIntOrNull：用户照提示填 128k / 1M / 20万 都要认。
-                        contextWindow = parseCount(ctxWin)?.takeIf { it > 0 }?.coerceIn(8_000, 2_000_000) ?: 0,
-                        // 0 = 跟随端点默认；上限给到 2M 是为了兼容极端模型，实际以端点为准
-                        maxOutput = parseCount(maxOut)?.takeIf { it > 0 }?.coerceIn(1, 2_000_000) ?: 0,
-                        // 留空/非法 = 0 = 不估算成本。不做上限收敛：
-                        // 天价模型（如某些推理模型）真实单价可能很高，拦下来会让成本算错。
-                        priceIn = parsePrice(priceIn),
-                        priceOut = parsePrice(priceOut),
-                        balanceUrl = balUrl.trim(),
-                        balancePath = balPath.trim(),
-                        balanceUnit = balUnit.trim(),
-                        // pool = 拉取到的清单，没拉过则回落到档案原有清单 → 两者都不会把已存的冲成空。
-                        // 拉取过就以拉取结果为准（用户可能换了端点，旧清单已失效）。
-                        models = pool,
-                    )
-                )
-            }
-        },
-        // 与「保存」同走 JButton small（COUI Small 档）：三按钮同高同基线、各占 1/3。
-        secondaryButton = if (onDelete != null) {
-            { JButton("删除", kind = JBtn.Danger, small = true, onClick = onDelete) }
-        } else null,
-        dismissButton = {
-            JButton("取消", kind = JBtn.Ghost, small = true, onClick = onDismiss)
-        },
-    )
+    }
 }
 
 /* ---------------- MCP 编辑 ---------------- */
@@ -2366,29 +2488,42 @@ private fun hostOf(url: String): String =
 /* ---------------- 快捷指令编辑弹窗 ---------------- */
 
 @Composable
-private fun QuickEditorDialog(
+private fun QuickEditorPage(
+    app: AppState,
     initial: QuickCommand,
     isNew: Boolean,
-    onDismiss: () -> Unit,
     onSave: (QuickCommand) -> Unit,
     onDelete: (() -> Unit)?,
+    onBack: () -> Unit,
 ) {
     var label by remember { mutableStateOf(initial.label) }
     var content by remember { mutableStateOf(initial.content) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    JAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                if (isNew) "添加快捷指令" else "编辑快捷指令",
-                color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal,
-            )
+    val dirty = label != initial.label || content != initial.content || enabled != initial.enabled
+    EditorPageScaffold(
+        app = app,
+        title = if (isNew) "添加快捷指令" else "编辑快捷指令",
+        subtitle = "快捷指令",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            if (onDelete != null) {
+                JButton("删除", modifier = Modifier.weight(1f), kind = JBtn.Danger, small = true) { onDelete() }
+            }
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton("保存", modifier = Modifier.weight(1f), small = true) {
+                onSave(
+                    initial.copy(
+                        label = label.trim().ifBlank { "未命名" },
+                        content = content.trim(),
+                        enabled = enabled,
+                    )
+                )
+            }
         },
-        text = {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+    ) {
+            Column {
                 JField("按钮名称", label, { label = it }, "看屏幕")
                 Spacer(Modifier.height(10.dp))
                 JField(
@@ -2405,25 +2540,7 @@ private fun QuickEditorDialog(
                 )
                 JHint("点一下填入输入框，可改完再发。名称留空显示为「未命名」。")
             }
-        },
-        confirmButton = {
-            JButton("保存", small = true) {
-                onSave(
-                    initial.copy(
-                        label = label.trim().ifBlank { "未命名" },
-                        content = content.trim(),
-                        enabled = enabled,
-                    )
-                )
-            }
-        },
-        secondaryButton = if (onDelete != null) {
-            { JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) } }
-        } else null,
-        dismissButton = {
-            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-        },
-    )
+    }
 }
 
 /* ---------------- 折叠式分区卡片 ---------------- */
@@ -2989,8 +3106,7 @@ private fun BuildEnvSection(app: AppState) {
 private fun PromptLayersSection(app: AppState) {
     val ctx = app.ctx
     var layers by remember { mutableStateOf(PromptAssets.list(ctx)) }
-    var editing by remember { mutableStateOf<String?>(null) }
-    var editText by remember { mutableStateOf("") }
+    val openEditor = LocalOpenEditor.current
 
     // 十层规则与下方「长期生效的额外要求」同为列表行（标题 + 状态 + 开关）：
     // 原两列白卡网格与整页扁平列表格格不入（真机反馈）。点行编辑，开关独立消费点击。
@@ -3002,10 +3118,7 @@ private fun PromptLayersSection(app: AppState) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        editing = li.name
-                        editText = PromptAssets.read(ctx, li.name) ?: ""
-                    }
+                    .clickable { openEditor("promptLayer", li.name) }
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -3031,43 +3144,85 @@ private fun PromptLayersSection(app: AppState) {
         }
     }
 
-    val name = editing
-    if (name != null) {
-        JAlertDialog(
-            onDismissRequest = { editing = null },
-            // 必须显式给 containerColor = Card：不给时 M3 AlertDialog 用
-            // surfaceContainerHigh，而本主题只覆盖了 surface/surfaceVariant，
-            // surfaceTint 又设成了透明，于是走默认偏粉紫的容器色——
-            // 同页其它弹窗都写了 Card，只有这里漏了（截图里唯一的粉色弹窗）。
-            containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text(layers.firstOrNull { it.name == name }?.title ?: name, fontSize = 15.sp) },
-            text = {
-                JInput(
-                    value = editText,
-                    onChange = { editText = it },
-                    modifier = Modifier.fillMaxWidth().height(340.dp),
-                    editor = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, lineHeight = 16.sp),
+}
+
+/** 提示词追加条目编辑三级页（原弹窗整页化，批 2）。 */
+@Composable
+private fun PromptItemEditorPage(
+    app: AppState,
+    initial: PromptItem,
+    isNew: Boolean,
+    onSave: (PromptItem) -> Unit,
+    onBack: () -> Unit,
+) {
+    var pName by remember(initial.id) { mutableStateOf(initial.name) }
+    var pContent by remember(initial.id) { mutableStateOf(initial.content) }
+    val dirty = pName != initial.name || pContent != initial.content
+    EditorPageScaffold(
+        app = app,
+        title = if (isNew) "新增提示词" else "编辑提示词",
+        subtitle = "长期生效的额外要求",
+        dirty = dirty,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            JButton("保存", modifier = Modifier.weight(1f), small = true) {
+                onSave(
+                    initial.copy(
+                        name = pName.trim().ifBlank { "未命名" },
+                        content = pContent.trim(),
+                    )
                 )
-            },
-            confirmButton = {
-                JDialogTextButton(enabled = editText.isNotBlank(), onClick = {
-                    PromptAssets.write(ctx, name, editText)
-                    layers = PromptAssets.list(ctx)
-                    editing = null
-                }) { Text("保存", fontSize = 13.sp) }
-            },
-            secondaryButton = {
-                JDialogTextButton(onClick = {
-                    PromptAssets.reset(ctx, name)
-                    editText = PromptAssets.read(ctx, name) ?: ""
-                    layers = PromptAssets.list(ctx)
-                }) { Text("恢复默认", fontSize = 13.sp, maxLines = 1) }
-            },
-            dismissButton = {
-                JDialogTextButton(onClick = { editing = null }) { Text("取消", fontSize = 13.sp, maxLines = 1) }
-            },
+            }
+        },
+    ) {
+        JCard {
+            JField("名称", pName, { pName = it }, placeholder = "例如：先结论后解释", singleLine = true)
+            Spacer(Modifier.height(8.dp))
+            JField(
+                "内容", pContent, { pContent = it },
+                placeholder = "例如：回答先给结论再解释…",
+                singleLine = false, maxLines = 12,
+            )
+        }
+    }
+}
+
+/** 内置规则十层单层编辑三级页（原弹窗整页化，批 2）。 */
+@Composable
+private fun PromptLayerEditorPage(app: AppState, name: String, onBack: () -> Unit) {
+    val ctx = app.ctx
+    val title = remember(name) {
+        PromptAssets.list(ctx).firstOrNull { it.name == name }?.title ?: name
+    }
+    var initialText by remember(name) { mutableStateOf(PromptAssets.read(ctx, name) ?: "") }
+    var editText by remember(name) { mutableStateOf(initialText) }
+    EditorPageScaffold(
+        app = app,
+        title = title,
+        subtitle = "内置规则十层",
+        dirty = editText != initialText,
+        onBack = onBack,
+        bottomBar = { requestBack ->
+            JButton("恢复默认", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) {
+                PromptAssets.reset(ctx, name)
+                initialText = PromptAssets.read(ctx, name) ?: ""
+                editText = initialText
+            }
+            JButton("取消", modifier = Modifier.weight(1f), kind = JBtn.Ghost, small = true) { requestBack() }
+            // 空内容保存会把这一层写空（显示异常时误点保存曾差点清掉原文），保持禁用
+            JButton("保存", modifier = Modifier.weight(1f), small = true, enabled = editText.isNotBlank()) {
+                PromptAssets.write(ctx, name, editText)
+                onBack()
+            }
+        },
+    ) {
+        JInput(
+            value = editText,
+            onChange = { editText = it },
+            modifier = Modifier.fillMaxWidth().height(420.dp),
+            editor = true,
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, lineHeight = 16.sp),
         )
     }
 }

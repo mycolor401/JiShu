@@ -10,7 +10,10 @@ import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -304,12 +307,43 @@ fun JiShuApp(state: AppState) {
                     onClosed = { quickPanelOpen = false },
                 ),
         ) {
-            /* 页面切换淡入淡出（180ms）。屏幕标识是 Screen 对象：Sub/Review 各自是独立实例。 */
-            Crossfade(
+            /*
+             * 页面切换：不透明滑入滑出（260ms），不用 Crossfade。
+             *
+             * Crossfade 是两页同时 alpha 混合：管理中心搜索框是白色胶囊带阴影，
+             * 半透明阶段下层页面的行文字透上来、阴影又压暗四周，进二级页和
+             * 返回时搜索框四周都黑一下（真机反馈）。改成 iOS 式推拉：新页
+             * 全不透明从右滑入盖住旧页（旧页轻微视差左移），返回时旧页从
+             * 右滑出露出下层——全程没有半透明叠加，黑晕消失。
+             * 方向按页面层级判断：层级变深=推入，变浅=返回。
+             * 每页外层包不透明 Bg 底，页面自身透明区也不透出下层。
+             */
+            AnimatedContent(
                 targetState = nav.current,
-                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                transitionSpec = {
+                    // 方向按页面层级判（不读栈深状态，免得动画中途重组翻转方向）
+                    fun rank(s: Screen): Int = when (s) {
+                        Screen.Home -> 0
+                        Screen.Hub, Screen.Settings, Screen.Sessions -> 1
+                        Screen.Tools, is Screen.SettingsSection, is Screen.Review -> 2
+                        is Screen.ToolsSection, is Screen.Editor, is Screen.Sub -> 3
+                    }
+                    val spec = tween<androidx.compose.ui.unit.IntOffset>(
+                        durationMillis = 260, easing = FastOutSlowInEasing,
+                    )
+                    if (rank(targetState) > rank(initialState)) {
+                        (slideInHorizontally(spec) { it } togetherWith
+                            slideOutHorizontally(spec) { -it / 5 })
+                            .apply { targetContentZIndex = 1f }
+                    } else {
+                        (slideInHorizontally(spec) { -it / 5 } togetherWith
+                            slideOutHorizontally(spec) { it })
+                            .apply { targetContentZIndex = -1f }
+                    }
+                },
                 label = "screenSwitch",
             ) { current ->
+              Box(Modifier.fillMaxSize().background(Bg)) {
                 when (current) {
                     Screen.Home -> ChatScreen(
                         state,
@@ -326,15 +360,16 @@ fun JiShuApp(state: AppState) {
                         state,
                         sectionId = current.id,
                         onOpenTools = { nav.open(Screen.Tools) },
+                        onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
                         onBack = { nav.back() },
                     )
-                    // 批 3/4 前占位回落：工具三级页先回工具页、编辑页先回管理中心，
-                    // 保证中间态任何跳转都不落到空白页。
+                    // 批 3 前占位回落：工具三级页先回工具页，保证中间态不落空白页。
                     is Screen.ToolsSection -> ToolsScreen(state, onBack = { nav.back() }, onOpenTab = { id -> nav.open(Screen.Sub(id)) })
-                    is Screen.Editor -> SettingsScreen(
+                    // 编辑三级页（批 2）：模型/快捷/定时/日志/提示词条目/十层单层
+                    is Screen.Editor -> EditorPage(
                         state,
-                        onOpenTools = { nav.open(Screen.Tools) },
-                        onOpenSection = { id -> nav.open(Screen.SettingsSection(id)) },
+                        kind = current.kind,
+                        targetId = current.targetId,
                         onBack = { nav.back() },
                     )
                     Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
@@ -352,6 +387,7 @@ fun JiShuApp(state: AppState) {
                     }
                     is Screen.Review -> TaskReviewScreen(state, onBack = { nav.back() })
                 }
+              }
             }
 
             /*
