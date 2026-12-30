@@ -242,7 +242,8 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
         SettingsRowMeta("diag", Icons.Outlined.Description, "运行与诊断", "设备 · 垃圾清理 · 评测报告 · 原始日志", JTint.Data),
         SettingsRowMeta(
             "about", Icons.Outlined.Star, "关于",
-            "机枢 JiShu · v${host.verName}" + if (host.verCode > 0) "(${host.verCode})" else "",
+            // 二级页副标题复用本摘要，卡片内已显示版本号，这里不再重复一遍
+            "版本 · 在线更新 · 开源致谢",
             JTint.Persona,
         ),
     )
@@ -1860,6 +1861,46 @@ private fun AboutSettingsCard(
             verName = verName,
             onShowChangelog = { showChangelog = true },
         )
+    }
+    Spacer(Modifier.height(12.dp))
+    // 开源致谢：只列实际打包进 APK / 随包分发的组件，协议以各项目官方为准。
+    JCard {
+        JCardTitle("开源致谢")
+        JHint("机枢站在这些开源项目之上，感谢原作者。点任意一行打开项目主页。")
+        Spacer(Modifier.height(4.dp))
+        CreditRow("COUI", "ColorOS 风格组件库（界面控件与设置行）", "Apache-2.0", "https://github.com/suqi8/coui")
+        CreditRow("Jetpack Compose / Material 3", "声明式 UI 框架与图标", "Apache-2.0", "https://developer.android.com/jetpack/compose")
+        CreditRow("Kotlin / Coroutines", "语言与协程运行时", "Apache-2.0", "https://kotlinlang.org")
+        CreditRow("OkHttp", "模型 API 与在线更新的网络请求", "Apache-2.0", "https://square.github.io/okhttp/")
+        CreditRow("Vosk", "离线中文语音识别", "Apache-2.0", "https://alphacephei.com/vosk/")
+        CreditRow("PRoot", "无 root 的 Linux 容器（chroot 模拟）", "GPL-2.0", "https://proot-me.github.io/")
+        CreditRow("BusyBox", "容器内的基础命令集", "GPL-2.0", "https://busybox.net/")
+        CreditRow("Git", "随包分发的版本控制工具", "GPL-2.0", "https://git-scm.com/")
+        CreditRow("Apache Commons Compress", "压缩包解压", "Apache-2.0", "https://commons.apache.org/proper/commons-compress/")
+        CreditRow("XZ for Java", ".xz 解压", "Public Domain", "https://tukaani.org/xz/java.html")
+        CreditRow("JNA", "Vosk 的原生桥接", "LGPL-2.1 / Apache-2.0", "https://github.com/java-native-access/jna")
+        CreditRow("ML Kit 文字识别", "离线 OCR（Google 组件，非开源）", "Google ML Kit 条款", "https://developers.google.com/ml-kit")
+    }
+}
+
+/** 开源致谢行：名称 + 用途整行全显，协议徽标在右，整行可点跳项目主页。 */
+@Composable
+private fun CreditRow(name: String, desc: String, license: String, url: String) {
+    val ctx = LocalContext.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { openUrl(ctx, url) }
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(desc, color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp)
+        }
+        Spacer(Modifier.width(8.dp))
+        JStatusChip(license, JChipKind.Neutral)
     }
 }
 
