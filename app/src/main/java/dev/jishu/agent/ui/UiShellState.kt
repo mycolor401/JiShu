@@ -31,9 +31,6 @@ class UiShellState(
     /** 设置页当前展开的分区 id（空=全收起） */
     var settingsOpen by mutableStateOf("")
 
-    /** 能力页当前展开的分区 id */
-    var toolsExpanded by mutableStateOf<String?>(null)
-
     /** 中枢页「状态与自动化」旧卡片折叠区的展开态（切 tab 回来保持） */
     var hubLegacyOpen by mutableStateOf(false)
 

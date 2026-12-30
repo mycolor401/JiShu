@@ -528,6 +528,8 @@ class AppState(val ctx: Context) {
     val shell = UiShellState(ctx, prefs, scope)
     /** 管理中心 host 状态（设置改二级页批 1，见 SettingsHost.kt）：随 App 存活，切页不丢。 */
     val settingsHost = SettingsHostState(ctx, prefs, scope)
+    /** 工具与能力 host 状态（设置改二级页批 3，见 ToolsHost.kt）：随 App 存活，切页不丢。 */
+    val toolsHost = ToolsHostState(prefs, scope)
     /** 设置页 Linux 环境卡各分区展开态已归位 UiShellState（拆分第二轮第 5 步），此处只转发。 */
     var envOpenEnv: Boolean
         get() = shell.envOpenEnv

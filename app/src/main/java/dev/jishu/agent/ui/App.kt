@@ -102,12 +102,7 @@ fun JiShuApp(state: AppState) {
     LaunchedEffect(state.shell.navIntent) {
         val intent = state.shell.navIntent ?: return@LaunchedEffect
         state.shell.navIntent = null
-        val sec = intent.section
-        if (sec != null && intent.screen == Screen.Tools) {
-            // 工具页批 3 前仍是折叠卡：section 先写展开态，批 3 改拼 ToolsSection 栈后删这行
-            state.shell.toolsExpanded = sec
-        }
-        // 管理中心 section 不再写 settingsOpen：apply 直接拼 Home→Settings→SettingsSection(section)
+        // section 不写展开态：apply 直接拼栈（Settings→SettingsSection / Tools→ToolsSection）
         nav.apply(intent)
     }
 
@@ -326,7 +321,9 @@ fun JiShuApp(state: AppState) {
                         Screen.Home -> 0
                         Screen.Hub, Screen.Settings, Screen.Sessions -> 1
                         Screen.Tools, is Screen.SettingsSection, is Screen.Review -> 2
-                        is Screen.ToolsSection, is Screen.Editor, is Screen.Sub -> 3
+                        is Screen.Editor, is Screen.Sub -> 3
+                        // MCP 单服务工具清单（mcp:<id>）是四级页，层级比三级页深一档
+                        is Screen.ToolsSection -> if (s.id.startsWith("mcp:")) 4 else 3
                     }
                     val spec = tween<androidx.compose.ui.unit.IntOffset>(
                         durationMillis = 260, easing = FastOutSlowInEasing,
@@ -363,8 +360,14 @@ fun JiShuApp(state: AppState) {
                         onOpenEditor = { kind, id -> nav.open(Screen.Editor(kind, id)) },
                         onBack = { nav.back() },
                     )
-                    // 批 3 前占位回落：工具三级页先回工具页，保证中间态不落空白页。
-                    is Screen.ToolsSection -> ToolsScreen(state, onBack = { nav.back() }, onOpenTab = { id -> nav.open(Screen.Sub(id)) })
+                    // 工具三级页（批 3）：分区内容整页，mcp:<id> 为单服务工具清单四级页
+                    is Screen.ToolsSection -> ToolsScreen(
+                        state,
+                        section = current.id,
+                        onOpenSection = { id -> nav.open(Screen.ToolsSection(id)) },
+                        onBack = { nav.back() },
+                        onOpenTab = { id -> nav.open(Screen.Sub(id)) },
+                    )
                     // 编辑三级页（批 2）：模型/快捷/定时/日志/提示词条目/十层单层
                     is Screen.Editor -> EditorPage(
                         state,
@@ -373,7 +376,12 @@ fun JiShuApp(state: AppState) {
                         onBack = { nav.back() },
                     )
                     Screen.Sessions -> SessionManagerScreen(state, onBack = { nav.back() })
-                    Screen.Tools -> ToolsScreen(state, onBack = { nav.back() }, onOpenTab = { id -> nav.open(Screen.Sub(id)) })
+                    Screen.Tools -> ToolsScreen(
+                        state,
+                        onOpenSection = { id -> nav.open(Screen.ToolsSection(id)) },
+                        onBack = { nav.back() },
+                        onOpenTab = { id -> nav.open(Screen.Sub(id)) },
+                    )
                     is Screen.Sub -> when (current.id) {
                         4 -> ScriptsScreen(state, onBack = { nav.back() })
                         5 -> CharactersScreen(state, onBack = { nav.back() })
@@ -414,6 +422,8 @@ fun JiShuApp(state: AppState) {
     // 否则 Agent 会静默卡在 await() 上，看起来像「没反应」。
     // 备份 SAF launcher 常驻根级：进了备份二级页一级列表已销毁，launcher 不能挂页面里
     SettingsSafHost(state)
+    // 技能导入 SAF launcher 同样常驻根级：技能三级页销毁时导入回调写 host 不丢
+    ToolsSafHost(state)
     ApprovalDialog(state)
     // 文档全屏阅读 + 批注浮层（P3）：挂根级，任何页都能打开
     state.shell.docRequest?.let { req ->

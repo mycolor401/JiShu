@@ -1,11 +1,8 @@
 package dev.jishu.agent.ui
 
 import android.content.Intent
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Log
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -32,8 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Extension
@@ -51,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.zIndex
@@ -80,7 +75,6 @@ import dev.jishu.agent.tools.TeamTaskSpec
 import dev.jishu.agent.gui.A11yBootstrap
 import dev.jishu.agent.gui.A11yService
 import dev.jishu.agent.tools.SkillImporter
-import dev.jishu.agent.tools.Skills
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -94,81 +88,53 @@ import java.io.File
  * 现在每张卡先讲清「这一块能干什么」，点了才展开具体动作，每个动作后面都跟一句说明。
  */
 @Composable
-fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Unit)? = null) {
+fun ToolsScreen(
+    app: AppState,
+    /** null=一级列表；非空=三级页分区 id（ui/team/fs/skill/mcp/all），mcp:<id>=单服务工具清单四级页 */
+    section: String? = null,
+    onOpenSection: (String) -> Unit = {},
+    onOpenTab: (Int) -> Unit = {},
+    onBack: (() -> Unit)? = null,
+) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    // 状态全在 host（批 3 上提）：一级列表与三级页是两个组合，切页销毁不丢；
+    // 这里只做 by 别名，下面的内容代码一行不用改口径。
+    val host = app.toolsHost
+    val scope = host.scope
+    var report by host.reportState
+    var busyA11y by host.busyA11yState
+    var editMcp by host.editMcpState
+    var teamMapPicker by host.teamMapPickerState
+    var teamShowDispatch by host.teamShowDispatchState
+    var probe by host.probeState
+    var importingSkill by host.importingSkillState
+    var skillMsg by host.skillMsgState
+    var skillMsgErr by host.skillMsgErrState
+    var viewSkillName by host.viewSkillNameState
+    var viewSkillOpen by host.viewSkillOpenState
+    var newSkillOpen by host.newSkillOpenState
+    var showAllSkills by host.showAllSkillsState
+    var memoryOpen by host.memoryOpenState
+    var autoMemory by host.autoMemoryState
+    var memoryCount by host.memoryCountState
+    var skills by host.skillsState
+    var rootOk by host.rootOkState
+    // 技能列表首帧同步填（原 remember 初值口径）：host 构造时 runtime 未必就绪，拖到首帧
+    remember { if (!host.skillsLoaded) host.reloadSkills(app); Unit }
 
-    var report by remember { mutableStateOf("") }
-    var busyA11y by remember { mutableStateOf(false) }
-    // MCP 服务器管理：能力页是唯一入口（添加/编辑/停用都在这张卡里，设置页不再留一份）
-    var editMcp by remember { mutableStateOf<McpServerConfig?>(null) }
-    // 多 Agent 团队弹窗状态提升到页面级：卡片展开内容滚出屏幕时 Dialog 不该被带走
-    var teamMapPicker by remember { mutableStateOf<String?>(null) }
-    var teamShowDispatch by remember { mutableStateOf(false) }
-    var probe by remember { mutableStateOf("") }
-    // 技能导入：SAF 选文件是异步的，落盘后要刷新计数；失败原因就地回显在技能卡里
-    var importingSkill by remember { mutableStateOf(false) }
-    var skillMsg by remember { mutableStateOf("") }
-    var skillMsgErr by remember { mutableStateOf(false) }
-    var viewSkillName by remember { mutableStateOf("") }
-    var viewSkillOpen by remember { mutableStateOf(false) }
-    var newSkillOpen by remember { mutableStateOf(false) }
-    // 技能超过 6 个时默认只铺前 6 格，其余折成一行「另有 N 个」
-    var showAllSkills by remember { mutableStateOf(false) }
-    // 记忆宫殿管理弹窗（查看/编辑/删除/导出长期记忆）
-    var memoryOpen by remember { mutableStateOf(false) }
-    // 自动沉淀开关的界面态：直接写 prefs 不触发重组，本地 state 让开关立刻跟手
-    var autoMemory by remember { mutableStateOf(app.prefs.autoMemoryExtract) }
-    // 记忆条数徽标：进页面读一次 + memoryVersion 变化（自动沉淀落库）时重读
-    var memoryCount by remember { mutableStateOf(0) }
     LaunchedEffect(app.memoryVersion) {
         memoryCount = withContext(Dispatchers.IO) { runCatching { app.memory.all().size }.getOrDefault(0) }
     }
-    var skills by remember { mutableStateOf(Skills.list(app.runtime()).map { it.first to it.second }) }
-    // 有 root 才把「一键开启」摆出来，没 root 就老老实实引导去系统设置页
-    var rootOk by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         app.refreshA11y()
-        skills = Skills.list(app.runtime()).map { it.first to it.second }
+        host.reloadSkills(app)
         rootOk = withContext(Dispatchers.IO) { A11yBootstrap.hasRootCached() }
     }
 
     val uiTools = app.registry.specs.filter { it.name.startsWith("ui_") }
 
-    val reloadSkills = {
-        skills = Skills.list(app.runtime()).map { it.first to it.second }
-    }
-
-    /**
-     * 选 .md / .zip 技能包。
-     * MIME 刻意用通配：部分 ROM 没注册 text/markdown，指定类型会把 .md 直接灰掉选不中；
-     * 真正的类型判断放在 SkillImporter 里按魔数+扩展名做。
-     */
-    val skillPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            importingSkill = true
-            skillMsg = ""
-            val res = withContext(Dispatchers.IO) {
-                runCatching {
-                    val dn = runCatching {
-                        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                    }.getOrNull()
-                    SkillImporter.import(ctx, uri, dn)
-                }
-            }
-            importingSkill = false
-            res.onSuccess {
-                skillMsgErr = false
-                skillMsg = if (it.overwrote) "已更新技能：${it.name}" else "已导入技能：${it.name}"
-                reloadSkills()
-            }.onFailure {
-                skillMsgErr = true
-                skillMsg = "导入失败：${it.message ?: it.javaClass.simpleName}"
-            }
-        }
-    }
+    val reloadSkills = { host.reloadSkills(app) }
 
     if (memoryOpen) {
         MemoryManagerDialog(app = app, onClose = { memoryOpen = false })
@@ -221,16 +187,43 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
         val density = LocalDensity.current
         // 初值给 84dp 估高：首帧就按近似栏高留白，onSizeChanged 实测后校正，避免进页跳一下
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
-        JHeader(
-            title = "工具与能力",
-            subtitle = "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
+        // 三级页顶栏：标题=分区名，摘要=该分区一句话；一级列表保持原总览口径
+        val sectionTitle = when {
+            section == null -> "工具与能力"
+            section == "ui" -> "界面操作"
+            section == "team" -> "多 Agent 团队与 Git"
+            section == "fs" -> "改动回滚"
+            section == "skill" -> "技能与记忆"
+            section == "mcp" -> "MCP 外部工具"
+            section == "all" -> "全部工具清单"
+            section.startsWith("mcp:") -> app.prefs.mcpServers
+                .firstOrNull { it.id == section.removePrefix("mcp:") }?.name?.ifBlank { "未命名" } ?: "MCP 服务"
+            else -> "工具与能力"
+        }
+        val sectionSubtitle = when {
+            section == null -> "${app.registry.specs.size} 个工具 · ${skills.size} 个技能 · " +
                 when {
                     app.shell.a11yReady -> "无障碍已就绪"
                     // 「已启用·未连接」对外行话：用户只关心能不能用、不能用的原因是什么
                     app.shell.a11yEnabled -> "无障碍服务待唤醒"
                     else -> "无障碍未开启"
-                },
-            subtitleColor = if (app.shell.a11yReady) TextDim else Warn,
+                }
+            section == "ui" -> "像人一样看屏幕、点控件、打字"
+            section == "team" -> "子 Agent 并行干活，分支隔离，逐个审查合并"
+            section == "fs" -> "把本会话写过的文件恢复成改之前的样子"
+            section == "skill" -> "${skills.size} 个技能 · 长期记忆 $memoryCount 条"
+            section == "mcp" -> "${app.registry.namesWithPrefix("mcp_").size} 个工具随请求发送"
+            section == "all" -> "模型能调用的每一个工具，含风险等级"
+            section.startsWith("mcp:") -> {
+                val cfg = app.prefs.mcpServers.firstOrNull { it.id == section.removePrefix("mcp:") }
+                if (cfg == null) "服务已删除" else "${app.registry.namesWithPrefix(dev.jishu.agent.mcp.McpTool.prefixOf(cfg)).size} 个工具"
+            }
+            else -> ""
+        }
+        JHeader(
+            title = sectionTitle,
+            subtitle = sectionSubtitle,
+            subtitleColor = if (section != null || app.shell.a11yReady) TextDim else Warn,
             titleSize = 24.sp,
             titleWeight = FontWeight.Normal,
             titleEllipsize = true,
@@ -246,7 +239,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
         )
         LazyColumn(
             Modifier.fillMaxSize(),
-            state = app.toolsList,
+            state = if (section == null) app.toolsList else remember(section) { LazyListState() },
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
                 top = with(density) { headerPx.toDp() } + 10.dp,
@@ -257,6 +250,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
 
         /* ===== 第一段：能做什么（可点的能力卡） ===== */
         /* ---------- 主功能 1：界面操作 ---------- */
+        if (section == null || section == "ui") {
         item {
             CapabilityCard(
                 icon = Icons.Outlined.TouchApp,
@@ -270,8 +264,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         else -> JChip("未开启", Warn, WarnSoft)
                     }
                 },
-                expanded = app.shell.toolsExpanded == "ui",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "ui") null else "ui" },
+                expanded = section == "ui",
+                pageMode = section == "ui",
+                onToggle = { onOpenSection("ui") },
             ) {
                 if (!app.shell.a11yReady) {
                     if (app.shell.a11yEnabled) {
@@ -391,8 +386,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 if (probe.isNotBlank()) JMonoHint(probe)
             }
         }
+        }
 
         /* ---------- 脚本库：从「界面操作」菜单里提出来独立成卡 ---------- */
+        if (section == null) {
         item {
             // 之前藏在「界面操作」展开菜单的最后一行，没人会翻到那儿。
             // 卡片右上角直接给脚本数，展开就能跑最近用过的脚本。
@@ -403,8 +400,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 tint = CapTint.Action,
                 desc = "把点击流程存成脚本，点一下就重放",
                 badge = { JChip(if (list.isEmpty()) "暂无脚本" else "${list.size} 个脚本", TextSub, CardAlt) },
-                expanded = app.shell.toolsExpanded == "script",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "script") null else "script" },
+                expanded = false,
+                onToggle = { onOpenTab(4) },
             ) {
                 if (list.isEmpty()) {
                     MenuRow("还没有脚本", "进脚本库手写一套，或让模型用 script_save 存下来") { onOpenTab(4) }
@@ -438,8 +435,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 }
             }
         }
+        }
 
         /* ---------- 角色卡（模块四） ---------- */
+        if (section == null) {
         item {
             CapabilityCard(
                 icon = Icons.Outlined.Face,
@@ -447,8 +446,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 tint = CapTint.Persona,
                 desc = "角色卡：人设 / 世界书 / 剧情记忆，会话可绑定",
                 badge = { JChip(if (app.chars.characters.isEmpty()) "暂无角色" else "${app.chars.characters.size} 个角色", TextSub, CardAlt) },
-                expanded = app.shell.toolsExpanded == "character",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "character") null else "character" },
+                expanded = false,
+                onToggle = { onOpenTab(5) },
             ) {
                 if (app.chars.characters.isEmpty()) {
                     MenuRow("还没有角色", "新建一张角色卡，或从剪贴板导入 JSON") { onOpenTab(5) }
@@ -477,8 +476,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 }
             }
         }
+        }
 
         /* ---------- 主功能 5：多 Agent 团队 ---------- */
+        if (section == null || section == "team") {
         item {
             val teamActive = app.teamTasks.count {
                 it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED)
@@ -496,8 +497,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         if (teamActive == 0) CardAlt else AccentSoft,
                     )
                 },
-                expanded = app.shell.toolsExpanded == "team",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "team") null else "team" },
+                expanded = section == "team",
+                pageMode = section == "team",
+                onToggle = { onOpenSection("team") },
             ) {
                 TeamSection(
                     app = app,
@@ -508,8 +510,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 )
             }
         }
+        }
 
         /* ---------- 文件浏览器（参考 aimini 的文件页：双根目录树） ---------- */
+        if (section == null) {
         item {
             CapabilityCard(
                 icon = Icons.Outlined.FolderOpen,
@@ -522,12 +526,14 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 onToggle = { onOpenTab(6) },
             ) {}
         }
+        }
 
         /* ---------- 主功能 3：改动回滚 ---------- */
         // 这张卡原来叫「文件与检查点」，图标是文件夹，说明写「读写手机上的文件」——
         // 三样全都指向「文件管理」，而上一层已经有一张「文件管理」卡了。
         // 它实际只干一件事：把本会话写过的文件恢复成改之前的样子。
         // 所以名字、图标、说明统一按「撤销」来写，别再跟浏览文件混在一起。
+        if (section == null || section == "fs") {
         item {
             CapabilityCard(
                 icon = Icons.Outlined.Restore,
@@ -535,8 +541,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 tint = CapTint.Sys,
                 desc = "改错了能退回去。每次写文件前自动备份，一键恢复成本轮之前的样子。",
                 badge = { JChip("本会话", TextSub, CardAlt) },
-                expanded = app.shell.toolsExpanded == "fs",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "fs") null else "fs" },
+                expanded = section == "fs",
+                pageMode = section == "fs",
+                onToggle = { onOpenSection("fs") },
             ) {
                 MenuRow(
                     "回滚最近一批改动",
@@ -548,8 +555,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 }
             }
         }
+        }
 
         /* ---------- 主功能 4：技能与记忆 ---------- */
+        if (section == null || section == "skill") {
         item {
             CapabilityCard(
                 icon = Icons.Outlined.AutoAwesome,
@@ -557,8 +566,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 tint = CapTint.Skill,
                 desc = "把做法写成 SKILL.md 放进目录，我下次遇到同类任务就按你的写法来。",
                 badge = { JChip("${skills.size} 个技能", TextSub, CardAlt) },
-                expanded = app.shell.toolsExpanded == "skill",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "skill") null else "skill" },
+                expanded = section == "skill",
+                pageMode = section == "skill",
+                onToggle = { onOpenSection("skill") },
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -570,7 +580,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         kind = JBtn.Secondary,
                         small = true,
                         enabled = !importingSkill,
-                    ) { skillPicker.launch(arrayOf("*/*")) }
+                    ) { host.launchSkillPicker?.invoke() }
                     JButton(
                         text = "新建技能",
                         modifier = Modifier.weight(1f),
@@ -626,8 +636,10 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 )
             }
         }
+        }
 
         /* ---------- MCP（常驻显示：空态也要能点「+ 添加」，否则无配置时入口自锁） ---------- */
+        if (section == null || section == "mcp") {
         item {
             val mcpNames = app.registry.namesWithPrefix("mcp_")
             CapabilityCard(
@@ -642,11 +654,9 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         if (mcpNames.isEmpty()) CardAlt else AccentSoft,
                     )
                 },
-                expanded = app.shell.toolsExpanded == "mcp" || app.shell.toolsExpanded?.startsWith("mcp:") == true,
-                onToggle = {
-                    val on = app.shell.toolsExpanded == "mcp" || app.shell.toolsExpanded?.startsWith("mcp:") == true
-                    app.shell.toolsExpanded = if (on) null else "mcp"
-                },
+                expanded = section == "mcp",
+                pageMode = section == "mcp",
+                onToggle = { onOpenSection("mcp") },
             ) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
@@ -663,7 +673,6 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 app.prefs.mcpServers.forEach { cfg ->
                     val st = app.mcpStatuses.firstOrNull { it.id == cfg.id }
                     val names = app.registry.namesWithPrefix(McpTool.prefixOf(cfg))
-                    val open = app.shell.toolsExpanded == "mcp:" + cfg.id
                     MenuRow(
                         title = cfg.name.ifBlank { "未命名" },
                         desc = "${st?.message ?: "未连接"} · ${names.size} 个工具",
@@ -680,7 +689,7 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                                 }
                                 if (names.isNotEmpty()) {
                                     Icon(
-                                        if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                        Icons.Filled.ChevronRight,
                                         null,
                                         tint = TextDim,
                                         modifier = Modifier.padding(start = 4.dp).size(18.dp),
@@ -688,22 +697,8 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                                 }
                             }
                         },
-                        onClick = { if (names.isNotEmpty()) app.shell.toolsExpanded = if (open) "mcp" else "mcp:" + cfg.id },
+                        onClick = { if (names.isNotEmpty()) onOpenSection("mcp:" + cfg.id) },
                     )
-                    if (open && names.isNotEmpty()) {
-                        Column(Modifier.fillMaxWidth().padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            names.forEach { full ->
-                                val tip = app.registry.specs.firstOrNull { it.name == full }?.description
-                                    ?.substringAfter("] ", "")
-                                    ?.lineSequence()?.firstOrNull()?.take(60)
-                                MenuRow(
-                                    title = full.removePrefix(McpTool.prefixOf(cfg)),
-                                    desc = tip ?: "",
-                                )
-                            }
-                        }
-                        Box(Modifier.size(6.dp))
-                    }
                 }
                 MenuRow(title = "重新连接全部", desc = "改完配置或网络恢复后，点这里重新握手并拉工具列表") {
                     app.mcp.invalidate()
@@ -715,19 +710,48 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                 )
             }
         }
+        }
+
+        /* ---------- MCP 单服务工具清单（四级页，原 mcp:<id> 内联展开） ---------- */
+        if (section != null && section.startsWith("mcp:")) {
+            item {
+                val cfg = app.prefs.mcpServers.firstOrNull { it.id == section.removePrefix("mcp:") }
+                if (cfg == null) {
+                    JHint("这个 MCP 服务已删除，返回上一页重新选。")
+                } else {
+                    val names = app.registry.namesWithPrefix(McpTool.prefixOf(cfg))
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (names.isEmpty()) {
+                            JHint("这个服务还没拉到工具，回到上一页点「重新连接全部」试试。")
+                        }
+                        names.forEach { full ->
+                            val tip = app.registry.specs.firstOrNull { it.name == full }?.description
+                                ?.substringAfter("] ", "")
+                                ?.lineSequence()?.firstOrNull()?.take(60)
+                            MenuRow(
+                                title = full.removePrefix(McpTool.prefixOf(cfg)),
+                                desc = tip ?: "",
+                            )
+                        }
+                    }
+                }
+            }
+        }
 
         /* ===== 第三段：工具清单（默认折叠） ===== */
+        if (section == null) {
         item(key = "grp-tools") {
             JGroupLabel("模型能调用的工具")
         }
+        }
 
         /* ---------- 完整工具清单（默认折叠） ---------- */
+        if (section == null) {
         item {
-            val open = app.shell.toolsExpanded == "all"
             Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().clickable {
-                        app.shell.toolsExpanded = if (open) null else "all"
+                        onOpenSection("all")
                     }.padding(horizontal = 4.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -740,15 +764,16 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
                         )
                     }
                     Icon(
-                        if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        Icons.Filled.ChevronRight,
                         null, tint = TextDim, modifier = Modifier.size(20.dp),
                     )
                 }
                 Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(1.dp).background(Line.copy(alpha = 0.7f)))
             }
         }
+        }
 
-        if (app.shell.toolsExpanded == "all") {
+        if (section == "all") {
             val grouped = app.registry.specs.groupBy { spec ->
                 when {
                     spec.name.startsWith("ui_") -> "界面操作 · 无障碍"
@@ -898,12 +923,14 @@ private fun CapabilityCard(
     badge: @Composable () -> Unit,
     expanded: Boolean,
     onToggle: () -> Unit,
+    /** 三级页模式（批 3）：只渲染内容，行头/分割线不画——标题已在页顶栏 */
+    pageMode: Boolean = false,
     /** 图标分组色：6 张卡全绿时扫读只能靠读字，和设置页一样按用途分色 */
     tint: Color = Accent,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        Row(
+        if (!pageMode) Row(
             Modifier
                 .fillMaxWidth()
                 .clickable { onToggle() }
@@ -923,7 +950,7 @@ private fun CapabilityCard(
                 Text(
                     desc,
                     color = TextDim, fontSize = 13.sp, lineHeight = 17.sp,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -931,7 +958,7 @@ private fun CapabilityCard(
             Box(Modifier.width(6.dp))
             badge()
             Icon(
-                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                Icons.Filled.ChevronRight,
                 null, tint = TextDim,
                 modifier = Modifier.padding(start = 4.dp).size(20.dp),
             )
@@ -943,7 +970,7 @@ private fun CapabilityCard(
                 content = content,
             )
         }
-        Box(
+        if (!pageMode) Box(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 40.dp, end = 4.dp)
@@ -1349,8 +1376,7 @@ private fun TeamSection(
 
     /* git 分支隔离 + GitHub 远程协作开关内嵌到本卡片顶部：和团队看板同页，
        不用再去设置页找。开启后下方看板立即可用。 */
-    JCard {
-        JCardTitle("Git 分支隔离")
+    JFlatSection(title = "Git 分支隔离") {
         JSwitchRow(
             title = "启用 Git 分支隔离",
             subtitle = "开启后新建对话自动切独立分支+工作副本，与主项目隔离，可合并/回退/删除；关闭=纯普通对话，直接在项目目录改代码",
@@ -1361,13 +1387,10 @@ private fun TeamSection(
         JHint("关掉后不建仓库/分支/工作副本，界面隐藏分支合并回退，只影响新建对话。")
     }
     if (!app.gitEnabled) {
-        JCard {
-            JHint("开启上面的「Git 分支隔离」开关后，子 Agent 就能在独立分支上并行干活了。")
-        }
+        JHint("开启上面的「Git 分支隔离」开关后，子 Agent 就能在独立分支上并行干活了。")
         return
     }
-    JCard {
-        JCardTitle("GitHub 远程协作")
+    JFlatSection(title = "GitHub 远程协作") {
         JSwitchRow(
             title = "启用 GitHub 远程协作",
             subtitle = "开启后 AI 可把当前对话分支推送到 GitHub、或基于它开 Pull Request（均需人工审批）",
@@ -1389,10 +1412,7 @@ private fun TeamSection(
         }
     }
 
-    JCard {
-        JCardTitle("团队总览") {
-            JTextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 13.sp) }
-        }
+    JFlatSection(title = "团队总览", trailing = { JTextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 13.sp) } }) {
         val project = File(prefs.projectDir).name.ifBlank { "未设置" }
         val active = app.teamTasks.count { it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED) }
         JHint(
@@ -1401,26 +1421,21 @@ private fun TeamSection(
         )
     }
 
-    JCard {
-        JCardTitle("模型分档映射")
+    JFlatSection(title = "模型分档映射") {
         JHint("CODE→强模型，TEST→中档，DOCS/RESEARCH→轻量；留空回退当前模型。")
         TeamModelRow("强模型 · 写代码/重构", prefs.teamModelStrong, profiles) { onMapPicker("strong") }
         TeamModelRow("中档模型 · 测试/调研", prefs.teamModelMedium, profiles) { onMapPicker("medium") }
         TeamModelRow("轻量模型 · 文档/翻译", prefs.teamModelLight, profiles) { onMapPicker("light") }
     }
 
-    JCard {
-        JCardTitle("并行配额")
+    JFlatSection(title = "并行配额") {
         JHint("全局并行度是所有项目共享的总并发；每项目分支数超上限时，派遣前会自动无损清理已终结任务的残留分支。")
         TeamStepper("全局总并行度", prefs.teamMaxParallel, 1..15) { prefs.teamMaxParallel = it }
         TeamStepper("每项目最大分支数", prefs.teamMaxBranches, 2..20) { prefs.teamMaxBranches = it }
         TeamStepper("单任务最大回退次数", prefs.teamMaxRetries, 0..5) { prefs.teamMaxRetries = it }
     }
 
-    JCard {
-        JCardTitle("团队任务") {
-            JButton("+ 新派遣", small = true, kind = JBtn.Primary) { onShowDispatch(true) }
-        }
+    JFlatSection(title = "团队任务", trailing = { JButton("+ 新派遣", small = true, kind = JBtn.Primary) { onShowDispatch(true) } }) {
         if (app.teamTasks.isEmpty()) {
             JHint("还没有任务。点「+ 新派遣」，或直接在对话里让我派遣团队（我会调用 dispatch_team 工具）。")
         } else {
@@ -1434,10 +1449,7 @@ private fun TeamSection(
     // 合并冲突辅助卡：有冲突才出现，列冲突文件 + 重新合并入口
     val conflict = app.teamConflict
     if (conflict != null && conflict.files.isNotEmpty()) {
-        JCard {
-            JCardTitle("⚠ 合并冲突") {
-                JButton("重新合并", small = true, kind = JBtn.Primary) { app.mergeTeamTask(conflict.taskId) }
-            }
+        JFlatSection(title = "⚠ 合并冲突", trailing = { JButton("重新合并", small = true, kind = JBtn.Primary) { app.mergeTeamTask(conflict.taskId) } }) {
             JHint("分支 ${conflict.branch} 有 ${conflict.files.size} 个文件冲突。点文件看三方差异，逐个人工裁决。")
             conflict.files.forEach { f ->
                 Row(

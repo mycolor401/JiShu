@@ -93,7 +93,7 @@ fun formatMsgTimeFull(
 
 /**
  * token 数的短写法，用于副标题行这种宽度极紧的位置。
- * 例：860 → "860"，12_800 → "12.8k"，1_234_567 → "1.23M"
+ * 例：860 → "860"，12_800 → "12.8k"，1_234_567 → "1.23M"，3_917_580_000 → "3.92B"
  *
  * 为什么不复用 formatCharCount：那个带「字」后缀且固定一位小数（123456 → "123.4k 字"），
  * 在副标题行里既太长又会被误读成「字数」。这里只给数字 + 量级，由调用方补单位。
@@ -105,7 +105,10 @@ fun formatTokens(n: Long): String {
     return when {
         v < 1_000 -> "$v"
         v < 1_000_000 -> String.format(Locale.US, "%.1fk", v / 1_000.0)
-        else -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
+        v < 1_000_000_000 -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
+        // 累计账本已到十亿级（真机 3917.58M），M 不进位数字会越长越难读
+        v < 1_000_000_000_000 -> String.format(Locale.US, "%.2fB", v / 1_000_000_000.0)
+        else -> String.format(Locale.US, "%.2fT", v / 1_000_000_000_000.0)
     }
 }
 

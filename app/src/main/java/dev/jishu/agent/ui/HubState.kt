@@ -118,7 +118,6 @@ class HubState(
             openTaskReview(taskId)
             return
         }
-        shell.toolsExpanded = "team"
         refreshTeamTasks()
         shell.navIntent = NavIntent(Screen.Tools, "team")
     }

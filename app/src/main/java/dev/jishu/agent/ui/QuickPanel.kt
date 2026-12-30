@@ -317,8 +317,7 @@ fun QuickPanel(
     // 按 host 聚合供应商消耗；label 用对应档案名（没有就用主机名）
     val vendorUsage = remember(models, profiles) {
         models.groupBy { it.host }.map { (host, list) ->
-            val prof = profiles.firstOrNull { usageHostOf(it.baseUrl) == host }
-            val label = prof?.name?.takeIf { it.isNotBlank() } ?: host.ifBlank { "未知来源" }
+            val label = vendorLabel(profiles, host)
             val prompt = list.sumOf { it.promptTokens }
             val completion = list.sumOf { it.completionTokens }
             val pricing = profiles.firstOrNull { usageHostOf(it.baseUrl) == host && it.hasPricing }
@@ -463,7 +462,7 @@ fun QuickPanel(
                         buildString {
                             append("今日 ${snap.todayRequests} 次请求")
                             if (todayCost != null) append(" · 估算 ¥").append(String.format(Locale.US, "%.2f", todayCost))
-                            if (snap.failRate > 0) append(" · 工具失败率 ${snap.failRate}%")
+                            if (snap.toolFails > 0) append(" · 工具失败率 " + failRateText(snap.toolFails, snap.toolCalls))
                         },
                         color = TextSub,
                         fontSize = 13.sp,
@@ -505,8 +504,7 @@ fun QuickPanel(
                                             sl.label,
                                             color = TextSub,
                                             fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                            maxLines = 2,
                                             modifier = Modifier.weight(1f),
                                         )
                                         Text(
@@ -565,8 +563,7 @@ fun QuickPanel(
                                     },
                                     color = TextDim,
                                     fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    maxLines = 2,
                                     modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
                                 )
                             }
@@ -582,15 +579,14 @@ fun QuickPanel(
                         val top = models.take(8)
                         val maxM = top.maxOf { it.totalTokens }.coerceAtLeast(1L)
                         top.forEach { m ->
-                            val hostLabel = profiles.firstOrNull { usageHostOf(it.baseUrl) == m.host }?.name
-                                ?.takeIf { it.isNotBlank() } ?: m.host.ifBlank { "未知来源" }
+                            val hostLabel = vendorLabel(profiles, m.host)
                             val cache = if (m.promptTokens > 0L) (m.cachedTokens * 100 / m.promptTokens).toInt() else -1
                             val pricing = profiles.firstOrNull { usageHostOf(it.baseUrl) == m.host && it.hasPricing }
                             val cost = pricing?.estimateCost(m.promptTokens, m.completionTokens)
                             Column(Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        m.model.ifBlank { "未知模型" },
+                                        dev.jishu.agent.core.ModelName.stripVendor(m.model).ifBlank { "未知模型" },
                                         color = TextMain,
                                         fontSize = 14.sp,
                                         maxLines = 1,
@@ -628,8 +624,7 @@ fun QuickPanel(
                                     },
                                     color = TextDim,
                                     fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    maxLines = 2,
                                     modifier = Modifier.padding(top = 3.dp, bottom = 2.dp),
                                 )
                             }
@@ -714,32 +709,26 @@ fun QuickPanel(
                             }
                         }
                     }
-                    JHint(
-                        if (snap.cacheHitRate >= 0) {
-                            "累计 ${formatTokens(snap.totalTokens)} tokens · 输入缓存命中 ${snap.cacheHitRate}%"
-                        } else {
-                            "累计 ${formatTokens(snap.totalTokens)} tokens · 端点未返回缓存字段"
-                        },
-                    )
                 }
 
                 /* ---- 账本明细（原工具页「用量」分区独有项，统计主场统一到右侧） ---- */
                 JFlatSection(title = "账本明细") {
                     JInfoRow(
                         "工具调用",
-                        "累计 ${formatTokens(snap.toolCalls)} 次 · 今日 ${formatTokens(snap.todayTools)} 次 · " +
-                            "累计失败 ${formatTokens(snap.toolFails)} 次（失败率 ${snap.failRate}%）",
+                        "累计 ${formatTokens(snap.toolCalls)} 次 · 今日 ${formatTokens(snap.todayTools)} 次" +
+                            if (snap.toolFails > 0) {
+                                "\n失败 ${formatTokens(snap.toolFails)} 次（${failRateText(snap.toolFails, snap.toolCalls)}）"
+                            } else "",
                     )
                     JInfoRow(
                         "累计输入 · 输出",
                         buildString {
-                            append("输入 ${formatTokens(snap.promptTokens)} · 输出 ${formatTokens(snap.completionTokens)}")
+                            append("累计 ${formatTokens(snap.totalTokens)} · 输入 ${formatTokens(snap.promptTokens)} · 输出 ${formatTokens(snap.completionTokens)}")
                             if (snap.cacheHitRate < 0) {
-                                append(" · 端点未返回缓存字段")
+                                append("\n端点未返回缓存字段")
                             } else {
-                                append(" · 累计缓存命中 ${snap.cacheHitRate}%")
+                                append("\n缓存命中 累计 ${snap.cacheHitRate}%")
                                 if (snap.todayCacheHitRate >= 0) append(" · 今日 ${snap.todayCacheHitRate}%")
-                                append("（命中 ${formatTokens(snap.cachedTokens)} / ${formatTokens(snap.promptTokens)}）")
                             }
                         },
                     )
@@ -823,6 +812,35 @@ private data class VendorBalanceRow(
 ) {
     val custom: Boolean get() = balanceUrl.isNotBlank() && balancePath.isNotBlank()
 }
+
+/**
+ * 供应商显示名：优先配置档案名。账本按 host 分桶，档案改过 baseUrl 后
+ * 旧桶的 host 对不上任何档案（真机满屏 token-plan.maas.… 域名串就是这么来的）：
+ * 先精确匹配，再按可注册域（末两段）模糊匹配同域档案，最后才缩写域名。
+ */
+private fun vendorLabel(profiles: List<ModelProfile>, host: String): String {
+    if (host.isBlank()) return "未知来源"
+    profiles.firstOrNull { usageHostOf(it.baseUrl) == host }?.name
+        ?.takeIf { it.isNotBlank() }?.let { return it }
+    val domain = host.split('.').takeLast(2).joinToString(".")
+    profiles.firstOrNull { usageHostOf(it.baseUrl).split('.').takeLast(2).joinToString(".") == domain }
+        ?.name?.takeIf { it.isNotBlank() }?.let { return it }
+    return shortHost(host)
+}
+
+/** 域名缩写：剥掉 api/maas/token-plan 等路由前缀段和顶级域，只留主体段。 */
+private fun shortHost(host: String): String {
+    val drop = setOf("api", "maas", "maas-api", "token-plan", "www", "gateway", "openapi", "openai")
+    var labels = host.split('.').filter { it.isNotBlank() }
+    while (labels.size > 2 && labels.first() in drop) labels = labels.drop(1)
+    if (labels.size > 1) labels = labels.dropLast(1) // 顶级域不提供信息
+    val joined = labels.joinToString(".")
+    return if (joined.length <= 18) joined else labels.last()
+}
+
+/** 失败率一位小数：整数口径下 322/35.5k 会舍成 0%，和绝对数并排看像自相矛盾。 */
+private fun failRateText(fails: Long, calls: Long): String =
+    if (calls <= 0L) "0%" else String.format(Locale.US, "%.1f%%", fails * 100.0 / calls)
 
 /** 同 baseUrl + 同 key = 同一个钱包，只查一次；自定义额度接口取组内第一个配齐的档案。 */
 private fun groupVendorBalances(profiles: List<ModelProfile>): List<VendorBalanceRow> =
