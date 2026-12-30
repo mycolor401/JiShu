@@ -35,7 +35,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.ripple.RippleAlpha
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
@@ -72,6 +75,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.DpSize
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
+import io.github.suqi8.coui.kmp.effect.LocalCOUIMaterialEffectEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.ThemeController
@@ -110,6 +114,26 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
 @get:Composable val FieldShape get() = RoundedCornerShape(LocalJiShuColors.current.fieldRadius)
 @get:Composable val ChipShape get() = RoundedCornerShape(LocalJiShuColors.current.chipRadius)
 @get:Composable val ButtonShape get() = RoundedCornerShape(LocalJiShuColors.current.buttonRadius)
+
+/**
+ * 全局点击反馈收一档（用户 2026-12-30 反馈涟漪/阴影太重）：
+ * - foundation/M3 涟漪 alpha 压到默认约四成（pressed 0.10→0.04 等），
+ *   颜色不写死、继续跟 LocalContentColor，明暗主题都对。
+ *   带 alpha 的 RippleConfiguration 构造已弃用但仍是唯一能调 alpha 的入口，
+ *   无 warningsAsErrors，弃用警告可接受；将来被移除再换自研 Indication。
+ * - COUI 材质层全局关（见 JiShuTheme 内 LocalCOUIMaterialEffectEnabled）：
+ *   Button/IconButton/Chip/搜索胶囊/弹窗菜单的内阴影、边缘光、触摸聚光
+ *   一并去掉，只留按压缩放+按压色罩，贴合本设计系统「不用阴影」的口径。
+ */
+@Suppress("DEPRECATION")
+private val SoftRippleConfiguration = RippleConfiguration(
+    rippleAlpha = RippleAlpha(
+        draggedAlpha = 0.06f,
+        focusedAlpha = 0.04f,
+        hoveredAlpha = 0.03f,
+        pressedAlpha = 0.04f,
+    ),
+)
 
 @Composable
 fun JiShuTheme(
@@ -163,7 +187,12 @@ fun JiShuTheme(
                 // 还没有 Overlay* 组件，批3 弹窗
                 // 改走 Window* 变体（窗口级、无需宿主），或届时只在需要 Overlay 的
                 // 层级局部挂宿主，不再全屏常驻一层。
-                Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
+                CompositionLocalProvider(
+                    LocalRippleConfiguration provides SoftRippleConfiguration,
+                    LocalCOUIMaterialEffectEnabled provides false,
+                ) {
+                    Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
+                }
             }
         }
     }
