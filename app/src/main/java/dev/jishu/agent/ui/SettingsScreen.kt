@@ -2063,13 +2063,11 @@ private fun ScheduleEditorDialog(
                 },
             )
         },
+        secondaryButton = if (onDelete != null) {
+            { JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) } }
+        } else null,
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onDelete != null) {
-                    JDialogTextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) }
-                }
-                JDialogTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-            }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
         },
     )
 }
@@ -2410,15 +2408,12 @@ private fun ModelEditorDialog(
                 )
             }
         },
+        // 与「保存」同走 JButton small（COUI Small 档）：三按钮同高同基线、各占 1/3。
+        secondaryButton = if (onDelete != null) {
+            { JButton("删除", kind = JBtn.Danger, small = true, onClick = onDelete) }
+        } else null,
         dismissButton = {
-            // 与「保存」同走 JButton small（COUI Small 档）：三按钮同高同基线。
-            // 原来删除/取消是 M3 TextButton 裸文字、保存是 COUI 胶囊，行高对不齐。
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onDelete != null) {
-                    JButton("删除", kind = JBtn.Danger, small = true, modifier = Modifier.weight(1f), onClick = onDelete)
-                }
-                JButton("取消", kind = JBtn.Ghost, small = true, modifier = Modifier.weight(1f), onClick = onDismiss)
-            }
+            JButton("取消", kind = JBtn.Ghost, small = true, onClick = onDismiss)
         },
     )
 }
@@ -2485,13 +2480,11 @@ internal fun McpEditorDialog(
                 )
             }
         },
+        secondaryButton = if (onDelete != null) {
+            { JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) } }
+        } else null,
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onDelete != null) {
-                    JDialogTextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) }
-                }
-                JDialogTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-            }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
         },
     )
 }
@@ -2587,13 +2580,11 @@ private fun QuickEditorDialog(
                 )
             }
         },
+        secondaryButton = if (onDelete != null) {
+            { JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) } }
+        } else null,
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (onDelete != null) {
-                    JDialogTextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) }
-                }
-                JDialogTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
-            }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
         },
     )
 }
@@ -3150,31 +3141,43 @@ private fun PromptLayersSection(app: AppState) {
     var editing by remember { mutableStateOf<String?>(null) }
     var editText by remember { mutableStateOf("") }
 
-    // 十层规则是同构集合（标题 + 开关 + 一个改动标记），排两列：
-    // 原来每层占一整行、每行还带一行「01_system.md」文件名，十层 = 二十行文字，
-    // 是整个设置页最长的一段。文件名对用户没用（他在意的是「身份 / 纪律」这些标题），删掉。
-    JTwoCol(layers) { li ->
-        JTile(
-            title = li.title,
-            meta = if (li.enabled) "已启用" else "已关闭",
-            value = if (li.modified) "已改" else null,
-            valueColor = AccentDeep,
-            selected = li.modified,
-            trailing = {
-                JSwitchMini(
+    // 十层规则与下方「长期生效的额外要求」同为列表行（标题 + 状态 + 开关）：
+    // 原两列白卡网格与整页扁平列表格格不入（真机反馈）。点行编辑，开关独立消费点击。
+    JCard {
+        JCardTitle("内置规则十层")
+        JHint("点一行编辑内容，开关控制这一层是否拼进系统提示。")
+        layers.forEachIndexed { i, li ->
+            if (i > 0) JDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        editing = li.name
+                        editText = PromptAssets.read(ctx, li.name) ?: ""
+                    }
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        li.title,
+                        color = TextMain, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        (if (li.enabled) "已启用" else "已关闭") + if (li.modified) " · 已改" else "",
+                        color = if (li.modified) AccentDeep else TextSub,
+                        fontSize = 13.sp,
+                    )
+                }
+                Switch(
                     checked = li.enabled,
-                    onChange = { on ->
+                    onCheckedChange = { on ->
                         PromptAssets.setEnabled(ctx, li.name, on)
                         layers = PromptAssets.list(ctx)
                     },
                 )
-            },
-            onClick = {
-                editing = li.name
-                editText = PromptAssets.read(ctx, li.name) ?: ""
-            },
-            compact = true,
-        )
+            }
+        }
     }
 
     val name = editing
@@ -3193,6 +3196,7 @@ private fun PromptLayersSection(app: AppState) {
                     value = editText,
                     onChange = { editText = it },
                     modifier = Modifier.fillMaxWidth().height(340.dp),
+                    editor = true,
                     textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, lineHeight = 16.sp),
                 )
             },
@@ -3203,15 +3207,15 @@ private fun PromptLayersSection(app: AppState) {
                     editing = null
                 }) { Text("保存", fontSize = 13.sp) }
             },
+            secondaryButton = {
+                JDialogTextButton(onClick = {
+                    PromptAssets.reset(ctx, name)
+                    editText = PromptAssets.read(ctx, name) ?: ""
+                    layers = PromptAssets.list(ctx)
+                }) { Text("恢复默认", fontSize = 13.sp, maxLines = 1) }
+            },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    JDialogTextButton(onClick = {
-                        PromptAssets.reset(ctx, name)
-                        editText = PromptAssets.read(ctx, name) ?: ""
-                        layers = PromptAssets.list(ctx)
-                    }, modifier = Modifier.weight(1f)) { Text("恢复默认", fontSize = 13.sp, maxLines = 1) }
-                    JDialogTextButton(onClick = { editing = null }, modifier = Modifier.weight(1f)) { Text("取消", fontSize = 13.sp, maxLines = 1) }
-                }
+                JDialogTextButton(onClick = { editing = null }) { Text("取消", fontSize = 13.sp, maxLines = 1) }
             },
         )
     }

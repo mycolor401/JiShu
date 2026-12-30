@@ -56,6 +56,10 @@ fun JAlertDialog(
     confirmButton: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     dismissButton: (@Composable () -> Unit)? = null,
+    // 三按钮弹窗的第三个槽（删除/恢复默认等，排在 dismiss 左侧）：
+    // 必须与 dismiss/confirm 平级各占 weight(1f) 才真等分——塞进 dismiss 槽
+    // 内 Row 再等分是 1/4+1/4+1/2，保存宽一倍（真机实证）。
+    secondaryButton: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     containerColor: Color = Card,
@@ -89,16 +93,18 @@ fun JAlertDialog(
                     text()
                 }
             }
-            // 按钮行等宽填充（COUI DialogButtonBar 口径）：dismiss/confirm 各占一半，
-            // 单按钮占满整行；dismiss 内含两按钮时调用点用 weight(1f) 再等分，
-            // 三按钮即 1/4+1/4+1/2，任何组合都不挤压、不竖排。
-            if (dismissButton != null || confirmButton != null) {
+            // 按钮行等宽填充（COUI DialogButtonBar 口径）：每个槽 weight(1f)，
+            // 单按钮占满整行、两按钮各半、三按钮各 1/3，间距统一 8dp。
+            if (secondaryButton != null || dismissButton != null || confirmButton != null) {
                 CompositionLocalProvider(LocalDialogButtonFill provides true) {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (secondaryButton != null) {
+                            Box(Modifier.weight(1f)) { secondaryButton() }
+                        }
                         if (dismissButton != null) {
                             Box(Modifier.weight(1f)) { dismissButton() }
                         }

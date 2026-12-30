@@ -1161,6 +1161,7 @@ private fun SkillNewDialog(onClose: () -> Unit, onSave: (String, String) -> Unit
                     singleLine = false,
                     maxLines = 14,
                     modifier = Modifier.heightIn(min = 180.dp),
+                    editor = true,
                 )
                 JMonoHint(
                     "第一行写「# 技能名」。模型只看名字和首段描述，需要时才读全文",

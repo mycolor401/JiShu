@@ -414,6 +414,7 @@ private fun ScriptEditorDialog(
                     value = body,
                     onChange = { body = it; error = "" },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 220.dp),
+                    editor = true,
                     placeholder = "click_text(\"发送\")",
                     textStyle = TextStyle(
                         color = TextMain,

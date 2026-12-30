@@ -389,15 +389,14 @@ internal fun TeamConflictFileDialog(app: AppState, projectDir: String, file: Str
                 onClick = { app.resolveConflict(file, "ours") { onClose() } },
             )
         },
+        secondaryButton = {
+            JButton("取消", small = true, kind = JBtn.Ghost, onClick = onClose)
+        },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                JButton("取消", small = true, kind = JBtn.Ghost, modifier = Modifier.weight(1f), onClick = onClose)
-                JButton(
-                    "用它的", small = true, kind = JBtn.Secondary,
-                    modifier = Modifier.weight(1f),
-                    onClick = { app.resolveConflict(file, "theirs") { onClose() } },
-                )
-            }
+            JButton(
+                "用它的", small = true, kind = JBtn.Secondary,
+                onClick = { app.resolveConflict(file, "theirs") { onClose() } },
+            )
         },
     )
 }

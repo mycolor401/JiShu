@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -52,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -611,8 +610,12 @@ fun JIconButton(
  * label 走框外小字（与 JField 原形态一致），placeholder 作框内提示。
  * 垂直对齐：单行靠 minHeight+COUI 内容居中；多行 minHeight=0 让框高
  * 贴合内容（上下 insideMargin 对称），否则两行 placeholder 顶在
- * 54dp 框上半部、下方留空（真机实证）。带 height/heightIn 的编辑器
- * 型多行框（脚本/提示词）高度由 modifier 决定，文字顶对齐不受影响。
+ * 54dp 框上半部、下方留空（真机实证）。
+ * editor=true 是编辑器型大框（固定 height / heightIn(min=大)）：COUI
+ * TextField 内容天生垂直居中且无对齐参数，340dp 框里一行字悬在正中
+ * （真机实证）。改外框自绘描边、内层 None 模式顶对齐贴合内容，
+ * 内容超框高时内层自己滚动。editor 时 modifier 的高度约束作用于
+ * 编辑框本体（label 在框外，不占框高）。
  */
 @Composable
 fun JInput(
@@ -632,10 +635,37 @@ fun JInput(
     mode: TextFieldMode = TextFieldMode.Rectangle,
     enabled: Boolean = true,
     isError: Boolean = false,
+    editor: Boolean = false,
 ) {
     // 无 label 时 modifier 直达 TextField：height/weight 等尺寸约束不能被 Column 包装吞掉
     // （提示词编辑 height(340dp)、脚本 heightIn(min=220dp)、终端 Row weight 都靠它）。
-    if (label.isEmpty()) {
+    if (label.isEmpty() && editor) {
+        var focused by remember { mutableStateOf(false) }
+        val shape = RoundedCornerShape(LocalJiShuColors.current.fieldRadius)
+        Box(
+            modifier
+                .clip(shape)
+                .border(
+                    0.5.dp,
+                    when {
+                        isError -> Danger
+                        focused -> Accent
+                        else -> Line
+                    },
+                    shape,
+                ),
+            contentAlignment = Alignment.TopStart,
+        ) {
+            JInput(
+                value = value, onChange = onChange, placeholder = placeholder,
+                singleLine = false, maxLines = maxLines, minLines = minLines,
+                textStyle = textStyle, keyboardOptions = keyboardOptions,
+                visualTransformation = visualTransformation,
+                mode = TextFieldMode.None, enabled = enabled, isError = isError,
+                modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
+            )
+        }
+    } else if (label.isEmpty()) {
         TextField(
             value = value,
             onValueChange = onChange,
@@ -671,7 +701,8 @@ fun JInput(
             cursorBrush = SolidColor(Accent),
         )
     } else {
-        Column(modifier) {
+        // editor 时高度约束给编辑框本体，Column 只占满宽，否则框高被 label 吃掉一截
+        Column(if (editor) Modifier.fillMaxWidth() else modifier) {
             Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(4.dp))
             JInput(
@@ -679,8 +710,8 @@ fun JInput(
                 singleLine = singleLine, maxLines = maxLines, minLines = minLines,
                 textStyle = textStyle, keyboardOptions = keyboardOptions,
                 visualTransformation = visualTransformation, password = password,
-                mode = mode, enabled = enabled, isError = isError,
-                modifier = Modifier.fillMaxWidth(),
+                mode = mode, enabled = enabled, isError = isError, editor = editor,
+                modifier = if (editor) modifier else Modifier.fillMaxWidth(),
             )
         }
     }
@@ -699,6 +730,7 @@ fun JField(
     modifier: Modifier = Modifier,
     // 原灰填充色参数：COUI Rectangle 无填充，保留签名兼容调用点，不再生效
     fill: Color = CardAlt,
+    editor: Boolean = false,
 ) {
     JInput(
         value = value,
@@ -709,6 +741,7 @@ fun JField(
         placeholder = placeholder,
         singleLine = singleLine,
         maxLines = maxLines,
+        editor = editor,
         password = password,
         keyboardOptions = KeyboardOptions(
             keyboardType = when {
@@ -1063,165 +1096,6 @@ fun JListRow(
         }
         if (trailing != null) {
             Box(Modifier.padding(start = 10.dp)) { trailing() }
-        }
-    }
-}
-
-/* ============================================================
- * 两列网格：同构集合数据（技能 / 内置规则层 / 角色 / 脚本）用方格排，
- * 一行两格 ≈ 网格化后高度减半。
- *
- * 不用 LazyVerticalGrid：这些都嵌在 LazyColumn 的 item 里，
- * 同方向嵌套滚动会直接崩（无限高度约束）。
- * ============================================================ */
-
-/**
- * 小号开关：塞进网格单元右上角用。
- * COUI Switch 本体 44×24dp 且无 48dp 最小触达占位，scale(0.8f) 后约 35×19dp，
- * 与迁移前视觉量级一致，不挤标题。
- */
-@Composable
-fun JSwitchMini(
-    checked: Boolean,
-    onChange: (Boolean) -> Unit,
-    accent: Color = Accent,
-) {
-    Switch(
-        checked = checked,
-        onCheckedChange = onChange,
-        modifier = Modifier.padding(start = 4.dp).scale(0.8f),
-        colors = SwitchDefaults.switchColors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = accent,
-            uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = Track,
-        ),
-    )
-}
-
-/** 一行两格的网格。奇数个时补一个等宽空位，否则最后一张会被 weight 拉成全宽。 */
-@Composable
-fun <T> JTwoCol(
-    items: List<T>,
-    gap: Dp = 8.dp,
-    cell: @Composable (T) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-        items.chunked(2).forEach { pair ->
-            Row(
-                // 同排两格等高：不锁定高度时，标题 1 行和 2 行的两张底边不齐
-                Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                pair.forEach { item ->
-                    Box(Modifier.weight(1f).fillMaxHeight()) { cell(item) }
-                }
-                if (pair.size == 1) Box(Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-/**
- * 网格单元：标题 + 左下元信息 + 右下状态值，选中态描边。
- *
- * 标题限 2 行：一格只有 ~160dp 宽（360dp 屏减边距与列间距），
- * 「多 Agent 团队与 Git」这种 11 字标题折两行，再多就把格子撑成方块之外的形状。
- */
-@Composable
-fun JTile(
-    title: String,
-    /** 左下：次要信息（跑了 12 次 / 已启用） */
-    meta: String? = null,
-    /** 右下：一个状态值（已改 / 正常）。同排底边对齐靠它 */
-    value: String? = null,
-    valueColor: Color = TextDim,
-    selected: Boolean = false,
-    /** 标题颜色：默认为主文字色，写成主色可当「新建」这类动作格 */
-    titleColor: Color = TextMain,
-    /** 标题用等宽体：工具名（ui_dump / read_multiple_files）这种标识符 */
-    titleMono: Boolean = false,
-    /**
-     * 格子是否放在白卡内部。
-     * true  → 浅灰底（CardAlt），和白卡差一档，靠底色分出格子；
-     * false → 白底 + Line 描边，直接在页面灰底（Bg）时用它。
-     * 之前无条件用 CardAlt：灰底上的格子是 #F5F7F9 叠在 #EEF0F3 上，
-     * 明度几乎一样、还没描边，整块浮在页面上像没画出来的卡。
-     */
-    onCard: Boolean = false,
-    /** 右上角附加控件（如开关）。它会自己消费点击，不会连带触发整格 onClick */
-    trailing: (@Composable () -> Unit)? = null,
-    onClick: (() -> Unit)? = null,
-    /**
-     * 紧凑模式：提示词十层这类小格专用。正常模式 padding 11dp、圆角 14dp、
-     * 标题行高 17sp、底部间距 8dp，十层排下来占半屏多；紧凑后每格矮一截。
-     * 默认 false，其它页面（工具/角色）外观不变。
-     */
-    compact: Boolean = false,
-) {
-    // 圆角统一走 CardShape：原来 compact（提示词十层）单独用 10dp，和外面那层分区卡
-    // 的 18dp 圆角并排看明显不是一套，改成和外面一致。
-    val shape = RoundedCornerShape(18.dp)
-    Surface(
-        shape = shape,
-        color = when {
-            selected -> Line
-            onCard -> CardAlt
-            else -> Card
-        },
-        border = BorderStroke(1.dp, when {
-            selected -> Color.Transparent
-            onCard -> Color.Transparent
-            else -> Line
-        }),
-        modifier = Modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-            .then(if (onClick != null) Modifier.clip(shape).clickable { onClick() } else Modifier),
-    ) {
-        // compact 上下 5dp（更矮）、左右 10dp（文字往格里收一点，不再贴边）
-        Column(
-            if (compact) Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-            else Modifier.padding(13.dp)
-        ) {
-            Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    title,
-                    color = titleColor,
-                    fontSize = if (titleMono) 12.5.sp else 14.sp,
-                    fontWeight = if (titleMono) FontWeight.SemiBold else FontWeight.SemiBold,
-                    fontFamily = if (titleMono) FontFamily.Monospace else FontFamily.Default,
-                    lineHeight = if (compact) 16.sp else 19.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                trailing?.invoke()
-            }
-            // 把元信息压到底部：同排两张标题行数不同时，底部那行仍对齐成一条线
-            Spacer(Modifier.weight(1f))
-            Spacer(Modifier.height(if (compact) 3.dp else 8.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                // 双格宽度约 160dp，说明放到 2 行；仍截断时点文字本身展开全文——
-                // 全部工具清单的格子没有整格点击，以前长说明永远只能看到半截。
-                ExpandableDesc(
-                    meta.orEmpty(),
-                    maxLines = if (compact) 1 else 2,
-                    fontSize = 10.5.sp,
-                    lineHeight = 14.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                if (value != null) {
-                    Text(
-                        value,
-                        color = valueColor,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier.padding(start = 6.dp),
-                    )
-                }
-            }
         }
     }
 }
