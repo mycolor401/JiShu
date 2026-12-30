@@ -28,9 +28,6 @@ class UiShellState(
     private val scope: CoroutineScope,
 ) {
 
-    /** 中枢页「状态与自动化」旧卡片折叠区的展开态（切 tab 回来保持） */
-    var hubLegacyOpen by mutableStateOf(false)
-
     /**
      * 跨页面跳转意图（取代旧的 tabRequest 数字约定）：App.kt 消费后置回 null。
      * Home 为唯一一级页，其余页面一律压栈；具体栈形见 AppNavigator.apply。

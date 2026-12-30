@@ -2397,13 +2397,13 @@ private fun ModelEditorPage(
             JCard {
                 JCardTitle("额度接口")
                 // 自定义额度接口：积分/套餐站没有统一余额接口，但控制台网页都在调
-                // 某个 GET 拿额度。抓包拿到那个 URL 填进来，总览就能实时显示积分。
+                // 某个 GET 拿额度。抓包拿到那个 URL 填进来，右侧面板就能实时显示积分。
                 JField("额度接口 URL（选填）", balUrl, { balUrl = it }, "https://…/api/user/self")
                 Spacer(Modifier.height(8.dp))
                 JField("取值路径", balPath, { balPath = it }, "如 data.quota 或 data.totalBalance")
                 Spacer(Modifier.height(8.dp))
                 JField("显示单位", balUnit, { balUnit = it }, "积分 / 元 / 次，留空只显数字")
-                JHint("积分/套餐站填这三项后，任务中枢「订阅余额」实时显示额度；Key 沿用上面的 API Key。不填则按内置厂商识别。")
+                JHint("积分/套餐站填这三项后，右侧面板「账户余量」实时显示额度；Key 沿用上面的 API Key。不填则按内置厂商识别。")
                 Spacer(Modifier.height(6.dp))
                 JHint("任意 OpenAI 兼容端点（DeepSeek / 通义 / Kimi / GLM / Ollama），需支持 function calling。")
             }

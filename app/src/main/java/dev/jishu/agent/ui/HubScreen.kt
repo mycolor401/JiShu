@@ -1,20 +1,21 @@
 package dev.jishu.agent.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,7 +37,6 @@ import dev.jishu.agent.core.Schedule
 import dev.jishu.agent.core.TaskItem
 import dev.jishu.agent.core.Usage
 import dev.jishu.agent.core.UsageSnapshot
-import dev.jishu.agent.core.formatTokens
 import dev.jishu.agent.core.nextTriggerText
 import dev.jishu.agent.core.unfinishedTasks
 import kotlinx.coroutines.Dispatchers
@@ -53,16 +53,17 @@ private data class SessionTask(val sid: Long, val sessionTitle: String, val task
 /**
  * 中枢页：机枢的 mission control —— 「需要你 / 运行中 / 最近完成」三段，置顶优先。
  *
- * 替换旧「总览」页：旧页的每日简报 / 用量 / 余额 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理
- * 全部保留在底部「状态与自动化」折叠区，默认收起，展开后与旧总览一致，避免功能回退。
+ * 替换旧「总览」页：旧页的每日简报 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理
+ * 全部保留在二级页「状态与自动化」（底部入口行压栈打开），避免功能回退；
+ * 用量与余额已统一在右侧面板显示，中枢不再重复。
  *
  * 数据流：状态驱动 —— 读取 AppState 的 Compose 状态（runningJobs / teamTasks /
  * approvalState / sessionMetas / recentFinishes），经纯函数 RunCenter.build 组装成卡片；
- * 不再做旧的 30 秒全量扫描轮询（旧卡片区展开时才有自己的 30 秒轻量轮询）。
+ * 不再做旧的 30 秒全量扫描轮询（状态与自动化页内才有自己的 30 秒轻量轮询）。
  * 秒级「已用时 / 剩余秒数」由本页一个独立秒针 tick 驱动，只影响中枢页自身重组。
  */
 @Composable
-fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
+fun HubScreen(app: AppState, onOpenStatus: () -> Unit = {}, onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     // 进页刷一次：会话列表（置顶 / 标题）与团队任务（跨会话持久化）
     LaunchedEffect(Unit) {
@@ -156,10 +157,7 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
                 item { HubSectionHeader("最近完成", "${done.size} 条", TextSub) }
                 itemsIndexed(done, key = { i, c -> c.key + "#" + i }) { _, card -> HubRunCard(card, app, tick) }
             }
-            item { HubLegacyToggle(app) }
-            if (app.shell.hubLegacyOpen) {
-                item { HubLegacyArea(app) }
-            }
+            item { HubStatusEntry(onOpenStatus) }
         }
     }
 }
@@ -186,39 +184,67 @@ private fun HubNotifyHintCard() {
     }
 }
 
-/** 「状态与自动化」折叠区开关（展开态放 UiShellState，切 tab 回来保持） */
+/** 「状态与自动化」入口行：与管理中心一级同款分组卡，点进二级页（不再折叠裸行）。 */
 @Composable
-private fun HubLegacyToggle(app: AppState) {
-    val open = app.shell.hubLegacyOpen
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().clickable { app.shell.hubLegacyOpen = !open }.padding(horizontal = 4.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+private fun HubStatusEntry(onOpenStatus: () -> Unit) {
+    JGroupCard(null) {
+        JEntryRow(
+            icon = Icons.Outlined.MonitorHeart,
+            title = "状态与自动化",
+            summary = "每日简报 / 进行中任务 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
+            tint = Accent,
+            showDivider = false,
+            onClick = onOpenStatus,
+        )
+    }
+}
+
+/** 状态与自动化二级页：旧总览全部卡片整页，顶栏+滚动与其它二级页同口径。 */
+@Composable
+fun HubStatusScreen(app: AppState, onBack: () -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
+        JHeader(
+            title = "状态与自动化",
+            subtitle = "每日简报 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
+            subtitleColor = TextDim,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .zIndex(1f)
+                .onSizeChanged { headerPx = it.height },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = 16.dp, end = 16.dp,
+                    top = with(density) { headerPx.toDp() } + 4.dp,
+                    bottom = 24.dp,
+                ),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("状态与自动化", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    "每日简报 / 进行中任务 / 自动化 / 定时任务 / 通知 / 设备 / 垃圾清理",
-                    color = TextDim,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Text(if (open) "收起" else "展开", color = AccentDeep, fontSize = 12.sp)
+            HubStatusArea(app)
         }
-        JDivider(Modifier.padding(horizontal = 4.dp))
     }
 }
 
 /**
- * 旧总览全部卡片（折叠区内容）。
+ * 旧总览全部卡片（状态与自动化二级页内容）。
  *
- * 只在本区展开且中枢页可见时组合，内部 30 秒轻量轮询随之启停；
- * 卡片本体（BriefingCard / BalancesCard / AutomationCard / DeviceCard / JunkCleanCard）原样复用。
+ * 只在本页可见时组合，内部 30 秒轻量轮询随之启停；
+ * 卡片本体（BriefingCard / AutomationCard / DeviceCard / JunkCleanCard）原样复用。
+ * 余额与用量不在这里：已统一在右侧面板「账户余量 / 消耗洞察」显示。
  */
 @Composable
-private fun HubLegacyArea(app: AppState) {
+private fun HubStatusArea(app: AppState) {
     var tick by remember { mutableStateOf(0) }
     var snap by remember { mutableStateOf(UsageSnapshot()) }
     var allTasks by remember { mutableStateOf<List<SessionTask>>(emptyList()) }
@@ -255,7 +281,6 @@ private fun HubLegacyArea(app: AppState) {
         /* ---- 每日简报（自带生成/定时推送/解读入口） ---- */
         BriefingCard(app)
 
-        /* ---- 今日用量与余额 ---- */
         /* ---- 进行中任务 ---- */
         JFlatSection(title = "进行中", trailing = {
             JStatusChip(
