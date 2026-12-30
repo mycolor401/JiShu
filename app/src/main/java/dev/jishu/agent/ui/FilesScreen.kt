@@ -550,7 +550,6 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     Text("取消", color = TextSub, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clickable { menuFor = null }.padding(vertical = 12.dp))
                 }
             },
-            confirmButton = {},
         )
     }
 

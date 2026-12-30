@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -24,6 +26,13 @@ import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.window.WindowDialog
 import io.github.suqi8.coui.kmp.window.WindowListPopup
+
+/** 弹窗按钮行内标记：JButton/JDialogTextButton 见此标记自动 fillMaxWidth，
+ * 配合 JAlertDialog 的 weight 分配实现 COUI DialogButtonBar 式等宽填充。
+ * 根因：COUI Button 默认 minWidth=132dp（大档），三按钮行总宽超面板，
+ * Row 先测 dismiss 两按钮各占 132，confirm 被挤成竖条（真机实证）。
+ * 槽外（正文表单按钮）不提供此标记，不受影响。 */
+internal val LocalDialogButtonFill = compositionLocalOf { false }
 
 /**
  * COUI 迁移批3：弹窗/菜单包装层。
@@ -43,7 +52,8 @@ import io.github.suqi8.coui.kmp.window.WindowListPopup
 @Composable
 fun JAlertDialog(
     onDismissRequest: () -> Unit,
-    confirmButton: @Composable () -> Unit,
+    // 可空：纯菜单/列表型弹窗无按钮行（如文件长按菜单），传 null 不渲染按钮行
+    confirmButton: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     dismissButton: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
@@ -79,16 +89,24 @@ fun JAlertDialog(
                     text()
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (dismissButton != null) {
-                    dismissButton()
-                    Spacer(Modifier.width(8.dp))
+            // 按钮行等宽填充（COUI DialogButtonBar 口径）：dismiss/confirm 各占一半，
+            // 单按钮占满整行；dismiss 内含两按钮时调用点用 weight(1f) 再等分，
+            // 三按钮即 1/4+1/4+1/2，任何组合都不挤压、不竖排。
+            if (dismissButton != null || confirmButton != null) {
+                CompositionLocalProvider(LocalDialogButtonFill provides true) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (dismissButton != null) {
+                            Box(Modifier.weight(1f)) { dismissButton() }
+                        }
+                        if (confirmButton != null) {
+                            Box(Modifier.weight(1f)) { confirmButton() }
+                        }
+                    }
                 }
-                confirmButton()
             }
         }
     }
@@ -112,8 +130,10 @@ fun JDialogTextButton(
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         cornerRadius = ButtonDefaults.CornerRadiusSmall,
+        // COUI 默认 minWidth=132dp 是大档值，small 档必须压小，否则三按钮行挤爆
+        minWidth = 72.dp,
         minHeight = ButtonDefaults.MinHeightSmall,
         insideMargin = ButtonDefaults.InsideMarginSmall,
         colors = ButtonDefaults.buttonColors(

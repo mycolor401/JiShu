@@ -380,22 +380,24 @@ internal fun TeamConflictFileDialog(app: AppState, projectDir: String, file: Str
                         color = TextMain, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    JButton("取消", small = true, kind = JBtn.Ghost, onClick = onClose)
-                    JButton(
-                        "用它的", small = true, kind = JBtn.Secondary,
-                        modifier = Modifier.padding(start = 8.dp),
-                        onClick = { app.resolveConflict(file, "theirs") { onClose() } },
-                    )
-                    JButton(
-                        "用我的", small = true, kind = JBtn.Primary,
-                        modifier = Modifier.padding(start = 8.dp),
-                        onClick = { app.resolveConflict(file, "ours") { onClose() } },
-                    )
-                }
             }
         },
-        confirmButton = {},
+        // 三按钮归位到按钮槽走等宽填充，不再塞正文里靠 minWidth 硬撑
+        confirmButton = {
+            JButton(
+                "用我的", small = true, kind = JBtn.Primary,
+                onClick = { app.resolveConflict(file, "ours") { onClose() } },
+            )
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JButton("取消", small = true, kind = JBtn.Ghost, modifier = Modifier.weight(1f), onClick = onClose)
+                JButton(
+                    "用它的", small = true, kind = JBtn.Secondary,
+                    modifier = Modifier.weight(1f),
+                    onClick = { app.resolveConflict(file, "theirs") { onClose() } },
+                )
+            }
+        },
     )
 }

@@ -541,8 +541,12 @@ fun JButton(
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        // 弹窗按钮行内等宽填充（见 LocalDialogButtonFill）；行外保持自然宽
+        modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         cornerRadius = if (small) ButtonDefaults.CornerRadiusSmall else ButtonDefaults.CornerRadius,
+        // COUI 默认 minWidth=132dp 是大档值：small 档不压小，三按钮行必挤爆
+        // （保存被挤成竖条真机实证）；大档保留 COUI 口径
+        minWidth = if (small) 72.dp else 132.dp,
         minHeight = if (small) ButtonDefaults.MinHeightSmall else ButtonDefaults.MinHeight,
         insideMargin = if (small) ButtonDefaults.InsideMarginSmall
         else androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 13.dp),
@@ -558,6 +562,9 @@ fun JButton(
             fontSize = if (small) 13.sp else 15.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (enabled) content else TextDim,
+            // 按钮文字永不竖排：宽度不够时省略，而不是一字一行
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -602,6 +609,10 @@ fun JIconButton(
  * JField 与各页直用处都收编到这里，保签名、调用点零改动。
  * minHeight 压到 54dp（COUI 默认 62）贴近原 M3 高度，防表单跳高；
  * label 走框外小字（与 JField 原形态一致），placeholder 作框内提示。
+ * 垂直对齐：单行靠 minHeight+COUI 内容居中；多行 minHeight=0 让框高
+ * 贴合内容（上下 insideMargin 对称），否则两行 placeholder 顶在
+ * 54dp 框上半部、下方留空（真机实证）。带 height/heightIn 的编辑器
+ * 型多行框（脚本/提示词）高度由 modifier 决定，文字顶对齐不受影响。
  */
 @Composable
 fun JInput(
@@ -614,7 +625,7 @@ fun JInput(
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minLines: Int = 1,
     textStyle: androidx.compose.ui.text.TextStyle =
-        androidx.compose.ui.text.TextStyle(fontSize = 15.sp, color = TextMain),
+        androidx.compose.ui.text.TextStyle(fontSize = 15.sp, lineHeight = 21.sp, color = TextMain),
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     password: Boolean = false,
@@ -638,14 +649,20 @@ fun JInput(
                 errorColor = Danger,
             ),
             cornerRadius = LocalJiShuColors.current.fieldRadius,
-            minHeight = if (mode == TextFieldMode.None) 0.dp else 54.dp,
+            minHeight = if (mode == TextFieldMode.None || !singleLine) 0.dp else 54.dp,
             label = placeholder,
             enabled = enabled,
             isError = isError,
             // 密码框用 COUI 自带眼睛切换（批2 新增，原 M3 版无可见切换）
             showPasswordToggle = password,
-            textStyle = if (textStyle.color == Color.Unspecified)
-                textStyle.copy(color = TextMain) else textStyle,
+            // 行高兜底：调用点只给 fontSize 时补 1.4 倍行高，
+            // 否则多行文字行距过紧、框高与内容对不齐
+            textStyle = textStyle.copy(
+                color = if (textStyle.color == Color.Unspecified) TextMain else textStyle.color,
+                lineHeight = if (textStyle.lineHeight == androidx.compose.ui.unit.TextUnit.Unspecified &&
+                    textStyle.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified
+                ) (textStyle.fontSize.value * 1.4f).sp else textStyle.lineHeight,
+            ),
             keyboardOptions = keyboardOptions,
             singleLine = singleLine,
             maxLines = maxLines,

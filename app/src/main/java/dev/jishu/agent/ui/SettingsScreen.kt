@@ -139,20 +139,6 @@ private object SectionTint {
     @get:Composable val Look: Color get() = tintFor(1)      // 主题外观
 }
 
-/** 设置分区 key → 管理中心分类 key：外部跳转（如中枢的「自动化」）直接落到对应分类 */
-private fun sectionCategory(section: String): String? = when (section) {
-    "model", "prompts", "voice", "media", "theme", "notify", "about" -> "cap"
-    "agent", "quick", "auto", "tools", "env", "perm", "backup", "diag" -> "tools"
-    else -> null
-}
-
-/** 把旧版本存下来的分类值归一成两类（ai/general/about → 能力，其余 → 工具） */
-private fun normalizeSettingsTab(tab: String): String = when (tab) {
-    "tools", "cap" -> tab
-    "ai", "general", "about" -> "cap"
-    else -> "tools"
-}
-
 @Composable
 fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> Unit)? = null) {
     val p = app.prefs
@@ -398,26 +384,9 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
     val cfgCount = profiles.count { it.baseUrl.isNotBlank() && it.apiKey.isNotBlank() }
     val mcpOn = mcpList.count { it.enabled && it.url.isNotBlank() }
 
-    // ---- 1466 管理中心重构：分类标签 + 搜索 ----
-    // 原先 14 个折叠卡混在 3 个弱分组里（「常用」塞了 7 张主题各异的卡），一屏扫不完也找不着。
-    // 现在按用途拆成 5 个分类，顶部固定页名，分类内只列相关卡片，跨分类搜索兜底。
-    val settingsTabs = listOf(
-        "tools" to "工具",
-        "cap" to "能力",
-    )
-    var settingsTab by remember {
-        val initTab = sectionCategory(app.shell.settingsOpen) ?: app.shell.settingsTab.ifBlank { "tools" }
-        mutableStateOf(normalizeSettingsTab(initTab))
-    }
+    // ---- 管理中心：全部分区直接列出 + 搜索过滤 ----
+    // 原「工具 / 能力」胶囊分类已删（用户要求）：分区全显示，靠搜索定位。
     var settingsQuery by remember { mutableStateOf("") }
-    fun switchTab(tab: String) {
-        settingsTab = tab
-        app.shell.settingsTab = tab
-        settingsQuery = ""
-        app.shell.settingsOpen = ""
-        app.envOpenEnv = false
-        a11yScope.launch { app.settingsScroll.scrollTo(0) }
-    }
     // 全量搜索索引：按分区 id 记录可搜词（子功能名 + 同义词），解决「知道功能名却不知道在哪个分类」
     val searchIndex = listOf(
         "model" to "模型 密钥 api key 思考 推理 视觉 图片 档案 提供方 连接 测试 切换模型 温度 上下文",
@@ -436,15 +405,12 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
         "diag" to "运行与诊断 诊断 评测 日志 排查 报告 调试 导出日志",
         "about" to "关于 版本 更新 作者 发布 公告 检查更新 更新日志",
     )
-    fun catOf(id: String): String = sectionCategory(id) ?: "tools"
     val settingsQ = settingsQuery.trim().lowercase()
     val matchedIds = if (settingsQ.isEmpty()) emptyList()
         else searchIndex.filter { it.second.lowercase().contains(settingsQ) }.map { it.first }
-    // 搜索时只显示命中的分区（按真实子功能名匹配）；平时只显示当前分类（工具 / 能力）
-    fun catShow(id: String): Boolean {
-        if (settingsQ.isNotEmpty()) return matchedIds.contains(id)
-        return catOf(id) == settingsTab
-    }
+    // 搜索时只显示命中的分区（按真实子功能名匹配）；平时全部分区直接显示
+    fun catShow(id: String): Boolean =
+        settingsQ.isEmpty() || matchedIds.contains(id)
     // 搜索只剩一个命中分区时自动展开，省掉再点一下
     fun secExpanded(id: String): Boolean =
         app.shell.settingsOpen == id || (settingsQ.isNotEmpty() && matchedIds.size == 1 && matchedIds[0] == id)
@@ -457,7 +423,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
             // 1466：顶栏恢复为固定页标题「管理中心」，模型/MCP 状态摘要挪到副标题
             title = "管理中心",
             subtitle = when {
-                cfgCount == 0 -> "还没有可用模型，先到「能力」里添加"
+                cfgCount == 0 -> "还没有可用模型，先在下方「模型」里添加"
                 else -> "$cfgCount 个模型可用 · $mcpOn 个 MCP · 当前 ${p.activeProfile.name}"
             },
             subtitleColor = if (cfgCount == 0) Warn else TextDim,
@@ -496,44 +462,7 @@ fun SettingsScreen(app: AppState, onOpenTools: () -> Unit = {}, onBack: (() -> U
                 },
                 placeholder = "搜索设置：模型、权限、语音…",
             )
-            if (settingsQuery.isBlank()) {
-                // 只保留「工具 / 能力」两个分类，等宽并排，不再有六个胶囊挤占首屏
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    settingsTabs.chunked(2).forEach { row ->
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            row.forEach { (key, label) ->
-                                val on = settingsTab == key
-                                Surface(
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (on) Line else CardAlt,
-                                    border = BorderStroke(1.dp, Color.Transparent),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .clickable { switchTab(key) },
-                                ) {
-                                    Box(
-                                        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            label,
-                                            color = if (on) TextMain else TextSub,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                }
-                            }
-                            repeat(2 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
-            } else {
+            if (settingsQuery.isNotBlank()) {
                 JHint(
                     if (matchedIds.isEmpty()) "没有匹配「${settingsQuery.trim()}」的设置，试试「字号」「权限」「模型」「备份」"
                     else "在全部设置中搜索「${settingsQuery.trim()}」，命中 ${matchedIds.size} 个分区。"
@@ -2135,11 +2064,11 @@ private fun ScheduleEditorDialog(
             )
         },
         dismissButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) }
                 }
-                JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
             }
         },
     )
@@ -2484,12 +2413,11 @@ private fun ModelEditorDialog(
         dismissButton = {
             // 与「保存」同走 JButton small（COUI Small 档）：三按钮同高同基线。
             // 原来删除/取消是 M3 TextButton 裸文字、保存是 COUI 胶囊，行高对不齐。
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    JButton("删除", kind = JBtn.Danger, small = true, onClick = onDelete)
-                    Spacer(Modifier.width(8.dp))
+                    JButton("删除", kind = JBtn.Danger, small = true, modifier = Modifier.weight(1f), onClick = onDelete)
                 }
-                JButton("取消", kind = JBtn.Ghost, small = true, onClick = onDismiss)
+                JButton("取消", kind = JBtn.Ghost, small = true, modifier = Modifier.weight(1f), onClick = onDismiss)
             }
         },
     )
@@ -2558,11 +2486,11 @@ internal fun McpEditorDialog(
             }
         },
         dismissButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) }
                 }
-                JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
             }
         },
     )
@@ -2660,11 +2588,11 @@ private fun QuickEditorDialog(
             }
         },
         dismissButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = onDelete, modifier = Modifier.weight(1f)) { Text("删除", color = Danger, fontSize = 13.sp, maxLines = 1) }
                 }
-                JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
             }
         },
     )
@@ -3276,13 +3204,13 @@ private fun PromptLayersSection(app: AppState) {
                 }) { Text("保存", fontSize = 13.sp) }
             },
             dismissButton = {
-                Row {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     JDialogTextButton(onClick = {
                         PromptAssets.reset(ctx, name)
                         editText = PromptAssets.read(ctx, name) ?: ""
                         layers = PromptAssets.list(ctx)
-                    }) { Text("恢复默认", fontSize = 13.sp) }
-                    JDialogTextButton(onClick = { editing = null }) { Text("取消", fontSize = 13.sp) }
+                    }, modifier = Modifier.weight(1f)) { Text("恢复默认", fontSize = 13.sp, maxLines = 1) }
+                    JDialogTextButton(onClick = { editing = null }, modifier = Modifier.weight(1f)) { Text("取消", fontSize = 13.sp, maxLines = 1) }
                 }
             },
         )

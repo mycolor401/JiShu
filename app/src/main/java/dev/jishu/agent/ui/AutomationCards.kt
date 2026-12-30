@@ -279,13 +279,13 @@ private fun RuleEditDialog(
             ) { Text("保存", color = if (ready) TextMain else TextDim, fontSize = 13.sp) }
         },
         dismissButton = {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!isNew) {
-                    JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
-                        Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp)
+                    JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }, modifier = Modifier.weight(1f)) {
+                        Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp, maxLines = 1)
                     }
                 }
-                JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onClose, modifier = Modifier.weight(1f)) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
             }
         },
     )
