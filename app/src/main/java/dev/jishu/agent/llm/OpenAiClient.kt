@@ -171,6 +171,10 @@ class OpenAiClient(private val prefs: Prefs) {
         // 要不要在请求体里开 stream_options.include_usage：默认开，被 400 拒过一次后
         // 本次请求立刻关闭重发（见 rebuildThinking 里的 stream_options 分支）。
         var wantStreamUsage = true
+        // 带 tool_calls 的助手消息要不要回传 reasoning_content：默认回传（DeepSeek
+        // 思考模式硬要求），被 400 点名拒过一次的档案记住后不再回传。
+        var echoReasoning =
+            Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.reasoningEchoUnsupportedProfiles
         fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
             val history = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                           else dev.jishu.agent.core.sanitizeHistory(messages)
@@ -183,7 +187,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 if (wantStreamUsage) {
                     put("stream_options", JSONObject().apply { put("include_usage", true) })
                 }
-                put("messages", JSONArray().apply { history.forEach { put(it.toApiJson()) } })
+                put("messages", JSONArray().apply { history.forEach { put(it.toApiJson(echoReasoning)) } })
                 if (tools.isNotEmpty()) {
                     put("tools", JSONArray().apply { tools.forEach { put(it.toApiJson()) } })
                     put("tool_choice", "auto")
@@ -226,6 +230,18 @@ class OpenAiClient(private val prefs: Prefs) {
             rebuildThinking = { errBody ->
                 val key = Thinking.profileKey(prof.baseUrl, prof.model)
                 when {
+                    // 端点不认 reasoning_content 回传：摘掉重发并记住档案。
+                    // 必须排在最前——errorMentionsThinking 也匹配 "reasoning"，
+                    // 顺序反了会误判成「不认思考参数」把整个档案的思考拉黑。
+                    echoReasoning && errBody.contains("reasoning_content", ignoreCase = true) -> {
+                        echoReasoning = false
+                        prefs.markReasoningEchoUnsupported(key)
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http", "400 reasoning_content rejected, retry without echo",
+                        )
+                        trySend(StreamEvent.Retry("端点不认思考回传，已摘掉重试"))
+                        buildReq(false, withThinking = !thinkStripped)
+                    }
                     Thinking.errorMentionsBadLevel(errBody) -> {
                         val down = Thinking.stepDown(thinkLevel)
                         if (down != null) {

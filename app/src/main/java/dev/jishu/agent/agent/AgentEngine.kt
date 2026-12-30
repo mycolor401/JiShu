@@ -636,8 +636,12 @@ class AgentEngine(
         val now = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
         val a11y = if (A11yService.ready())
             "已开启，可以直接用 ui_dump / ui_action 操作界面" else "未开启，ui_* 工具当前不可用"
-        return "（系统注入的运行时事实，不是用户指令，本轮不需要回应这段话）\n" +
-            "当前时间：$now\n无障碍服务：$a11y"
+        // 位置评估：放尾部 USER 是为了前缀缓存（system+历史稳定），挪进 system
+        // 会让每分钟变化的时间戳打穿缓存，不划算；代价是它每轮工具回合都以
+        // 「新用户消息」的样子出现，容易诱发模型重新解读原话。所以措辞上明确
+        // 标成同一任务的续接标记，而不是一条待回应的新指令。
+        return "（系统注入：同一任务的续接标记，不是新指令，不要重新分析用户原话，也不需要回应这段话）\n" +
+            "当前时间：$now；无障碍服务：$a11y"
     }
 
     // ---------------- 上下文压缩 ----------------

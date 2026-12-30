@@ -68,7 +68,15 @@ data class ChatMessage(
      */
     val id: Long = 0,
 ) {
-    fun toApiJson(): JSONObject = JSONObject().apply {
+    /**
+     * @param echoReasoning 是否回传 reasoning_content。只对带 tool_calls 的助手消息生效：
+     * DeepSeek 思考模式要求工具回合把上一轮的 reasoning_content 原样带回，
+     * 不带的话模型看不到自己刚才的推理链，每轮工具返回后都要从头重新分析用户原话
+     * （实测表现就是思考块反复复述同一段解读）。无工具调用的普通回复不回传——
+     * 官方口径是忽略，且白烧 input token。个别端点不认这个字段会 400，
+     * 调用方摘除重试并记住档案后传 false（见 OpenAiClient / Prefs）。
+     */
+    fun toApiJson(echoReasoning: Boolean = true): JSONObject = JSONObject().apply {
         put("role", role.name.lowercase())
         when (role) {
             Role.TOOL -> {
@@ -79,6 +87,7 @@ data class ChatMessage(
                 if (toolCalls.isEmpty()) {
                     put("content", content)
                 } else {
+                    if (echoReasoning && reasoning.isNotBlank()) put("reasoning_content", reasoning)
                     if (content.isNotBlank()) put("content", content) else put("content", JSONObject.NULL)
                     put("tool_calls", JSONArray().apply {
                         toolCalls.forEach { tc ->
@@ -495,11 +504,12 @@ fun estimateTokens(text: String): Int {
     return ((wide * 2 + narrow) / 3).coerceAtLeast(1)
 }
 
-/** 估算一段历史（只看真正会发出去的字段，reasoning 不上行） */
+/** 估算一段历史（只看真正会发出去的字段；reasoning 只在带 tool_calls 时回传，见 toApiJson） */
 fun estimateHistoryTokens(msgs: List<ChatMessage>): Int {
     var n = 0
     for (m in msgs) {
         n += estimateTokens(m.content) + 4
+        if (m.role == Role.ASSISTANT && m.toolCalls.isNotEmpty()) n += estimateTokens(m.reasoning)
         for (tc in m.toolCalls) n += estimateTokens(tc.name) + estimateTokens(tc.arguments) + 8
     }
     return n

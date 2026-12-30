@@ -317,6 +317,24 @@ class Prefs(private val ctx: Context) {
         sp.edit().putStringSet("think_off_unsupported", cur + key).apply()
     }
 
+    /**
+     * 不认 reasoning_content 回传的档案指纹。
+     *
+     * 带 tool_calls 的助手消息默认回传 reasoning_content（DeepSeek 思考模式的
+     * 硬要求，不回传模型每轮工具后都要重新推理一遍）。个别严格校验请求体的
+     * 中转会因此 400；被拒一次就记下来，这个档案之后直接不回传，
+     * 与思考参数黑名单同一套「一次 400 换永久安静」。
+     */
+    val reasoningEchoUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("reasoning_echo_unsupported", emptySet()) ?: emptySet()
+
+    fun markReasoningEchoUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = reasoningEchoUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("reasoning_echo_unsupported", cur + key).apply()
+    }
+
     /* ---------------- MCP 服务器 ---------------- */
 
     var mcpServers: List<McpServerConfig>
