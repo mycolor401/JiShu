@@ -1,0 +1,28 @@
+name: Temporary replace release 1479 APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  replace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: jishu-coui-apk
+          run-id: 52758324723
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Verify and replace release APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          ls -lh dist
+          sha256sum dist/*.apk
+          apk=$(ls dist/*.apk | head -n 1)
+          if [ "$apk" != "dist/JiShu-v1.3.0-1479.apk" ]; then mv "$apk" dist/JiShu-v1.3.0-1479.apk; fi
+          gh release upload v1.3.0-1479 dist/JiShu-v1.3.0-1479.apk --clobber --repo mycolor401/JiShu
+          gh release edit v1.3.0-1479 --repo mycolor401/JiShu --notes "JiShu v1.3.0 (1479). Built by coui-spike c01214d CI #78 (versionCode=1479), merged to main via PR #3. Includes theme page optimization."
+          gh release view v1.3.0-1479 --repo mycolor401/JiShu --json tagName,assets
