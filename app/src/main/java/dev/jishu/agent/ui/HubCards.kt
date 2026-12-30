@@ -89,8 +89,6 @@ private fun CardHeadline(text: String, size: Int = 16) {
         color = TextMain,
         fontSize = size.sp,
         fontWeight = FontWeight.SemiBold,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -110,8 +108,6 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
             fontSize = 12.sp,
             lineHeight = 18.sp,
             fontFamily = FontFamily.Monospace,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         )
         if (card.source.isNotBlank()) {
@@ -154,8 +150,6 @@ private fun AskHubCard(card: RunCard, app: AppState) {
             color = TextSub,
             fontSize = 13.sp,
             lineHeight = 19.sp,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
         )
         if (card.source.isNotBlank()) {
             Text("来自 ${card.source}", color = TextDim, fontSize = 12.sp)
@@ -179,8 +173,6 @@ private fun TeamReviewHubCard(card: RunCard, app: AppState) {
                 card.payload.replace(Regex("\\s+"), " ").trim(),
                 color = TextDim,
                 fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -205,8 +197,6 @@ private fun TeamFailedHubCard(card: RunCard, app: AppState) {
                 card.payload,
                 color = TextDim,
                 fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -231,8 +221,6 @@ private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
             color = TextSub,
             fontSize = 13.sp,
             lineHeight = 19.sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
         )
         val prog = card.progress
         if (prog != null) {
@@ -263,7 +251,7 @@ private fun TeamRunningHubCard(card: RunCard, app: AppState, now: Long) {
     JCard(onClick = { app.openTeamBoard(card.taskId) }) {
         CardTopRow("团队运行中", AccentDeep, AccentSoft, trail = if (elapsed.isNotBlank()) "已用 $elapsed" else "")
         CardHeadline(card.title)
-        Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(card.subtitle, color = TextSub, fontSize = 13.sp, lineHeight = 19.sp)
     }
 }
 
@@ -283,8 +271,6 @@ private fun TurnDoneHubCard(card: RunCard, app: AppState) {
                 color = TextSub,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         if (card.durationMs > 0L) {

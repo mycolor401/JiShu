@@ -17,14 +17,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material3.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,12 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -130,48 +126,45 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                 top = with(density) { headerPx.toDp() } + 10.dp,
                 bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item(key = "search") {
-                JSearchField(q, { q = it }, placeholder = "搜索会话：标题或聊天内容")
-            }
-            item(key = "filter") {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    JPill("全部", filter == 0, { filter = 0 })
-                    JPill("已归档", filter == 1, { filter = 1 })
-                    Spacer(Modifier.weight(1f))
-                    // 只报当前筛选下的条数，避免「明明有 30 个却只显示 2 个」的困惑
-                    Text("${list.size} 个", color = TextDim, fontSize = 11.sp)
+                JCard(gap = 10.dp) {
+                    JSearchField(q, { q = it }, placeholder = "搜索会话：标题或聊天内容")
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        JPill("全部", filter == 0, { filter = 0 })
+                        JPill("已归档", filter == 1, { filter = 1 })
+                        Spacer(Modifier.weight(1f))
+                        // 只报当前筛选下的条数，避免「明明有 30 个却只显示 2 个」的困惑
+                        JStatusChip("${list.size} 个")
+                    }
                 }
             }
             if (list.isEmpty()) {
                 item(key = "empty") {
-                    Text(
-                        if (q.isBlank()) (if (filter == 1) "没有已归档的会话" else "还没有会话")
-                        else "没搜到包含「$q」的会话",
-                        color = TextDim, fontSize = 13.sp,
-                        modifier = Modifier.padding(vertical = 12.dp),
-                    )
+                    JCard {
+                        JHint(
+                            if (q.isBlank()) (if (filter == 1) "没有已归档的会话" else "还没有会话")
+                            else "没搜到包含「$q」的会话"
+                        )
+                    }
                 }
             } else {
                 items(list, key = { it.meta.id }) { hit ->
                     val s = hit.meta
                     val active = s.id == state.session.sessionId
                     var menuOpen by remember(s.id) { mutableStateOf(false) }
-                    Surface(
-                        color = if (active) Line else Color.Transparent,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { pick(s.id) },
+                    JCard(
+                        bg = if (active) AccentSoft else Card,
+                        pad = 14.dp,
+                        onClick = { pick(s.id) },
                     ) {
                         Row(
-                            Modifier.padding(start = 12.dp, end = 2.dp, top = 11.dp, bottom = 11.dp),
+                            Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(Modifier.weight(1f)) {
@@ -180,19 +173,22 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                                     color = TextMain,
                                     fontSize = 16.sp,
                                     fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     "${fmt.format(Date(s.updatedAt))} · ${s.messageCount} 条 · ${modelNameOf(s.modelProfile)}",
                                     color = TextDim,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(top = 2.dp),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.padding(top = 3.dp),
                                 )
                                 if (hit.snippet.isNotBlank()) {
-                                    ExpandableDesc(hit.snippet, color = TextSub)
+                                    ExpandableDesc(
+                                        hit.snippet,
+                                                                                color = TextSub,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
                                 }
                             }
                             Box {
@@ -310,36 +306,39 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
             title = { Text("会话绑定角色", fontSize = 15.sp) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        "绑定后本会话按该角色的人设/世界书/剧情记忆对话。选「默认人格」解绑。",
-                        color = TextDim, fontSize = 13.sp,
-                    )
+                    JHint("绑定后本会话按该角色的人设/世界书/剧情记忆对话。选「默认人格」解绑。")
                     Spacer(Modifier.height(8.dp))
                     Row(
                         Modifier.fillMaxWidth().clickable {
                             bindRole(bindingId!!, "")
                             bindingId = null
-                        }.padding(vertical = 10.dp),
+                        }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("🎭", fontSize = 18.sp)
                         Spacer(Modifier.width(10.dp))
-                        Text("默认人格", color = TextMain, fontSize = 13.5.sp)
+                        Text("默认人格", color = TextMain, fontSize = 16.sp)
                     }
                     state.chars.characters.filter { it.enabled }.forEach { c ->
+                        JDivider(Modifier.padding(start = 28.dp))
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 bindRole(bindingId!!, c.id)
                                 bindingId = null
-                            }.padding(vertical = 10.dp),
+                            }.padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(c.avatar, fontSize = 18.sp)
                             Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(c.name, color = TextMain, fontSize = 13.5.sp)
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, color = TextMain, fontSize = 16.sp)
                                 if (c.description.isNotBlank()) {
-                                    ExpandableDesc(c.description, maxLines = 1)
+                                    ExpandableDesc(
+                                        c.description,
+                                                                                fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(top = 3.dp),
+                                    )
                                 }
                             }
                         }

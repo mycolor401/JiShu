@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -281,8 +282,6 @@ fun JHeader(
                         color = subtitleColor,
                         fontSize = 13.sp,
                         lineHeight = 17.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                         // 副标题拿剩余空间并吸收收缩：Row 里非 weight 的元素先按自然宽测量，
                         // weight 元素拿剩下的。所以右侧的余额 / 用量数字会先拿到自己的完整宽度，
                         // 不会被挤窄——实测截图里「92.05M」被挤成两行，就是因为这里没给 weight，
@@ -318,52 +317,36 @@ fun JHeader(
 
 /* ---------------- 容器 ---------------- */
 
+/** JCard 嵌套深度：白卡里再套卡自动转 CardAlt 灰底，分界不靠猜。 */
+private val LocalJCardDepth = compositionLocalOf { 0 }
+
 @Composable
 fun JCard(
     modifier: Modifier = Modifier,
-    // 全局收紧：基线是 pad16/gap10，二级分区卡叠起来后白卡内部空一大片
-    // （模型页圈出来的那块）。改 pad12/gap8 让所有卡都紧凑些，别的地方同样受益。
-    pad: Dp = 14.dp,
+    pad: Dp = 16.dp,
     bg: Color = Card,
-    // ChatGPT 式扁平卡：默认无描边，只靠白底浮在灰底上分层（传 Warn/Accent 仍会描边）
     border: Color = Color.Transparent,
-    gap: Dp = 10.dp,
+    gap: Dp = 8.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    // ChatGPT / Muse 式扁平卡：默认底色（Card）且无描边的卡不再画成白圆角块，
-    // 直接以透明 Column 落在页面底色上，形成「标题 + 内容 + 细分割线」的扁平分组。
-    // 只有显式传了其它底色（CardAlt 代码块 / WarnSoft / DangerSoft 提示块）才保留圆角块。
-    val flat = bg == Card && border == Color.Transparent
-    if (flat) {
-        Column(
-            modifier
-                .fillMaxWidth()
-                .then(
-                    if (onClick != null) {
-                        Modifier.clip(RoundedCornerShape(14.dp)).clickable { onClick() }
-                    } else Modifier
-                )
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(gap),
-            content = content,
-        )
-    } else {
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                // clip 必须在 clickable 之前：Material 涟漪画在矩形 bounds 上，
-                // 不裁的话展开卡片四周会露出四个灰色方角（用户实测反馈）。
-                // clip 到 CardShape 后涟漪被收进圆角内，边框与内容观感不变。
-                .then(if (onClick != null) Modifier.clip(CardShape).clickable { onClick() } else Modifier),
-            shape = CardShape,
-            color = bg,
-            border = BorderStroke(1.dp, border),
-        ) {
-            Box {
-                if (LocalJiShuColors.current.dark) GlassHighlight()
+    // 子页内部统一口径（与管理中心一级一致）：内容进白卡容器落在灰底上，
+    // 分组分界靠卡本身，不再平铺裸行。嵌套卡（白卡内）自动转 CardAlt。
+    val depth = LocalJCardDepth.current
+    val surface = if (depth > 0 && bg == Card && border == Color.Transparent) CardAlt else bg
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clip(CardShape).clickable { onClick() } else Modifier),
+        shape = CardShape,
+        color = surface,
+        border = BorderStroke(1.dp, border),
+    ) {
+        Box {
+            if (LocalJiShuColors.current.dark) GlassHighlight()
+            CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
                 Column(
-                    Modifier.padding(pad),
+                    Modifier.padding(horizontal = pad, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(gap),
                     content = content,
                 )
@@ -376,16 +359,14 @@ fun JCard(
 @Composable
 fun JCardTitle(text: String, trailing: @Composable (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(text, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         trailing?.invoke()
     }
 }
 
 /**
- * 二级页扁平分组：一行标题 + 内容 + 1dp 细分割线。
- *
- * 替代「一屏十几个 JCard 叠在一起」的旧布局，和设置/工具页分区同一套视觉：
- * 标题 15sp Medium，内容直接落在页面底色上，不再有整块白卡圆角。
+ * 二级页分组：组标题（13sp 灰字，与一级 JGroupCard 同口径）+ 白卡容器。
+ * 内容行在卡内，行间靠行自身分割线/留白，分界与管理中心一级一致。
  */
 @Composable
 fun JFlatSection(
@@ -396,13 +377,13 @@ fun JFlatSection(
 ) {
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 6.dp, top = 10.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 title,
-                color = TextMain,
-                fontSize = 15.sp,
+                color = TextDim,
+                fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -410,19 +391,21 @@ fun JFlatSection(
             )
             trailing?.invoke()
         }
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            content = content,
-        )
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp)
-                .height(1.dp)
-                .background(Line.copy(alpha = 0.7f)),
-        )
-        Spacer(Modifier.height(10.dp))
+        val depth = LocalJCardDepth.current
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CardShape,
+            color = if (depth > 0) CardAlt else Card,
+        ) {
+            CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    content = content,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -440,7 +423,7 @@ fun JRawLabel(text: String) {
  * 阈值 26 字：360dp 屏、11sp、减去卡片内边距后一行约 27 字。
  */
 @Composable
-fun JHint(text: String, maxLines: Int = 1) {
+fun JHint(text: String, maxLines: Int = Int.MAX_VALUE) {
     // 判据从「字数 > 26」改成排版后的真实截断：字数阈值在不同屏宽/字号下不准，
     // 短文案会挂上一个点了没变化的点击区，长文案在宽屏上又可能没被截断。
     ExpandableDesc(text, maxLines = maxLines, lineHeight = 17.sp)
@@ -463,7 +446,7 @@ fun JHint(text: String, maxLines: Int = 1) {
 internal fun ExpandableDesc(
     text: String,
     modifier: Modifier = Modifier,
-    maxLines: Int = 2,
+    maxLines: Int = Int.MAX_VALUE,
     color: Color = TextDim,
     fontSize: TextUnit = 12.sp,
     lineHeight: TextUnit = 17.sp,
@@ -981,8 +964,6 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
                 label,
                 color = TextDim,
                 fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 5.dp),
             )
         }
@@ -1201,16 +1182,12 @@ fun JEntryRow(
                     color = TextMain,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     summary,
                     color = TextDim,
                     fontSize = 12.5.sp,
                     lineHeight = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 1.dp),
                 )
             }
@@ -1242,7 +1219,7 @@ fun JGroupLabel(text: String) {
         color = TextDim,
         fontSize = 13.sp,
         fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
+        modifier = Modifier.padding(start = 6.dp, top = 10.dp, bottom = 0.dp),
     )
 }
 

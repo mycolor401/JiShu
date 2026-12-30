@@ -7,10 +7,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.script.Script
@@ -90,7 +87,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             Modifier.weight(1f).fillMaxWidth(),
             state = app.scriptsList,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // 运行中的实时日志置顶，跑的时候不用来回找
             if (app.script.runningScript != null || app.script.scriptLog.isNotBlank()) {
@@ -125,18 +122,25 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             }
 
             item {
-                JCard(bg = CardAlt) {
-                    JStatusChip("脚本语法", JChipKind.Ok)
-                    JMonoHint(
-                        "var who = \"张三\"\n" +
-                            "launch(\"com.tencent.mm\")\n" +
-                            "wait(1500)\n" +
-                            "if find_text(\"搜索\"):\n" +
-                            "  click_text(\"搜索\")\n" +
-                            "  input_text(\$who)\n" +
-                            "repeat 2:\n" +
-                            "  swipe(500, 1200, 500, 600)",
-                    )
+                JCard {
+                    JCardTitle("脚本语法")
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(CardAlt, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                    ) {
+                        JMonoHint(
+                            "var who = \"张三\"\n" +
+                                "launch(\"com.tencent.mm\")\n" +
+                                "wait(1500)\n" +
+                                "if find_text(\"搜索\"):\n" +
+                                "  click_text(\"搜索\")\n" +
+                                "  input_text(\$who)\n" +
+                                "repeat 2:\n" +
+                                "  swipe(500, 1200, 500, 600)",
+                        )
+                    }
                     JHint(
                         "动作：launch / wait / click_text / click_id / click_desc / click_xy / " +
                             "long_press / input_text / swipe / back / home / screenshot / log；" +
@@ -217,11 +221,7 @@ private fun ScriptRow(
     val lines = remember(script.body) { script.body.lines().count { it.isNotBlank() } }
     val failed = script.lastStatus.startsWith("fail")
 
-    Column(Modifier.fillMaxWidth()) {
-      Column(
-        Modifier.fillMaxWidth().padding(vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
+    JCard(gap = 8.dp) {
         Row(
             Modifier.fillMaxWidth().clickable { onToggle() },
             verticalAlignment = Alignment.CenterVertically,
@@ -232,16 +232,14 @@ private fun ScriptRow(
                     color = TextMain,
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (script.description.isNotBlank()) {
                     Text(
                         script.description,
                         color = TextDim,
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
             }
@@ -257,12 +255,11 @@ private fun ScriptRow(
             // 原来挤一行时，脚本一多（9 行·运行 4 次·10-19 11:27）就会被右侧按钮压成省略号，
             // 两行各自短，右边缘对齐反而更整齐。
             Column(Modifier.weight(1f)) {
-                JMonoHint("$lines 行 · 运行 ${script.runCount} 次", singleLine = true)
+                JMonoHint("$lines 行 · 运行 ${script.runCount} 次")
                 if (script.lastRunAt > 0) {
                     JMonoHint(
                         fmt.format(Date(script.lastRunAt)),
                         color = TextDim,
-                        singleLine = true,
                         modifier = Modifier.padding(top = 1.dp),
                     )
                 }
@@ -298,11 +295,9 @@ private fun ScriptRow(
                 )
             }
             if (failed) {
-                Text(script.lastStatus, color = Warn, fontSize = 11.sp)
+                JMonoHint(script.lastStatus, color = Warn)
             }
         }
-      }
-      JDivider()
     }
 }
 
@@ -314,20 +309,19 @@ private fun RunLogCard(app: AppState) {
     val ok = log.startsWith("✓")
     val bad = log.startsWith("✗")
 
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+    JCard(gap = 8.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 if (app.script.runningScript != null) "运行日志（进行中）" else "上次运行结果",
                 color = if (bad) Warn else TextMain,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Normal,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             if (app.script.runningScript == null && log.isNotBlank()) {
                 JButton("清空", small = true, kind = JBtn.Ghost) { app.clearScriptLog() }
             }
         }
-        Spacer(Modifier.height(8.dp))
         Box(
             Modifier
                 .fillMaxWidth()
@@ -350,8 +344,6 @@ private fun RunLogCard(app: AppState) {
             log.contains("条件未命中") -> JHint("执行完毕，但有条件未命中，请确认上方日志是否符合预期")
             else -> JHint("全部步骤完成")
         }
-        Spacer(Modifier.height(6.dp))
-        JDivider()
     }
 }
 
@@ -420,9 +412,11 @@ private fun ScriptEditorDialog(
                     ),
                 )
                 when {
-                    error.isNotBlank() -> Text(error, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
-                    syntax.isNotBlank() -> Text(syntax, color = Warn, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
-                    body.isNotBlank() -> Text("语法检查通过", color = AccentDeep, fontSize = 12.sp, modifier = Modifier.padding(top = 7.dp))
+                    error.isNotBlank() -> JMonoHint(error, color = Warn, modifier = Modifier.padding(top = 7.dp))
+                    syntax.isNotBlank() -> JMonoHint(syntax, color = Warn, modifier = Modifier.padding(top = 7.dp))
+                    body.isNotBlank() -> Box(Modifier.padding(top = 7.dp)) {
+                        JStatusChip("语法检查通过", JChipKind.Ok)
+                    }
                 }
             }
         },

@@ -32,7 +32,6 @@ import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,7 +49,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.Risk
@@ -304,7 +302,7 @@ fun ToolsScreen(
                 ) { onOpenTab(8) }
                 MenuRow(
                     "共 ${uiTools.size} 个界面工具",
-                    uiTools.take(6).joinToString(" / ") { it.name },
+                    uiTools.joinToString(" / ") { it.name },
                 )
                 if (report.isNotBlank()) JMonoHint(report, if (report.startsWith("失败") || report.startsWith("已就绪") || report.startsWith("服务")) TextSub else TextDim)
                 if (probe.isNotBlank()) JMonoHint(probe)
@@ -318,7 +316,7 @@ fun ToolsScreen(
             val teamActive = app.teamTasks.count {
                 it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED)
             }
-            CapabilityCard {
+            Column(Modifier.fillMaxWidth()) {
                 TeamSection(
                     app = app,
                     mapPicker = teamMapPicker,
@@ -389,7 +387,7 @@ fun ToolsScreen(
                         (if (showAllSkills) skills else skills.take(6)).forEach { (name, desc) ->
                             CapFlatRow(
                                 title = name,
-                                desc = desc.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty(),
+                                desc = desc.trim(),
                                 onClick = { onOpenEditor("skillView", name) },
                             )
                         }
@@ -402,7 +400,8 @@ fun ToolsScreen(
                 JInfoRow("note 跨会话记事")
 
                 /* ---- 记忆宫殿：长期记忆的管理与自动沉淀 ---- */
-                JGroupLabel("记忆宫殿")
+                JDivider(Modifier.padding(start = 2.dp))
+                JCardTitle("记忆宫殿")
                 MenuRow(
                     "长期记忆（$memoryCount 条）",
                     "我记下的偏好、事实与项目约定。点开可搜索、编辑、删除、导出备份",
@@ -431,15 +430,14 @@ fun ToolsScreen(
                         if (mcpNames.isEmpty()) "还没拉到工具，先「+ 添加」一个服务器或点下面「重新连接全部」"
                         else "这 ${mcpNames.size} 个工具每轮都会随请求发送",
                         color = if (mcpNames.isEmpty()) TextDim else AccentDeep,
-                        fontSize = 11.sp,
-                        modifier = Modifier.weight(1f),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
                     )
-                    JTextButton(onClick = {
+                    JButton("+ 添加", kind = JBtn.Secondary, small = true) {
                         val fresh = McpServerConfig()
                         editMcp = fresh
                         onOpenEditor("mcp", fresh.id)
-                    }) {
-                        Text("+ 添加", color = AccentDeep, fontSize = 13.sp)
                     }
                 }
                 app.prefs.mcpServers.forEach { cfg ->
@@ -456,8 +454,9 @@ fun ToolsScreen(
                                     st == null -> JStatusChip("待连", JChipKind.Warn)
                                     else -> JStatusChip("失败", JChipKind.Danger)
                                 }
-                                JTextButton(onClick = { editMcp = cfg; onOpenEditor("mcp", cfg.id) }) {
-                                    Text("编辑", color = TextSub, fontSize = 11.5.sp)
+                                Spacer(Modifier.width(6.dp))
+                                JButton("编辑", kind = JBtn.Ghost, small = true) {
+                                    editMcp = cfg; onOpenEditor("mcp", cfg.id)
                                 }
                                 if (names.isNotEmpty()) {
                                     Box(Modifier.padding(start = 4.dp)) { JChevron() }
@@ -484,17 +483,16 @@ fun ToolsScreen(
             item {
                 val cfg = app.prefs.mcpServers.firstOrNull { it.id == section.removePrefix("mcp:") }
                 if (cfg == null) {
-                    JHint("这个 MCP 服务已删除，返回上一页重新选。")
+                    JCard { JHint("这个 MCP 服务已删除，返回上一页重新选。") }
                 } else {
                     val names = app.registry.namesWithPrefix(McpTool.prefixOf(cfg))
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    JCard(gap = 2.dp) {
                         if (names.isEmpty()) {
                             JHint("这个服务还没拉到工具，回到上一页点「重新连接全部」试试。")
                         }
                         names.forEach { full ->
                             val tip = app.registry.specs.firstOrNull { it.name == full }?.description
                                 ?.substringAfter("] ", "")
-                                ?.lineSequence()?.firstOrNull()?.take(60)
                             MenuRow(
                                 title = full.removePrefix(McpTool.prefixOf(cfg)),
                                 desc = tip ?: "",
@@ -518,24 +516,21 @@ fun ToolsScreen(
             }
             grouped.forEach { (group, specs) ->
                 item {
-                    JGroupLabel(group)
-                    Box(Modifier.size(2.dp))
-                    // 工具清单是同构集合（名字 + 风险级 + 一句说明），最长的组有 20 多个工具：
-                    // 单列时每个工具两行、整页要翻好几屏。两列后高度减半，
-                    // 说明压到一行（格子里 160dp 也只放得下一行）。
-                    Column(Modifier.fillMaxWidth()) {
+                    // 工具清单是同构集合（名字 + 风险级 + 说明）：组标题 + 白卡，
+                    // 行内标题/说明全折行不省略，风险级走状态徽标。
+                    JFlatSection(title = group) {
                         specs.forEach { spec ->
                             CapFlatRow(
                                 title = spec.name,
                                 monoTitle = true,
-                                desc = spec.description.lineSequence().first().trim(),
+                                desc = spec.description.trim(),
                                 trailing = when (spec.risk) {
                                     Risk.LOW -> "只读"
                                     Risk.MEDIUM -> "需确认"
                                     Risk.HIGH -> "高危"
                                 },
                                 trailingColor = when (spec.risk) {
-                                    Risk.LOW -> TextDim
+                                    Risk.LOW -> AccentDeep
                                     Risk.MEDIUM -> Warn
                                     Risk.HIGH -> Danger
                                 },
@@ -567,50 +562,43 @@ private fun CapFlatRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(if (onClick != null) Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() } else Modifier)
-                .background(if (selected) Line else Color.Transparent)
-                .padding(horizontal = 6.dp, vertical = 9.dp),
+                .then(if (onClick != null) Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() } else Modifier)
+                .background(if (selected) AccentSoft else Color.Transparent)
+                .padding(horizontal = 6.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
                     title,
                     color = TextMain,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
+                    fontWeight = if (monoTitle) FontWeight.Medium else FontWeight.Normal,
                     fontFamily = if (monoTitle) FontFamily.Monospace else null,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (desc.isNotBlank()) {
                     Text(
                         desc,
                         color = TextDim,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
             }
             if (trailing != null) {
-                Text(
+                Spacer(Modifier.width(8.dp))
+                JStatusChip(
                     trailing,
-                    color = trailingColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(start = 8.dp),
+                    when (trailingColor) {
+                        Warn -> JChipKind.Warn
+                        Danger -> JChipKind.Danger
+                        AccentDeep -> JChipKind.Ok
+                        else -> JChipKind.Neutral
+                    },
                 )
             }
         }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 2.dp)
-                .height(1.dp)
-                .background(Line.copy(alpha = 0.7f)),
-        )
+        JDivider(Modifier.padding(start = 6.dp))
     }
 }
 
@@ -622,11 +610,9 @@ private fun CapFlatRow(
  */
 @Composable
 private fun CapabilityCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        content = content,
-    )
+    // 三级页内容统一进白卡容器落在灰底上，与管理中心二级页同口径；
+    // 卡内再套的 JCard/JFlatSection 会自动转 CardAlt 分层。
+    JCard(gap = 10.dp, content = content)
 }
 
 /** 二级菜单项：标题 + 一句「点了会发生什么」，右侧要么箭头（可点），要么状态 chip。 */
@@ -734,23 +720,24 @@ internal fun SkillViewPage(app: AppState, name: String, onBack: () -> Unit) {
             ) { if (confirming) confirming = false else onBack() }
         },
     ) {
-        when {
-            err.isNotBlank() -> JHint(err)
-            body.isBlank() -> JHint("读取中…")
-            else -> SelectionContainer {
-                Text(
-                    body,
-                    color = TextMain,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        JCard {
+            when {
+                err.isNotBlank() -> JHint(err)
+                body.isBlank() -> JHint("读取中…")
+                else -> SelectionContainer {
+                    Text(
+                        body,
+                        color = TextMain,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
-        }
-        if (confirming) {
-            Spacer(Modifier.height(10.dp))
-            JHint("删掉后这个技能不再出现在技能列表，模型也看不到它。不可撤销。")
+            if (confirming) {
+                JHint("删掉后这个技能不再出现在技能列表，模型也看不到它。不可撤销。")
+            }
         }
     }
 }
@@ -792,9 +779,8 @@ internal fun SkillNewPage(app: AppState, onBack: () -> Unit) {
             }
         },
     ) {
-        Column {
+        JCard {
             JField("技能名", name, { name = it }, placeholder = "如：weekly-backup")
-            Spacer(Modifier.height(10.dp))
             JField(
                 "SKILL.md 内容",
                 body,
@@ -806,7 +792,6 @@ internal fun SkillNewPage(app: AppState, onBack: () -> Unit) {
             )
             JMonoHint(
                 "第一行写「# 技能名」。模型只看名字和首段描述，需要时才读全文",
-                modifier = Modifier.padding(top = 6.dp),
             )
         }
     }
@@ -825,16 +810,18 @@ private fun TeamModelRow(label: String, currentId: String, profiles: List<dev.ji
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, color = TextMain, fontSize = 15.sp)
+            Text(label, color = TextMain, fontSize = 16.sp)
             Text(
                 when {
                     cur == null -> "未指定 · 回退主对话当前模型"
                     // 绑了子模型就把子模型名亮出来，否则同一档案下换了模型这里看不出变化
-                    sub.isNotBlank() -> "${cur.name} · ${dev.jishu.agent.core.ModelName.short(sub, 26)}"
-                    else -> "${cur.name}（${dev.jishu.agent.core.ModelName.short(cur.model, 26)}）"
+                    sub.isNotBlank() -> "${cur.name} · $sub"
+                    else -> "${cur.name}（${cur.model}）"
                 },
                 color = TextDim,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                modifier = Modifier.padding(top = 3.dp),
             )
         }
         JChevron()
@@ -848,9 +835,9 @@ private fun TeamStepper(label: String, value: Int, range: IntRange, onChange: (I
         Modifier.fillMaxWidth().padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+        Text(label, color = TextMain, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
         JButton("-", small = true, kind = JBtn.Ghost, enabled = value > range.first) { onChange((value - 1).coerceIn(range)) }
-        Text("$value", color = TextMain, fontSize = 13.5.sp, modifier = Modifier.padding(horizontal = 12.dp))
+        Text("$value", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp))
         JButton("+", small = true, kind = JBtn.Ghost, enabled = value < range.last) { onChange((value + 1).coerceIn(range)) }
     }
 }
@@ -882,23 +869,25 @@ private fun TeamTaskRow(task: TeamTask, app: AppState) {
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(task.title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(task.title, color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f).padding(end = 8.dp))
             TeamStatusChip(task.status)
         }
         Text(
             "${task.type} · 分支 ${task.branch} · 回退 ${task.retries}/${app.prefs.teamMaxRetries}",
-            color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp),
+            color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp),
         )
         if (task.result.isNotBlank()) {
-            Text(
-                task.result.take(160) + if (task.result.length > 160) "…" else "",
-                color = TextSub, fontSize = 11.sp, lineHeight = 15.sp,
+            ExpandableDesc(
+                task.result,
+                                color = TextSub,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
                 modifier = Modifier.padding(top = 3.dp),
             )
         }
         // 操作：待审查才能合并/打回；运行中/排队中能停；任何非终态可删
         Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            JButton("审查", small = true, kind = JBtn.Ghost) { app.openTaskReview(task.id) }
+            JButton("审查", small = true, kind = JBtn.Secondary) { app.openTaskReview(task.id) }
             if (task.status == TeamTask.STATUS_REVIEWED) {
                 JButton("合并", small = true, kind = JBtn.Primary) { app.mergeTeamTask(task.id) }
                 JButton("打回重做", small = true, kind = JBtn.Secondary) { app.reworkTeamTask(task.id) }
@@ -907,7 +896,7 @@ private fun TeamTaskRow(task: TeamTask, app: AppState) {
                 JButton("停止", small = true, kind = JBtn.Danger) { app.stopTeamTask(task.id) }
             }
             if (task.status != TeamTask.STATUS_RUNNING) {
-                JButton("删除", small = true, kind = JBtn.Ghost) { app.deleteTeamTask(task.id) }
+                JButton("删除", small = true, kind = JBtn.Danger) { app.deleteTeamTask(task.id) }
             }
         }
     }
@@ -945,14 +934,12 @@ internal fun TeamDispatchPage(app: AppState, onBack: () -> Unit) {
             }
         },
     ) {
-        Column {
+        JCard {
             JHint("每个子 Agent 在独立 git 分支 + worktree 工作，完成后进待审查队列由你逐个合并。")
-            Spacer(Modifier.height(8.dp))
             JInput(
                 value = goal, onChange = { goal = it }, singleLine = true,
                 label = "总体目标",
             )
-            Spacer(Modifier.height(8.dp))
             rows.forEachIndexed { i, title ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     JInput(
@@ -970,46 +957,22 @@ internal fun TeamDispatchPage(app: AppState, onBack: () -> Unit) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(TeamTask.TYPE_CODE, TeamTask.TYPE_TEST, TeamTask.TYPE_DOCS, TeamTask.TYPE_RESEARCH).forEach { t ->
-                    val sel = type == t
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (sel) Line else CardAlt,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { type = t },
-                    ) {
-                        Text(
-                            t, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        )
-                    }
+                    JPill(t, type == t, { type = t })
                 }
             }
             if (roles.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                Text("专家角色（可选）", color = TextSub, fontSize = 11.sp)
-                Spacer(Modifier.height(4.dp))
+                JRawLabel("专家角色（可选）")
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val chips = listOf("" to "无人设") + roles.map { it.id to "${it.avatar}${it.name}" }
                     chips.forEach { (cid, label) ->
-                        val sel = characterId == cid
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (sel) Line else CardAlt,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { characterId = cid },
-                        ) {
-                            Text(
-                                label, color = if (sel) TextMain else TextSub, fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                            )
-                        }
+                        JPill(label, characterId == cid, { characterId = cid })
                     }
                 }
             }
-            JTextButton(onClick = { rows.add("") }) {
-                Text("+ 再加一个子任务", color = AccentDeep, fontSize = 13.sp)
-            }
+            JButton("+ 再加一个子任务", kind = JBtn.Ghost, small = true) { rows.add("") }
         }
     }
 }
@@ -1071,7 +1034,7 @@ private fun TeamSection(
         }
     }
 
-    JFlatSection(title = "团队总览", trailing = { JTextButton(onClick = { app.refreshTeamTasks() }) { Text("刷新", color = AccentDeep, fontSize = 13.sp) } }) {
+    JFlatSection(title = "团队总览", trailing = { JButton("刷新", kind = JBtn.Ghost, small = true) { app.refreshTeamTasks() } }) {
         val project = File(prefs.projectDir).name.ifBlank { "未设置" }
         val active = app.teamTasks.count { it.status in setOf(TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING, TeamTask.STATUS_REVIEWED) }
         JHint(
@@ -1083,14 +1046,18 @@ private fun TeamSection(
     JFlatSection(title = "模型分档映射") {
         JHint("CODE→强模型，TEST→中档，DOCS/RESEARCH→轻量；留空回退当前模型。")
         TeamModelRow("强模型 · 写代码/重构", prefs.teamModelStrong, profiles) { onMapPicker("strong") }
+        JDivider(Modifier.padding(start = 2.dp))
         TeamModelRow("中档模型 · 测试/调研", prefs.teamModelMedium, profiles) { onMapPicker("medium") }
+        JDivider(Modifier.padding(start = 2.dp))
         TeamModelRow("轻量模型 · 文档/翻译", prefs.teamModelLight, profiles) { onMapPicker("light") }
     }
 
     JFlatSection(title = "并行配额") {
         JHint("全局并行度是所有项目共享的总并发；每项目分支数超上限时，派遣前会自动无损清理已终结任务的残留分支。")
         TeamStepper("全局总并行度", prefs.teamMaxParallel, 1..15) { prefs.teamMaxParallel = it }
+        JDivider(Modifier.padding(start = 2.dp))
         TeamStepper("每项目最大分支数", prefs.teamMaxBranches, 2..20) { prefs.teamMaxBranches = it }
+        JDivider(Modifier.padding(start = 2.dp))
         TeamStepper("单任务最大回退次数", prefs.teamMaxRetries, 0..5) { prefs.teamMaxRetries = it }
     }
 
@@ -1100,7 +1067,7 @@ private fun TeamSection(
         } else {
             app.teamTasks.forEach { t ->
                 TeamTaskRow(t, app)
-                if (t != app.teamTasks.last()) Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                if (t != app.teamTasks.last()) JDivider(Modifier.padding(start = 2.dp))
             }
         }
     }
@@ -1110,14 +1077,22 @@ private fun TeamSection(
     if (conflict != null && conflict.files.isNotEmpty()) {
         JFlatSection(title = "⚠ 合并冲突", trailing = { JButton("重新合并", small = true, kind = JBtn.Primary) { app.mergeTeamTask(conflict.taskId) } }) {
             JHint("分支 ${conflict.branch} 有 ${conflict.files.size} 个文件冲突。点文件看三方差异，逐个人工裁决。")
-            conflict.files.forEach { f ->
+            conflict.files.forEachIndexed { i, f ->
+                if (i > 0) JDivider(Modifier.padding(start = 30.dp))
                 Row(
-                    Modifier.fillMaxWidth().clickable { teamConflictFile = f }.padding(vertical = 7.dp),
+                    Modifier.fillMaxWidth().clickable { teamConflictFile = f }.padding(vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("📄", fontSize = 15.sp)
                     Spacer(Modifier.width(8.dp))
-                    Text(f, color = TextMain, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        f,
+                        color = TextMain,
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
                     JChevron()
                 }
             }
@@ -1152,12 +1127,24 @@ private fun TeamSection(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Row(
-                        Modifier.fillMaxWidth().clickable { apply("") }.padding(vertical = 10.dp),
+                        Modifier.fillMaxWidth()
+                            .background(
+                                if (curVal.isBlank()) AccentSoft else Color.Transparent,
+                                RoundedCornerShape(12.dp),
+                            )
+                            .clickable { apply("") }
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("↩️", fontSize = 17.sp)
                         Spacer(Modifier.width(10.dp))
-                        Text("回退主对话当前模型", color = TextMain, fontSize = 13.sp)
+                        Text(
+                            "回退主对话当前模型",
+                            color = TextMain,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (curVal.isBlank()) JStatusChip("当前", JChipKind.Ok)
                     }
                     profiles.forEach { prof ->
                         // 这个档案下能选的模型：默认模型永远在首位，清单其余项去重后跟上
@@ -1165,45 +1152,47 @@ private fun TeamSection(
                         val hasSub = choices.size > 1
                         val expanded = hasSub && expandedId == prof.id
                         val profOn = curPid == prof.id
+                        JDivider(Modifier.padding(start = 36.dp))
                         Column(Modifier.fillMaxWidth()) {
                             Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    // 有子模型时点档案行 = 展开/收起，不直接选（直接选默认模型会让人误选）
-                                    if (hasSub) expandedId = if (expanded) "" else prof.id
-                                    else apply(prof.id)
-                                }.padding(vertical = 10.dp),
+                                Modifier.fillMaxWidth()
+                                    .background(
+                                        if (profOn) AccentSoft else Color.Transparent,
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable {
+                                        // 有子模型时点档案行 = 展开/收起，不直接选（直接选默认模型会让人误选）
+                                        if (hasSub) expandedId = if (expanded) "" else prof.id
+                                        else apply(prof.id)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text("🤖", fontSize = 17.sp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        // 同对话页模型选择器：名字拿剩余空间单行省略，
-                                        // 「N 个模型」保持自然宽不换行。
                                         Text(
                                             prof.name,
                                             color = if (profOn) AccentDeep else TextMain,
-                                            fontSize = 13.sp,
+                                            fontSize = 16.sp,
                                             fontWeight = if (profOn) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
                                         if (hasSub) {
-                                            Spacer(Modifier.width(5.dp))
-                                            Text(
-                                                "${choices.size} 个模型 " + (if (expanded) "▲" else "▼"),
-                                                color = TextDim, fontSize = 11.sp,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            JStatusChip("${choices.size} 个模型 " + (if (expanded) "▲" else "▼"))
                                         }
                                     }
-                                    // 当前生效的模型名：绑了子模型就显示子模型，否则显示默认模型
+                                    // 当前生效的模型名：绑了子模型就显示子模型，否则显示默认模型（全名折行不省略）
                                     val shownRaw = if (profOn && curSub.isNotBlank()) curSub else prof.model
                                     Text(
-                                        dev.jishu.agent.core.ModelName.short(shownRaw, 28),
-                                        color = TextDim, fontSize = 11.sp,
+                                        shownRaw,
+                                        color = TextDim,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(top = 3.dp),
                                     )
                                 }
                                 if (profOn) JStatusChip("当前", JChipKind.Ok)
@@ -1217,6 +1206,10 @@ private fun TeamSection(
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .padding(start = 32.dp)
+                                            .background(
+                                                if (subOn) AccentSoft else Color.Transparent,
+                                                RoundedCornerShape(12.dp),
+                                            )
                                             .clickable {
                                                 apply(
                                                     dev.jishu.agent.core.encodeSessionBinding(
@@ -1224,21 +1217,20 @@ private fun TeamSection(
                                                     )
                                                 )
                                             }
-                                            .padding(vertical = 8.dp),
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            dev.jishu.agent.core.ModelName.short(m, 30),
+                                            m,
                                             color = if (subOn) AccentDeep else TextSub,
-                                            fontSize = 13.sp,
+                                            fontSize = 14.sp,
+                                            lineHeight = 19.sp,
                                             fontFamily = FontFamily.Monospace,
-                                            modifier = Modifier.weight(1f),
+                                            modifier = Modifier.weight(1f).padding(end = 6.dp),
                                         )
                                         if (m == prof.model) {
-                                            Text(
-                                                "默认", color = TextDim, fontSize = 11.sp,
-                                                modifier = Modifier.padding(end = 6.dp),
-                                            )
+                                            JStatusChip("默认")
+                                            Spacer(Modifier.width(6.dp))
                                         }
                                         if (subOn) JStatusChip("当前", JChipKind.Ok)
                                     }

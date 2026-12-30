@@ -90,7 +90,7 @@ fun JunkCleanCard(app: AppState) {
     }) {
         when {
             !scanned && msg.isBlank() ->
-                JHint("清理构建日志、代码备份、工具输出、过期检查点与历史截图；构建环境和项目仓库不碰", maxLines = 2)
+                JHint("清理构建日志、代码备份、工具输出、过期检查点与历史截图；构建环境和项目仓库不碰")
             scanned && items.isEmpty() -> JHint("很干净，没有可清理的垃圾")
             scanned -> {
                 byCat.forEach { (cat, pair) ->

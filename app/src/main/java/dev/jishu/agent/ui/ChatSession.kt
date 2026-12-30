@@ -429,7 +429,7 @@ internal fun SessionDialog(
                                     Text(c.name, color = TextMain, fontSize = 13.5.sp)
                                     if (c.description.isNotBlank()) {
                                         // 截断时点描述展开全文，不会误选这个角色
-                                        ExpandableDesc(c.description, maxLines = 1)
+                                        ExpandableDesc(c.description)
                                     }
                                 }
                             }

@@ -55,39 +55,41 @@ fun BriefingCard(app: AppState) {
     }
 
     JFlatSection(title = "每日简报", trailing = {
-            JTextButton(
-                onClick = {
-                    if (busy) return@JTextButton
-                    busy = true
-                    scope.launch {
-                        text = withContext(Dispatchers.IO) {
-                            runCatching { BriefingRunner.generate(app.ctx, notifyUser = false) }
-                                .getOrElse { "生成失败：${it.message}" }
-                        }
-                        busy = false
-                        expanded = true
-                    }
-                },
+            JButton(
+                if (busy) "生成中…" else "立即生成",
+                kind = JBtn.Secondary,
+                small = true,
                 enabled = !busy,
-            ) { Text(if (busy) "生成中…" else "立即生成", color = AccentDeep, fontSize = 12.sp) }
+            ) {
+                if (busy) return@JButton
+                busy = true
+                scope.launch {
+                    text = withContext(Dispatchers.IO) {
+                        runCatching { BriefingRunner.generate(app.ctx, notifyUser = false) }
+                            .getOrElse { "生成失败：${it.message}" }
+                    }
+                    busy = false
+                    expanded = true
+                }
+            }
     }) {
         if (text.isBlank()) {
-            JHint("还没有简报。点「立即生成」，或开启下面的定时推送", maxLines = 2)
+            JHint("还没有简报。点「立即生成」，或开启下面的定时推送")
         } else {
             val shown = if (expanded) text else text.lineSequence().take(6).joinToString("\n")
             Text(
-                shown, color = TextSub, fontSize = 12.sp, lineHeight = 17.sp,
+                shown, color = TextSub, fontSize = 12.5.sp, lineHeight = 17.sp,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                JTextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "收起" else "展开全文", color = TextSub, fontSize = 12.sp)
+                JButton(if (expanded) "收起" else "展开全文", kind = JBtn.Ghost, small = true) {
+                    expanded = !expanded
                 }
-                JTextButton(onClick = {
+                JButton("让机枢解读", kind = JBtn.Secondary, small = true) {
                     // 模型解读是显式动作：填进对话输入框并跳对话页，用户按发送才花钱
                     app.composer.draftRequest = "帮我解读这份简报，指出值得注意的事：\n\n$text"
                     app.shell.navIntent = NavIntent(Screen.Home)
-                }) { Text("让机枢解读", color = AccentDeep, fontSize = 12.sp) }
+                }
             }
         }
         JSwitchRow(
@@ -125,14 +127,13 @@ fun AutomationCard(app: AppState) {
     fun reload() { rules = app.prefs.autoRules }
 
     JFlatSection(title = "自动化", trailing = {
-        JTextButton(onClick = { editing = AutoRule() }) {
-            Text("+ 新建", color = AccentDeep, fontSize = 12.sp)
-        }
+        JButton("+ 新建", kind = JBtn.Secondary, small = true) { editing = AutoRule() }
     }) {
         if (rules.isEmpty()) {
-            JHint("规则 = 触发器 → 动作。如「每天 8 点跑打卡脚本」「微信通知含『老板』就跑回复脚本」", maxLines = 2)
+            JHint("规则 = 触发器 → 动作。如「每天 8 点跑打卡脚本」「微信通知含『老板』就跑回复脚本」")
         } else {
-            rules.forEach { r ->
+            rules.forEachIndexed { i, r ->
+                if (i > 0) JDivider(Modifier.padding(start = 2.dp))
                 JSwitchRow(
                     title = r.name,
                     subtitle = r.describe() + if (r.cooldownMin > 0) " · 冷却 ${r.cooldownMin} 分钟" else "",
@@ -144,25 +145,22 @@ fun AutomationCard(app: AppState) {
                         reload()
                     },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    JTextButton(onClick = { editing = r }) {
-                        Text("编辑", color = TextSub, fontSize = 11.5.sp)
-                    }
-                    JTextButton(onClick = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JButton("编辑", kind = JBtn.Ghost, small = true) { editing = r }
+                    JButton("立即运行", kind = JBtn.Secondary, small = true) {
                         scope.launch {
                             msg = withContext(Dispatchers.IO) {
                                 runCatching { RuleEngine.fire(app.ctx, r.id) }
                                     .getOrElse { "执行失败：${it.message}" }
-                                    .lineSequence().firstOrNull().orEmpty().take(60)
                             }
                             reload()
                         }
-                    }) { Text("立即运行", color = AccentDeep, fontSize = 11.5.sp) }
+                    }
                 }
             }
         }
         if (msg.isNotBlank()) JMonoHint(msg)
-        JHint("通知触发需通知读取权限；脚本动作需无障碍服务。规则默认停用，开关打开才生效", maxLines = 2)
+        JHint("通知触发需通知读取权限；脚本动作需无障碍服务。规则默认停用，开关打开才生效")
     }
 
     editing?.let { origin ->
@@ -223,12 +221,10 @@ private fun RuleEditDialog(
             ) {
                 JField("规则名", name, { name = it }, placeholder = "如：老板消息自动回复")
                 Spacer(Modifier.height(8.dp))
-                Text("触发器", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                JRawLabel("触发器")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    JChip("每天定点", if (trigger == "schedule") TextMain else TextSub,
-                        if (trigger == "schedule") Line else CardAlt, onClick = { trigger = "schedule" })
-                    JChip("通知到达", if (trigger == "notify") TextMain else TextSub,
-                        if (trigger == "notify") Line else CardAlt, onClick = { trigger = "notify" })
+                    JPill("每天定点", trigger == "schedule", { trigger = "schedule" })
+                    JPill("通知到达", trigger == "notify", { trigger = "notify" })
                 }
                 Spacer(Modifier.height(8.dp))
                 if (trigger == "schedule") {
@@ -240,12 +236,10 @@ private fun RuleEditDialog(
                     if (!condOk) JMonoHint("至少填一个条件：无条件全量触发容易自激", color = Warn)
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("动作", color = TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                JRawLabel("动作")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    JChip("跑脚本", if (action == "script") TextMain else TextSub,
-                        if (action == "script") Line else CardAlt, onClick = { action = "script" })
-                    JChip("跑命令", if (action == "command") TextMain else TextSub,
-                        if (action == "command") Line else CardAlt, onClick = { action = "command" })
+                    JPill("跑脚本", action == "script", { action = "script" })
+                    JPill("跑命令", action == "command", { action = "command" })
                 }
                 Spacer(Modifier.height(6.dp))
                 JField(
@@ -280,12 +274,12 @@ private fun RuleEditDialog(
         secondaryButton = if (!isNew) {
             {
                 JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
-                    Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp, maxLines = 1)
+                    Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp)
                 }
             }
         } else null,
         dismissButton = {
-            JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp, maxLines = 1) }
+            JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
         },
     )
 }

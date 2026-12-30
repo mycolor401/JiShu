@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.jishu.agent.core.MemoryRecall
@@ -178,12 +176,11 @@ internal fun MemoryManagerPage(app: AppState, onBack: () -> Unit) {
         },
     ) {
         if (origin == null) {
-            Column(Modifier.fillMaxWidth()) {
+            JCard {
                 JField("搜索", search, { search = it }, placeholder = "按名字 / 内容 / 类别过滤")
-                Spacer(Modifier.height(8.dp))
                 when {
                     !loaded -> JHint("读取中…")
-                    entries.isEmpty() -> JHint("还没有长期记忆。对话里让我「记住…」，或开启自动沉淀。", maxLines = 2)
+                    entries.isEmpty() -> JHint("还没有长期记忆。对话里让我「记住…」，或开启自动沉淀。")
                     shown.isEmpty() -> JHint("没有匹配「$search」的记忆")
                     else -> LazyColumn(
                         Modifier.fillMaxWidth().heightIn(max = 560.dp),
@@ -209,20 +206,13 @@ internal fun MemoryManagerPage(app: AppState, onBack: () -> Unit) {
                 }
             }
         } else {
-            Column(Modifier.fillMaxWidth()) {
+            JCard {
                 JField("记忆名", editKey, { editKey = it }, placeholder = "短而有辨识度，2~60 字")
-                Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("preference", "fact", "project", "other").forEach { k ->
-                        JChip(
-                            kindLabel(k),
-                            if (editKind == k) TextMain else TextSub,
-                            if (editKind == k) Line else CardAlt,
-                            onClick = { editKind = k },
-                        )
+                        JPill(kindLabel(k), editKind == k, { editKind = k }, Modifier.weight(1f))
                     }
                 }
-                Spacer(Modifier.height(8.dp))
                 JField(
                     "内容", editValue, { editValue = it },
                     singleLine = false, maxLines = 8,
@@ -248,7 +238,7 @@ internal fun MemoryManagerPage(app: AppState, onBack: () -> Unit) {
 private fun MemoryRow(entry: MemoryStore.Entry, timeText: String, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 9.dp),
+            Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -256,10 +246,8 @@ private fun MemoryRow(entry: MemoryStore.Entry, timeText: String, onClick: () ->
                     Text(
                         entry.key,
                         color = TextMain,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.width(6.dp))
@@ -269,23 +257,18 @@ private fun MemoryRow(entry: MemoryStore.Entry, timeText: String, onClick: () ->
                         JStatusChip("自动", JChipKind.Warn)
                     }
                 }
-                val first = entry.value.lineSequence().firstOrNull()?.trim().orEmpty()
-                if (first.isNotBlank()) {
-                    Text(
-                        first,
-                        color = TextDim,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
+                if (entry.value.isNotBlank()) {
+                    ExpandableDesc(
+                        entry.value,
+                                                fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 3.dp),
                     )
                 }
                 Text(
                     timeText,
                     color = TextDim,
-                    fontSize = 11.sp,
-                    maxLines = 1,
+                    fontSize = 12.sp,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }

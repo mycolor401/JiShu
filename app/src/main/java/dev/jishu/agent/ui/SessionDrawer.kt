@@ -466,7 +466,7 @@ fun SessionDrawer(
                                 Column {
                                     Text(c.name, color = TextMain, fontSize = 13.5.sp)
                                     if (c.description.isNotBlank()) {
-                                        ExpandableDesc(c.description, maxLines = 1)
+                                        ExpandableDesc(c.description)
                                     }
                                 }
                             }

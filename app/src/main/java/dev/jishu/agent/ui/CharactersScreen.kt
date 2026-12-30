@@ -29,7 +29,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.File
@@ -123,11 +122,18 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                     Text("库里的专家都已经在角色列表中了。", color = TextSub, fontSize = 13.sp)
                 } else {
                     Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                        avail.forEach { c ->
+                        avail.forEachIndexed { i, c ->
+                            if (i > 0) JDivider(Modifier.padding(start = 40.dp))
                             Row(
-                                Modifier.fillMaxWidth().clickable {
-                                    expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
-                                }.padding(vertical = 6.dp),
+                                Modifier.fillMaxWidth()
+                                    .background(
+                                        if (c.id in expertPicked) AccentSoft else androidx.compose.ui.graphics.Color.Transparent,
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable {
+                                        expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(
@@ -142,10 +148,15 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                                     ),
                                 )
                                 Column(Modifier.weight(1f).padding(start = 6.dp)) {
-                                    Text("${c.avatar} ${c.name}", color = TextMain, fontSize = 13.sp)
+                                    Text("${c.avatar} ${c.name}", color = TextMain, fontSize = 16.sp)
                                     if (c.description.isNotBlank()) {
-                                        // 截断时点描述展开全文，不会连带勾选这一行
-                                        ExpandableDesc(c.description, fontSize = 10.5.sp)
+                                        // 折行时点描述展开全文，不会连带勾选这一行
+                                        ExpandableDesc(
+                                            c.description,
+                                                                                        fontSize = 12.5.sp,
+                                            lineHeight = 17.sp,
+                                            modifier = Modifier.padding(top = 3.dp),
+                                        )
                                     }
                                 }
                             }
@@ -186,11 +197,13 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
             titleEllipsize = true,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
             actions = {
-                Text("专家库", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable { expertPicked = setOf(); expertPicker = true }.padding(horizontal = 6.dp, vertical = 6.dp))
-                Text("导入", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable {
+                JButton("专家库", kind = JBtn.Secondary, small = true) { expertPicked = setOf(); expertPicker = true }
+                Spacer(Modifier.width(6.dp))
+                JButton("导入", kind = JBtn.Ghost, small = true) {
                     importLauncher.launch(arrayOf("image/png", "application/json", "text/plain", "*/*"))
-                }.padding(horizontal = 6.dp, vertical = 6.dp))
-                Text("导出", color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.clickable {
+                }
+                Spacer(Modifier.width(6.dp))
+                JButton("导出", kind = JBtn.Ghost, small = true) {
                 // 双通道：既落一份文件（可换机/发给别人），也复制到剪贴板（随手备份/贴到别处）
                 val json = app.chars.exportCharacters()
                 clip.setText(AnnotatedString(json))
@@ -200,12 +213,16 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                 val saved = runCatching { f.writeText(json) }.isSuccess && f.length() > 0
                 msg = if (saved) "已导出 ${app.chars.characters.size} 个角色到 ${f.absolutePath}，同时复制到剪贴板"
                       else "已复制 ${app.chars.characters.size} 个角色 JSON 到剪贴板（写文件失败，请检查存储权限）"
-                }.padding(horizontal = 6.dp, vertical = 6.dp))
+                }
             },
         )
-        if (msg.isNotBlank()) Text(msg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        JSearchField(query, { query = it }, placeholder = "搜索名称或标签", modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        if (msg.isNotBlank()) {
+            JCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                JMonoHint(msg, color = TextSub)
+            }
+        }
+        JCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            JSearchField(query, { query = it }, placeholder = "搜索名称或标签")
             JSwitchRow(
                 "自动委派（专家）",
                 if (app.chars.autoDelegate) "已开启：主 Agent 可把专业子任务派发给「可委派」角色执行" else "关闭：所有角色仅作对话，不参与自动委派",
@@ -213,16 +230,16 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                 onChange = { app.chars.setAutoDelegateEnabled(it) },
             )
         }
-        Spacer(Modifier.height(4.dp))
         LazyColumn(
             state = app.charsList,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(list, key = { it.id }) { c ->
-                Column(Modifier.fillMaxWidth()) {
+                JCard(onClick = { detail = c }) {
                     Row(
-                        Modifier.fillMaxWidth().clickable { detail = c }.padding(horizontal = 4.dp, vertical = 12.dp),
+                        Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
@@ -235,42 +252,24 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                                     color = TextMain,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Normal,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false),
                                 )
                                 if (c.delegatable) {
-                                    Text(
-                                        "专家",
-                                        color = AccentDeep,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.padding(start = 6.dp),
-                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    JStatusChip("专家", JChipKind.Ok)
                                 }
                             }
-                            val oneLine = c.description.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
-                            if (oneLine.isNotBlank()) {
-                                Text(
-                                    oneLine,
-                                    color = TextDim,
-                                    fontSize = 13.sp,
+                            if (c.description.isNotBlank()) {
+                                ExpandableDesc(
+                                    c.description,
+                                                                        fontSize = 12.5.sp,
                                     lineHeight = 17.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 2.dp),
+                                    modifier = Modifier.padding(top = 3.dp),
                                 )
                             }
                         }
                         JChevron()
                     }
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(start = 52.dp, end = 4.dp)
-                            .height(1.dp)
-                            .background(Line.copy(alpha = 0.7f)),
-                    )
                 }
             }
             item {
@@ -281,15 +280,13 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                     JButton("+ 新建角色", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { creating = true })
                     JButton("我的人设", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { persona = true })
                 }
-                val personaLine = if (app.chars.persona.isBlank()) "未设置" else app.chars.persona.replace("\n", " ").take(40)
-                Text(
-                    "我的人设：$personaLine",
-                    color = TextDim,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                )
+                Spacer(Modifier.height(10.dp))
+                JCard {
+                    JHint(
+                        "我的人设：" +
+                            if (app.chars.persona.isBlank()) "未设置" else app.chars.persona
+                    )
+                }
             }
         }
     }
@@ -322,42 +319,47 @@ fun CharacterDetailScreen(
             JButton("删除", small = true, kind = JBtn.Danger) { confirmDel = true }
         }
         Spacer(Modifier.height(14.dp))
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 64.sp) }
-            Spacer(Modifier.height(12.dp))
-            Text(c.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal)
-            val sub = buildString {
-                if (c.creator.isNotBlank()) append("作者 ${c.creator}")
-                if (c.characterVersion.isNotBlank()) { if (isNotEmpty()) append(" · "); append("v${c.characterVersion}") }
-            }
-            if (sub.isNotBlank()) JHint(sub)
-            if (c.tags.isNotEmpty()) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                c.tags.forEach { JChip(it, TextSub, CardAlt) }
+        JCard {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(contentAlignment = Alignment.Center) { Text(c.avatar, fontSize = 64.sp) }
+                Spacer(Modifier.height(12.dp))
+                Text(c.name, color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal)
+                val sub = buildString {
+                    if (c.creator.isNotBlank()) append("作者 ${c.creator}")
+                    if (c.characterVersion.isNotBlank()) { if (isNotEmpty()) append(" · "); append("v${c.characterVersion}") }
+                }
+                if (sub.isNotBlank()) JHint(sub)
+                if (c.tags.isNotEmpty()) Row(
+                    Modifier.padding(top = 6.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    c.tags.forEach { JStatusChip(it) }
+                }
             }
         }
         // 专属技能：卡上声明的技能会注入人设块，这里顺手把「本机没装」的标出来，
         // 否则用户改了 skills 字段却看不到为什么没生效。
         if (c.skills.isNotEmpty()) {
             val have = remember(c.skills) { app.installedSkillNames() }
-            Spacer(Modifier.height(10.dp))
-            JRawLabel("专属技能")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                c.skills.forEach { s ->
-                    JChip(
-                        if (s in have) s else "$s（未安装）",
-                        if (s in have) TextMain else TextDim,
-                        if (s in have) Line else Card,
-                    )
+            JFlatSection(title = "专属技能") {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    c.skills.forEach { s ->
+                        JStatusChip(
+                            if (s in have) s else "$s（未安装）",
+                            if (s in have) JChipKind.Ok else JChipKind.Warn,
+                        )
+                    }
                 }
+                JHint("角色模式下会提示模型先 skill_read 读这些手册；未安装的请到「能力」页导入。")
             }
-            JHint("角色模式下会提示模型先 skill_read 读这些手册；未安装的请到「能力」页导入。")
         }
-        Spacer(Modifier.height(14.dp))
-        if (c.description.isNotBlank()) { JRawLabel("简介"); JHint(c.description); Spacer(Modifier.height(10.dp)) }
+        if (c.description.isNotBlank()) {
+            JFlatSection(title = "简介") { JHint(c.description) }
+        }
         JButton("开始对话", modifier = Modifier.fillMaxWidth(), onClick = onStart)
         Spacer(Modifier.height(10.dp))
         JCard {
-            JSwitchRow("使用我的人设", if (app.chars.persona.isBlank()) "未设置人设" else app.chars.persona.take(40), usePersona, onChange = { usePersona = it; app.chars.setPersonaEnabled(it) })
+            JSwitchRow("使用我的人设", if (app.chars.persona.isBlank()) "未设置人设" else app.chars.persona, usePersona, onChange = { usePersona = it; app.chars.setPersonaEnabled(it) })
         }
         Spacer(Modifier.height(10.dp))
         JCard {
@@ -366,17 +368,25 @@ fun CharacterDetailScreen(
         }
         Spacer(Modifier.height(10.dp))
         if (greetings.isNotEmpty()) {
-            JRawLabel("开场白")
-            greetings.forEachIndexed { i, g ->
-                JCard(bg = if (i == picked) Line else Card, onClick = { picked = i }) {
-                    Text("开场白 ${i + 1}", color = if (i == picked) TextMain else TextSub, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    JHint(g.take(140))
+            JFlatSection(title = "开场白") {
+                greetings.forEachIndexed { i, g ->
+                    JCard(bg = if (i == picked) AccentSoft else Card, onClick = { picked = i }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "开场白 ${i + 1}",
+                                color = TextMain,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (i == picked) JStatusChip("已选", JChipKind.Ok)
+                        }
+                        JHint(g)
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
             }
         }
-        Spacer(Modifier.height(6.dp))
-        Text("导出 PNG 角色卡", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable {
+        JButton("导出 PNG 角色卡", kind = JBtn.Secondary, small = true) {
             val png = app.exportCardPng(c)
             if (png == null) msg = "导出失败" else {
                 val dir = File("/sdcard/JiShu-cards"); dir.mkdirs()
@@ -384,8 +394,8 @@ fun CharacterDetailScreen(
                 runCatching { f.writeBytes(png) }
                 msg = if (f.exists()) "已导出到 ${f.absolutePath}" else "导出失败"
             }
-        }.padding(6.dp))
-        if (msg.isNotBlank()) Text(msg, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        if (msg.isNotBlank()) JMonoHint(msg, color = TextSub, modifier = Modifier.padding(top = 6.dp))
     }
 
     // 删除二次确认：角色卡删了就没了（含已导入的设定），必须显式点确认
@@ -441,26 +451,29 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
             JIconButton(Icons.Outlined.Close, "取消") { onClose() }
             Text(if (card == null) "创建角色" else "编辑角色", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
-        JField("名称", name, { name = it }, placeholder = "必填")
-        // 近似重复提示：只警示不阻断，避免同名角色/同一专家重复入库
-        dup?.let { hit ->
-            Text(
-                "⚠ 已存在相似角色「${hit.name}」${if (hit.id.startsWith("expert_")) "（专家预设）" else ""}，继续保存会多出一条重复条目",
-                color = Danger, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp),
-            )
+        JFlatSection(title = "基础") {
+            JField("名称", name, { name = it }, placeholder = "必填")
+            // 近似重复提示：只警示不阻断，避免同名角色/同一专家重复入库
+            dup?.let { hit ->
+                Text(
+                    "⚠ 已存在相似角色「${hit.name}」${if (hit.id.startsWith("expert_")) "（专家预设）" else ""}，继续保存会多出一条重复条目",
+                    color = Danger, fontSize = 12.5.sp, lineHeight = 17.sp,
+                )
+            }
+            JField("头像 emoji", avatar, { avatar = it })
+            JField("角色设定", description, { description = it }, placeholder = "外貌、性格与经历", singleLine = false, maxLines = 5)
+            JField("开场白", firstMes, { firstMes = it }, placeholder = "默认开场白", singleLine = false, maxLines = 4)
+            alts.forEachIndexed { i, g ->
+                JField("备用开场白 ${i + 1}", g, { alts = alts.toMutableList().also { l -> l[i] = it } }, singleLine = false, maxLines = 3)
+            }
+            JButton("+ 添加备用开场白", kind = JBtn.Ghost, small = true) { alts = alts + "" }
         }
-        JField("头像 emoji", avatar, { avatar = it })
-        JField("角色设定", description, { description = it }, placeholder = "外貌、性格与经历", singleLine = false, maxLines = 5)
-        JField("开场白", firstMes, { firstMes = it }, placeholder = "默认开场白", singleLine = false, maxLines = 4)
-        alts.forEachIndexed { i, g ->
-            JField("备用开场白 ${i + 1}", g, { alts = alts.toMutableList().also { l -> l[i] = it } }, singleLine = false, maxLines = 3)
-        }
-        Text("+ 添加备用开场白", color = Accent, fontSize = 13.sp, modifier = Modifier.clickable { alts = alts + "" }.padding(vertical = 4.dp))
         JCard(onClick = { adv = !adv }) {
-            JCardTitle("高级设置", trailing = { Text(if (adv) "收起" else "展开", color = Accent, fontSize = 13.sp) })
+            JCardTitle("高级设置", trailing = { JStatusChip(if (adv) "收起" else "展开", if (adv) JChipKind.Ok else JChipKind.Neutral) })
             JHint("性格、背景、示例对话、提示词、作者信息、标签与世界书")
         }
         if (adv) {
+          JCard {
             JField("性格与说话风格", personality, { personality = it }, singleLine = false, maxLines = 4)
             JField("故事背景", scenario, { scenario = it }, singleLine = false, maxLines = 4)
             JField("示例对话", mesExample, { mesExample = it }, placeholder = "<START>", singleLine = false, maxLines = 4)
@@ -473,6 +486,7 @@ fun CharacterEditScreen(app: AppState, card: CharacterCard?, onSave: (CharacterC
             JField("作者", creator, { creator = it })
             JField("角色版本", version, { version = it })
             JField("世界书", book, { book = it }, singleLine = false, maxLines = 5)
+          }
         }
         Spacer(Modifier.height(8.dp))
         JButton(if (card == null) "保存角色" else "保存", modifier = Modifier.fillMaxWidth(), enabled = name.isNotBlank(), onClick = {
@@ -532,8 +546,10 @@ fun PersonaScreen(app: AppState, onBack: () -> Unit) {
             Text("我的人设", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         Spacer(Modifier.height(10.dp))
-        JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")
-        JField("人设", text, { text = it }, placeholder = "角色对你的称呼与你在故事中的身份", singleLine = false, maxLines = 8)
+        JCard {
+            JHint("角色对话时用作你的称呼与身份。例如：你是用户，一名大学生，性格开朗，喜欢打游戏。")
+            JField("人设", text, { text = it }, placeholder = "角色对你的称呼与你在故事中的身份", singleLine = false, maxLines = 8)
+        }
         Spacer(Modifier.height(12.dp))
         JButton("保存", modifier = Modifier.fillMaxWidth(), onClick = { app.chars.savePersona(text.trim()); onBack() })
     }

@@ -544,8 +544,6 @@ fun QuickPanel(
                                             sl.label,
                                             color = TextSub,
                                             fontSize = 12.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
                                         // 百分比定宽右对齐成列，9% / 100% 右缘齐平
@@ -672,15 +670,11 @@ fun QuickPanel(
                                         color = TextMain,
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         sub,
                                         color = if (res?.isFailure == true) Warn else TextDim,
                                         fontSize = 11.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(top = 3.dp),
                                     )
                                 }
@@ -890,8 +884,6 @@ private fun PanelSection(
                 color = TextMain,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             trailing?.invoke()
@@ -946,8 +938,6 @@ private fun UsageRankRow(
                 color = TextMain,
                 fontSize = labelSize,
                 fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Text(
@@ -979,7 +969,6 @@ private fun UsageRankRow(
             color = TextDim,
             fontSize = 11.5.sp,
             lineHeight = 16.sp,
-            maxLines = 2,
             modifier = Modifier.padding(top = 5.dp),
         )
     }

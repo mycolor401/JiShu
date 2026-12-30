@@ -7,10 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -177,7 +177,12 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
         Box(Modifier.height(10.dp))
 
         Column(
-            Modifier.weight(1f).fillMaxWidth().background(Card),
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Card),
         ) {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -195,20 +200,20 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                         Text(
                             term.cwd,
                             color = AccentDeep,
-                            fontSize = 11.sp,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
                             fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
                         // 可点：这里成了唯一的 root 切换入口（顶栏那个已删）
-                        JChip(
+                        JButton(
                             if (rootOk == false) "无 root" else if (term.useRoot) "root" else "app",
-                            if (term.useRoot) Danger else TextDim,
-                            if (term.useRoot) DangerSoft else CardAlt,
-                            onClick = { if (rootOk != false) term.useRoot = !term.useRoot },
-                        )
+                            kind = if (term.useRoot) JBtn.Danger else JBtn.Ghost,
+                            small = true,
+                            enabled = rootOk != false,
+                        ) { if (rootOk != false) term.useRoot = !term.useRoot }
                     }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
+                    JDivider()
                 }
                 items(term.lines) { line ->
                     SelectionContainer {
@@ -257,38 +262,35 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                     )
                     groups.forEach { (label, cmds) ->
                         item(key = "grp-$label") {
-                            Text(
-                                label,
-                                color = TextSub,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            JGroupLabel(label)
+                            Spacer(Modifier.height(6.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 cmds.forEach { (cmd, note) ->
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(14.dp))
+                                            .background(CardAlt)
                                             .clickable { term.run(scope, cmd) }
-                                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("❯", color = Accent, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                                            Text("❯", color = Accent, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
                                             Text(
                                                 cmd,
                                                 color = AccentDeep,
-                                                fontSize = 11.5.sp,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp,
                                                 fontFamily = FontFamily.Monospace,
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(start = 8.dp),
+                                                modifier = Modifier.padding(start = 8.dp).weight(1f),
                                             )
                                         }
                                         Text(
                                             note,
                                             color = TextDim,
-                                            fontSize = 11.5.sp,
-                                            modifier = Modifier.padding(start = 16.dp, top = 2.dp),
+                                            fontSize = 12.5.sp,
+                                            lineHeight = 17.sp,
+                                            modifier = Modifier.padding(start = 18.dp, top = 3.dp),
                                         )
                                     }
                                 }
@@ -367,24 +369,23 @@ private fun RootCard(
     onToggle: (Boolean) -> Unit,
 ) {
     val available = rootOk != false
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp).offset(y = (-1).dp),
-    ) {
-        Column(Modifier.padding(horizontal = 4.dp, vertical = 11.dp)) {
+    JCard(modifier = Modifier.padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("以 root 身份执行", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.Normal)
                     Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         when (rootOk) {
-                            null -> JChip("检测中…", TextDim, CardAlt)
-                            true -> JChip("su 可用", AccentDeep, AccentLine)
-                            false -> JChip("未检测到 su", Danger, DangerSoft)
+                            null -> JStatusChip("检测中…")
+                            true -> JStatusChip("su 可用", JChipKind.Ok)
+                            false -> JStatusChip("未检测到 su", JChipKind.Danger)
                         }
                         Spacer8()
                         Text(
                             if (useRoot) "当前命令走 su -c" else "当前命令走本 app 身份",
                             color = TextDim,
-                            fontSize = 10.5.sp,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -401,16 +402,13 @@ private fun RootCard(
                 )
             }
 
-            Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(1.dp).background(Line))
-
+            JDivider()
             Text(
                 if (available) "可读写 /data、改系统设置、跨应用 dump；root 下无沙箱，命令出错没人拦，工具审批照常生效。"
                 else "未检测到可用的 su，开关保持禁用；命令仍以 app 身份执行。",
                 color = if (available) TextSub else Danger,
-                fontSize = 12.sp, lineHeight = 17.sp,
-                modifier = Modifier.padding(top = 8.dp),
+                fontSize = 12.5.sp, lineHeight = 17.sp,
             )
-        }
     }
 }
 

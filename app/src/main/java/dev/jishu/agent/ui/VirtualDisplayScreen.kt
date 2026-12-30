@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -506,11 +506,10 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
             if (info != null) {
                 item {
                     JFlatSection(title = "画面", trailing = {
-                        JChip(
+                        JPill(
                             if (auto) "自动刷新" else "已暂停",
-                            if (auto) TextMain else TextSub,
-                            if (auto) Line else CardAlt,
-                            onClick = { auto = !auto },
+                            auto,
+                            { auto = !auto },
                         )
                     }) {
                         val shown = bmp
@@ -679,17 +678,19 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                                     Text(
                                         "虚拟屏已就绪",
                                         color = Color(0xFFECEEF1),
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         "往这块屏启动应用后，画面会显示在这里",
                                         color = Color(0xFF9AA1AA),
-                                        fontSize = 13.sp,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
                                     )
                                     Spacer(Modifier.height(10.dp))
-                                    JChip("点右上角刷新可重试", AccentDeep, AccentSoft)
+                                    JStatusChip("点右上角刷新可重试", JChipKind.Ok)
                                 }
                             }
                         }
@@ -848,20 +849,21 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         // 每一项都必须是可点的整行：之前只画了文字没挂 clickable，
                         // 点上去毫无反应，等于这个弹窗只能看不能用。
-                        items(hit) { (label, pkg) ->
+                        itemsIndexed(hit) { i, (label, pkg) ->
+                            if (i > 0) JDivider(Modifier.padding(start = 2.dp))
                             Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .clickable { launchPkg(pkg) }
-                                    .padding(vertical = 10.dp),
+                                    .padding(vertical = 12.dp),
                             ) {
                                 Text(
                                     label,
                                     color = TextMain,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Normal,
                                 )
-                                JMonoHint(pkg, singleLine = true)
+                                JMonoHint(pkg, modifier = Modifier.padding(top = 3.dp))
                             }
                         }
                     }

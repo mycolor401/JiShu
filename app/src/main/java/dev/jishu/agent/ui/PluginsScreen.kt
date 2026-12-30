@@ -34,7 +34,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -64,21 +63,16 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                 top = with(density) { headerPx.toDp() } + 8.dp,
                 bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(0.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (app.plugin.pluginMsg.isNotBlank()) {
                 item(key = "msg") {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = CardAlt,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
+                    JCard {
                         Text(
                             app.plugin.pluginMsg,
                             color = TextSub,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             lineHeight = 17.sp,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                         )
                     }
                 }
@@ -88,10 +82,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                 val busy = app.plugin.pluginBusy == b.id
                 val frac = if (b.skills.isEmpty()) 0f else done.toFloat() / b.skills.size
                 val allDone = b.skills.isNotEmpty() && done == b.skills.size
-                Column(
-                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                JCard(gap = 10.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             shape = RoundedCornerShape(9.dp),
@@ -106,24 +97,21 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                             Text(
                                 b.name,
                                 color = TextMain,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
-                            ExpandableDesc(
+                            Text(
                                 b.desc,
-                                maxLines = 2,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                color = TextDim,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
                                 modifier = Modifier.padding(top = 2.dp),
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        JChip(
+                        JStatusChip(
                             if (allDone) "已装全" else "$done/${b.skills.size}",
-                            if (allDone) TextMain else TextSub,
-                            if (allDone) Line else CardAlt,
+                            if (allDone) JChipKind.Ok else JChipKind.Neutral,
                         )
                     }
 
@@ -145,7 +133,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                             val has = sk.name in installed
                             Surface(
                                 shape = RoundedCornerShape(9.dp),
-                                color = if (has) Line else CardAlt,
+                                color = if (has) AccentSoft else CardAlt,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -154,7 +142,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                                 ) {
                                     Surface(
                                         shape = CircleShape,
-                                        color = if (has) TextMain else Track,
+                                        color = if (has) Accent else Track,
                                         modifier = Modifier.size(18.dp),
                                     ) {
                                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -169,14 +157,12 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                                     Text(
                                         sk.name,
                                         color = if (has) TextMain else TextSub,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         fontWeight = if (has) FontWeight.Medium else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(start = 9.dp).weight(1f),
                                     )
                                     if (has) {
-                                        Text("已安装", color = AccentDeep, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                        JStatusChip("已安装", JChipKind.Ok)
                                     }
                                 }
                             }
@@ -191,9 +177,9 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         }
                         Text(
                             "⚙ 环境真装：" + envNames.joinToString(" / "),
-                            color = Accent,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
+                            color = AccentDeep,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
                         )
                     }
                     JButton(
@@ -207,7 +193,6 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         enabled = app.plugin.pluginBusy == null,
                         onClick = { app.installBundle(b) },
                     )
-                    JDivider()
                 }
             }
         }

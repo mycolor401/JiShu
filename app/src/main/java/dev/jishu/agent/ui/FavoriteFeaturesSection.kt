@@ -1,10 +1,13 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -53,7 +56,7 @@ fun FavoriteFeaturesSection(app: AppState) {
             JHint("还没有收藏。收藏过的功能会出现在对话页右滑出来的「常用功能」面板里，点一下直接用。")
         } else {
             favs.forEachIndexed { i, f ->
-                if (i > 0) JDivider()
+                if (i > 0) JDivider(Modifier.padding(start = 2.dp))
                 val entry = FeatureCatalog.byId(f.id)
                 JListRow(
                     title = f.label.ifBlank { entry?.title ?: f.id },
@@ -115,8 +118,19 @@ fun FavoriteFeaturesSection(app: AppState) {
                 ) {
                     FeatureCatalog.groups.forEach { g ->
                         JGroupLabel(g)
-                        FeatureCatalog.all.filter { it.group == g }.forEach { e ->
+                        val groupEntries = FeatureCatalog.all.filter { it.group == g }
+                        groupEntries.forEachIndexed { i, e ->
                             val on = favs.any { it.id == e.id }
+                            if (i > 0) JDivider(Modifier.padding(start = 8.dp, end = 8.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        if (on) AccentSoft else Color.Transparent,
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .padding(horizontal = 8.dp),
+                            ) {
                             JListRow(
                                 title = e.title,
                                 subtitle = e.subtitle,
@@ -135,6 +149,7 @@ fun FavoriteFeaturesSection(app: AppState) {
                                     )
                                 },
                             )
+                            }
                         }
                     }
                 }

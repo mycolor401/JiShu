@@ -246,7 +246,7 @@ internal fun UpdateControl(
         }
     }
     if (message.isNotBlank()) {
-        JHint(message, maxLines = 2)
+        JHint(message)
     }
 
     val rel = UpdateCenter.release

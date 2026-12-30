@@ -205,8 +205,7 @@ fun BalancesCard(app: AppState) {
             }
             JHint(
                 "内置支持 DeepSeek / 硅基流动 / Moonshot；积分/套餐站在模型档案里填「额度接口」即可实时显示。模型用量是本地 token 账本",
-                maxLines = 2,
-            )
+                            )
         }
     }
 }
