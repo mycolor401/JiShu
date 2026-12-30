@@ -2773,7 +2773,7 @@ private fun BuildEnvSection(app: AppState) {
         buildToolsReady = manualOk || missCount == 0
         // 自动修正陈旧提示：工具已就位但"上次安装结果"还停留在 rootfs 安装时的"缺少构建组件"
         if (buildToolsReady && EnvInstallState.lastResult?.contains("缺少构建组件") == true) {
-            EnvInstallState.reportBuildEnv("✅ 构建工具已就位：JDK21/Gradle 8.14.9/Android SDK(arm64 aapt2)，可编译 APK", true)
+            EnvInstallState.reportBuildEnv("✅ 构建工具已就位：JDK21/Gradle 9.6.0/Android SDK(arm64 aapt2)，可编译 APK", true)
         }
     }
     LaunchedEffect(Unit) { probe() }

@@ -26,7 +26,7 @@ class EnvTool(
 
     override val spec = ToolSpec(
         name = "build_env",
-        description = """机枢自带构建容器（proot + arm64 rootfs：JDK21 / Gradle 8.14.9 / SDK 34 / Maven）。""",
+        description = """机枢自带构建容器（proot + arm64 rootfs：JDK21 / Gradle 9.6.0 / SDK 37 / Maven）。""",
         schema = objectSchema(
             props = mapOf(
                 "action" to prop("string", "status / prepare / apt_mirror", listOf("status", "prepare", "apt_mirror")),
@@ -124,7 +124,7 @@ class EnvTool(
         append("echo '[rootfs 关键组件]'; ")
         append("MISS=''; ")
         append("for f in bin/bash usr/lib/jvm/java-21-openjdk/bin/java opt/gradle/bin/gradle ")
-        append("opt/android-sdk/build-tools/34.0.0/aapt2 opt/maven-repo; do ")
+        append("opt/android-sdk/build-tools/36.0.0/aapt2 opt/maven-repo; do ")
         append("[ -e \"\$RF/\$f\" ] && echo \"OK \$f\" || { echo \"缺失 \$f\"; MISS=\"\$MISS \$f\"; }; done; ")
         append("[ -z \"\$MISS\" ] && echo 'STATUS_READY' || echo \"STATUS_MISSING:\$MISS\"; ")
         append("echo \"[环境版本] \$(cat \$RF/.env-version 2>/dev/null || echo 无标记)\"; ")

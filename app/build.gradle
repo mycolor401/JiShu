@@ -81,13 +81,11 @@ def downloadMaxCode() {
 
 def gitCommitCount() {
     try {
-        def out = new ByteArrayOutputStream()
-        exec {
+        // Gradle 9 移除了 Project.exec，配置期外部进程改 providers.exec
+        def n = providers.exec {
             commandLine 'git', 'rev-list', '--count', 'HEAD'
-            standardOutput = out
             ignoreExitValue = true
-        }
-        def n = out.toString().trim().toInteger()
+        }.standardOutput.asText.get().trim().toInteger()
         return n > 0 ? n : 0
     } catch (Throwable t) {
         return 0
@@ -150,20 +148,17 @@ if (clDraft.exists()) {
 }
 if (changelogItems.isEmpty()) {
     try {
-        def out = new ByteArrayOutputStream()
-        exec {
+        providers.exec {
             commandLine 'git', 'log', '--pretty=%s',
                 '--since=' + (vprops.getProperty('appliedAt') ?: '1970-01-01')
-            standardOutput = out
             ignoreExitValue = true
-        }
-        out.toString('UTF-8').readLines().each { ln ->
+        }.standardOutput.asText.get().readLines().each { ln ->
             def s = ln.trim()
             if (s) changelogItems << s
         }
     } catch (Throwable ignored) { }
 }
-def clAssets = new File(project.buildDir, 'generated/changelog/assets')
+def clAssets = layout.buildDirectory.dir('generated/changelog/assets').get().asFile
 clAssets.mkdirs()
 def clFile = new File(clAssets, 'changelog.txt')
 def clText = new StringBuilder()
@@ -204,7 +199,7 @@ android {
     sourceSets {
         main {
             // 构建期生成的更新公告（见文件下方「自动更新公告」段）
-            assets.srcDirs += "$buildDir/generated/changelog/assets"
+            assets.srcDirs += layout.buildDirectory.dir('generated/changelog/assets').get().asFile
         }
         release {
             // 完整包（-PwithRootfs）才把外部环境目录并入 assets。
@@ -333,7 +328,7 @@ afterEvaluate {
     tasks.matching { it.name in ['assembleDebug', 'assembleRelease'] }.configureEach { t ->
         t.doLast {
             def variant = it.name == 'assembleRelease' ? 'release' : 'debug'
-            def outDir = new File(project.buildDir, "outputs/apk/${variant}")
+            def outDir = layout.buildDirectory.dir("outputs/apk/${variant}").get().asFile
             if (!outDir.exists()) return
             def target = new File(downloadDir, "JiShu-v${android.defaultConfig.versionName}(${android.defaultConfig.versionCode}).apk")
             try {
