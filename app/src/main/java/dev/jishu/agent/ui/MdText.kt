@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -60,7 +59,7 @@ fun MdText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = TextMain,
-    fontSize: TextUnit = 14.5.sp,
+    fontSize: TextUnit = 15.sp,
     lineHeight: TextUnit = 22.sp,
     cursor: Boolean = false,
 ) {
@@ -175,7 +174,7 @@ fun MdText(
                 is Markdown.MdBlock.Heading -> {
                     val size = when (b.level) {
                         1 -> 18.sp
-                        2 -> 16.5.sp
+                        2 -> 16.sp
                         else -> 15.sp
                     }
                     val hit = rememberTextHitTarget()
@@ -307,7 +306,7 @@ private fun CodeBox(lang: String, code: String) {
     Box(
         Modifier
             .fillMaxWidth()
-            .background(CardAlt, RoundedCornerShape(12.dp))
+            .background(CardAlt, ChipShape)
             .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
     ) {
         Column(Modifier.padding(end = 44.dp)) {
@@ -316,7 +315,7 @@ private fun CodeBox(lang: String, code: String) {
                 Text(
                     lang.lowercase(),
                     color = TextDim,
-                    fontSize = 9.5.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(bottom = 5.dp).textHitTarget(langHit),
                     onTextLayout = { langHit?.layout = it },
@@ -344,7 +343,7 @@ private fun CodeBox(lang: String, code: String) {
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(ChipShape)
                 .clickable {
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(code))
                     copied = true
@@ -354,7 +353,7 @@ private fun CodeBox(lang: String, code: String) {
             Text(
                 if (copied) "已复制" else "复制",
                 color = if (copied) Accent else TextSub,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -379,7 +378,7 @@ private fun TableBox(lines: List<String>) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(CardAlt, RoundedCornerShape(12.dp))
+            .background(CardAlt, ChipShape)
             .padding(horizontal = 11.dp, vertical = 9.dp),
     ) {
         rows.forEachIndexed { i, cells ->

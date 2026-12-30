@@ -1,5 +1,6 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -85,7 +88,7 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
  *  - 灰底 + 白卡：层次靠色块和极淡描边，不用阴影
  *  - 单一强调色（绿），只用于主操作与选中态
  *  - 圆角：卡片 18 / 控件 14 / 徽标 8 / 胶囊 999
- *  - 字号阶梯：24 / 15 / 14 / 12 / 11 / 10
+ *  - 字号阶梯：11 / 12.5 / 13 / 15 / 16 / 18 / 22（24+ 为展示大标题）
  * ============================================================ */
 
 // ---------- 色板（@Composable getter 读当前主题：UI 文件里 Accent/Card 等引用一行不用改） ----------
@@ -98,6 +101,9 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
 @get:Composable val Track: Color get() = LocalJiShuColors.current.track
 @get:Composable val GlassAlpha: Float get() = LocalJiShuColors.current.glassAlpha
 @get:Composable val AccentDeep: Color get() = LocalJiShuColors.current.accentDeep
+/** 主按钮/发送键底色：accent 压黑 22%，白字在默认绿上 4.8:1（accent 本体只有 3.1:1）。
+ *  暗色下 accentDeep 是提亮版（给暗底文字用），不能拿来垫白字，故单独一档。 */
+@get:Composable val AccentStrong: Color get() = LocalJiShuColors.current.accentStrong
 @get:Composable val TextMain: Color get() = LocalJiShuColors.current.textMain
 @get:Composable val TextSub: Color get() = LocalJiShuColors.current.textSub
 @get:Composable val TextDim: Color get() = LocalJiShuColors.current.textDim
@@ -114,6 +120,27 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
 @get:Composable val FieldShape get() = RoundedCornerShape(LocalJiShuColors.current.fieldRadius)
 @get:Composable val ChipShape get() = RoundedCornerShape(LocalJiShuColors.current.chipRadius)
 @get:Composable val ButtonShape get() = RoundedCornerShape(LocalJiShuColors.current.buttonRadius)
+/** 主题圆角缩放比（chip 基准 11dp 反推；滑杆 0.5~1.6，clamp 后以 chip 为准）。 */
+@get:Composable val RadiusScale: Float get() = LocalJiShuColors.current.chipRadius / 11.dp
+/**
+ * 小元素圆角（进度条/代码块/小徽标，原写死 1~6dp）：不硬归 ChipShape(11dp)
+ * ——6dp 的条变 11dp 就成药丸了。按基准值等比跟主题缩放，默认档视觉不变。
+ */
+@Composable
+fun scaledShape(base: Dp) = RoundedCornerShape(base * RadiusScale)
+/**
+ * 触控目标扩到 48dp、布局尺寸不变：子内容按 48dp 测量居中，父级只占
+ * [layoutWidth]×[layoutHeight]。顶栏/页脚图标钮用它，不撑高栏板与消息行；
+ * 命中区超出布局边界的部分靠 Compose 子节点溢出命中（父级不 clip 时有效）。
+ */
+fun Modifier.touchTarget48(layoutWidth: Dp, layoutHeight: Dp): Modifier = this.layout { measurable, constraints ->
+    val touch = 48.dp.roundToPx()
+    val placeable = measurable.measure(
+        constraints.copy(minWidth = touch, maxWidth = touch, minHeight = touch, maxHeight = touch)
+    )
+    val w = layoutWidth.roundToPx(); val h = layoutHeight.roundToPx()
+    layout(w, h) { placeable.place((w - touch) / 2, (h - touch) / 2) }
+}
 
 /**
  * 全局点击反馈收一档（用户 2026-12-30 反馈涟漪/阴影太重）：
@@ -290,7 +317,7 @@ fun JHeader(
                     .then(if (titleEllipsize) Modifier.weight(1f, fill = false) else Modifier)
                     .then(
                         if (onTitleClick != null) Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(ChipShape)
                             .clickable { onTitleClick() }
                         else Modifier
                     ),
@@ -493,7 +520,7 @@ internal fun ExpandableDesc(
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     color: Color = TextDim,
-    fontSize: TextUnit = 12.sp,
+    fontSize: TextUnit = 12.5.sp,
     lineHeight: TextUnit = 17.sp,
 ) {
     var open by remember(text) { mutableStateOf(false) }
@@ -547,7 +574,7 @@ fun JButton(
     onClick: () -> Unit,
 ) {
     val (container, content) = when (kind) {
-        JBtn.Primary -> Accent to Color.White
+        JBtn.Primary -> AccentStrong to Color.White
         JBtn.Secondary -> CardAlt to TextMain
         JBtn.Ghost -> CardAlt to TextSub
         JBtn.Danger -> DangerSoft to Danger
@@ -560,7 +587,7 @@ fun JButton(
         enabled = enabled,
         // 弹窗按钮行内等宽填充（见 LocalDialogButtonFill）；行外保持自然宽
         modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
-        cornerRadius = if (small) ButtonDefaults.CornerRadiusSmall else ButtonDefaults.CornerRadius,
+        cornerRadius = if (small) LocalJiShuColors.current.buttonRadius * 0.75f else LocalJiShuColors.current.buttonRadius,
         // COUI 默认 minWidth=132dp 是大档值：small 档不压小，三按钮行必挤爆
         // （保存被挤成竖条真机实证）；大档保留 COUI 口径
         minWidth = if (small) 72.dp else 132.dp,
@@ -632,7 +659,20 @@ fun JIconButton(
     // COUI 迁移批1：内部换 COUI IconButton（40dp 圆钮+按压动效），
     // 白圆浮钮外观靠 backgroundColor/cornerRadius 保留；border 非透明时
     // 外层描边圈保留（COUI IconButton 无描边参数）。
-    Box(modifier = modifier) {
+    // 视觉 40dp 圆钮不变，命中区扩到 48dp（touchTarget48 不占布局）：
+    // 外层 48dp 透明命中层接圆钮外圈的点按，内层 COUI 钮管视觉与涟漪。
+    Box(modifier = modifier.touchTarget48(40.dp, 40.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clearAndSetSemantics { }
+                .clip(RoundedCornerShape(999.dp))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                )
+        )
         IconButton(
             onClick = onClick,
             backgroundColor = bg,
@@ -775,7 +815,7 @@ fun JInput(
     } else {
         // editor 时高度约束给编辑框本体，Column 只占满宽，否则框高被 label 吃掉一截
         Column(if (editor) Modifier.fillMaxWidth() else modifier) {
-            Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(label, color = TextSub, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(4.dp))
             JInput(
                 value = value, onChange = onChange, placeholder = placeholder,
@@ -864,7 +904,7 @@ fun JChip(text: String, fg: Color, bg: Color, onClick: (() -> Unit)? = null) {
         Text(
             text,
             color = fg,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
         )
@@ -937,7 +977,7 @@ fun JRangeRow(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .background(AccentSoft, RoundedCornerShape(8.dp))
+                    .background(AccentSoft, ChipShape)
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             )
         }
@@ -985,7 +1025,7 @@ fun JSwitchRow(
 fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
+        shape = FieldShape,
         color = Card,
         border = BorderStroke(1.dp, Color.Transparent),
     ) {
@@ -1010,7 +1050,7 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
             Text(
                 label,
                 color = TextDim,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 modifier = Modifier.padding(top = 5.dp),
             )
         }
@@ -1052,7 +1092,7 @@ fun JNavRow(
 fun JInfoRow(title: String, subtitle: String? = null) {
     Row(Modifier.fillMaxWidth().padding(vertical = 7.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = TextMain.copy(alpha = 0.72f), fontSize = 14.sp, fontWeight = FontWeight.Normal)
+            Text(title, color = TextMain.copy(alpha = 0.72f), fontSize = 15.sp, fontWeight = FontWeight.Normal)
             if (!subtitle.isNullOrBlank()) {
                 ExpandableDesc(
                     subtitle,
@@ -1148,7 +1188,7 @@ fun JIconBlock(icon: ImageVector, tint: Color, warn: Boolean = false) {
     Box(
         Modifier
             .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ChipShape)
             .background(if (warn) WarnSoft else tint),
         contentAlignment = Alignment.Center,
     ) {
@@ -1294,9 +1334,10 @@ data class JiShuColors(
     val accent: Color = Color(0xFF00A870),
     val accentSoft: Color = Color(0xFFE6F6F0),
     val accentDeep: Color = Color(0xFF007E57),
+    val accentStrong: Color = Color(0xFF008357),
     val textMain: Color = Color(0xFF16181D),
     val textSub: Color = Color(0xFF6B7280),
-    val textDim: Color = Color(0xFF9AA1AA),
+    val textDim: Color = Color(0xFF67707E),
     val line: Color = Color(0xFFEDEFF2),
     val warn: Color = Color(0xFFE07C00),
     val warnSoft: Color = Color(0xFFFFF3E3),
@@ -1326,12 +1367,22 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     val cardAlt = if (dark) Color(0xFF232830) else Color(0xFFF7F8FB)
     val textMain = if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B)
     val textSub = if (dark) Color(0xFFA9B2C0) else Color(0xFF636B78)
-    // textDim 6B7280(3.28:1) → 8892A3(4.85:1)：11sp 副标题/耗时/模型名过 WCAG AA。
-    val textDim = if (dark) Color(0xFF828C9B) else Color(0xFF9199A6)
+    // textDim 浅色 9199A6 在白卡上仅 2.87:1（说明全显但太淡等于没显）→ 67707E：
+    // 白卡 5.0:1、灰底 4.5:1，过 WCAG AA。暗色 828C9B 在卡上 5.1:1 本就达标，不动。
+    val textDim = if (dark) Color(0xFF8A95A5) else Color(0xFF67707E)
     // line 2E3238(1.24:1) → 38414F(1.48:1)：玻璃感的边界靠这圈线立起来。
     val line = if (dark) Color(0xFF323843) else Color(0xFFE8EAF0)
     val accentSoft = androidx.compose.ui.graphics.lerp(accent, if (dark) card else Color.White, 0.88f)
     val accentDeep = androidx.compose.ui.graphics.lerp(accent, if (dark) Color.White else Color.Black, 0.22f)
+    // 主按钮底：明暗都压黑（暗色 accentDeep 提亮、垫白字对比更差）。
+    // 压黑比例按亮度自适应：固定 22% 只够默认绿，海洋/晨雾等亮主色白字仍 <4.5:1；
+    // 逐步压到相对亮度 ≤0.183（白字 4.5:1 的界）为止，默认绿在 22% 即达标、不变色。
+    var strongMix = 0.22f
+    var accentStrong = androidx.compose.ui.graphics.lerp(accent, Color.Black, strongMix)
+    while (accentStrong.luminance() > 0.183f && strongMix < 0.65f) {
+        strongMix += 0.03f
+        accentStrong = androidx.compose.ui.graphics.lerp(accent, Color.Black, strongMix)
+    }
     val warn = if (dark) Color(0xFFF2BD68) else Color(0xFFE07C00)
     val warnSoft = if (dark) Color(0xFF3A2E18) else Color(0xFFFFF3E3)
     val danger = if (dark) Color(0xFFF07883) else Color(0xFFDB4A44)
@@ -1344,7 +1395,7 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     fun r(base: Float) = (base * radiusScale).coerceIn(4f, 40f).dp
     return JiShuColors(
         dark = dark, bg = bg, card = card, cardAlt = cardAlt,
-        accent = accent, accentSoft = accentSoft, accentDeep = accentDeep,
+        accent = accent, accentSoft = accentSoft, accentDeep = accentDeep, accentStrong = accentStrong,
         textMain = textMain, textSub = textSub, textDim = textDim, line = line,
         warn = warn, warnSoft = warnSoft, danger = danger, dangerSoft = dangerSoft,
         cardRadius = r(24f), bubbleRadius = r(22f), fieldRadius = r(16f),

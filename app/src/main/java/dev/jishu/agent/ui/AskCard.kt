@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -87,7 +86,7 @@ internal fun AskCard(
             .then(if (bounded) Modifier.heightIn(max = maxHeight) else Modifier)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         color = Card,
-        shape = RoundedCornerShape(16.dp),
+        shape = FieldShape,
         shadowElevation = 2.dp,
     ) {
         Column(
@@ -126,7 +125,7 @@ internal fun AskCard(
             Text(
                 q.prompt,
                 color = TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 lineHeight = 20.sp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -159,11 +158,11 @@ internal fun AskCard(
                         val (title, desc) = dev.jishu.agent.core.AskBus.splitOption(raw)
                         Surface(
                             color = CardAlt,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ChipShape,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 // clip 在 clickable 之前：否则涟漪会露出圆角外的方角
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(ChipShape)
                                 // 量第一个选项的高度，用来算「正好两个」的上限
                                 .then(
                                     if (optIdx == 0) Modifier.onGloballyPositioned { p ->
@@ -178,14 +177,14 @@ internal fun AskCard(
                                 Text(
                                     title,
                                     color = TextMain,
-                                    fontSize = 14.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 if (desc.isNotEmpty()) {
                                     Text(
                                         desc,
                                         color = TextSub,
-                                        fontSize = 12.sp,
+                                        fontSize = 12.5.sp,
                                         lineHeight = 16.sp,
                                         modifier = Modifier.padding(top = 1.dp),
                                     )
@@ -206,7 +205,7 @@ internal fun AskCard(
                     placeholder = if (q.options.isEmpty()) "输入你的回答" else "或者自己写一个答案",
                     textStyle = androidx.compose.ui.text.TextStyle(
                         color = TextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                     ),
                     singleLine = false,
                     maxLines = 3,

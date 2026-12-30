@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -109,9 +108,9 @@ fun FavoriteFeaturesSection(app: AppState) {
         JAlertDialog(
             onDismissRequest = { pickerOpen = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = {
-                Text("挑常用功能", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("挑常用功能", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             },
             text = {
                 Column(
@@ -131,7 +130,7 @@ fun FavoriteFeaturesSection(app: AppState) {
                                     .fillMaxWidth()
                                     .background(
                                         if (on) AccentSoft else Color.Transparent,
-                                        RoundedCornerShape(12.dp),
+                                        ChipShape,
                                     )
                                     .padding(horizontal = 8.dp),
                             ) {
@@ -171,9 +170,9 @@ fun FavoriteFeaturesSection(app: AppState) {
         JAlertDialog(
             onDismissRequest = { renaming = null },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = {
-                Text("改个名字", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("改个名字", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             },
             text = {
                 Column {

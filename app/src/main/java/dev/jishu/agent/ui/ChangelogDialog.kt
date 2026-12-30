@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -138,7 +137,7 @@ fun ChangelogGroups(
     ) {
         groups.forEach { g ->
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Surface(shape = RoundedCornerShape(8.dp), color = Line) {
+                Surface(shape = ChipShape, color = Line) {
                     Text(
                         g.name,
                         color = TextSub,
@@ -176,7 +175,7 @@ fun ChangelogDialog(
     JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
+        shape = CardShape,
         title = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -201,7 +200,7 @@ fun ChangelogDialog(
                 Text(
                     note.headline,
                     color = TextSub,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )

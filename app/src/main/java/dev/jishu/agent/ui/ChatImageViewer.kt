@@ -51,7 +51,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -225,7 +224,7 @@ internal fun ImageViewerDialog(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onDismiss, backgroundColor = Color.Transparent, cornerRadius = 20.dp, minWidth = 40.dp, minHeight = 40.dp) {
+                IconButton(onClick = onDismiss, backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp) {
                     Icon(Icons.Filled.ArrowBack, contentDescription = "关闭", tint = Color.White)
                 }
                 Column(Modifier.weight(1f)) {

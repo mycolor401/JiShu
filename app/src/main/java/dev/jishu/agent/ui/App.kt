@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
@@ -161,7 +160,7 @@ fun JiShuApp(state: AppState) {
         JAlertDialog(
             onDismissRequest = { askExitWhileBusy = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = {
                 Text("机枢还在工作", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
             },
@@ -173,7 +172,7 @@ fun JiShuApp(state: AppState) {
                     )
                     Text(
                         "想让它继续跑，就留在对话页（也可以切到别的 App，顶部胶囊会显示进度）。",
-                        color = TextDim, fontSize = 12.sp, lineHeight = 18.sp,
+                        color = TextDim, fontSize = 12.5.sp, lineHeight = 18.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }

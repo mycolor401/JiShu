@@ -418,7 +418,7 @@ fun QuickPanel(
                         Text(
                             "$dateText · 本地账本",
                             color = TextDim,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             modifier = Modifier.padding(top = 3.dp),
                         )
                     }
@@ -572,8 +572,8 @@ fun QuickPanel(
                                 fraction = v.total.toFloat() / maxV.toFloat(),
                                 barColor = barColor,
                                 barHeight = 6.dp,
-                                labelSize = 14.5.sp,
-                                valueSize = 14.sp,
+                                labelSize = 15.sp,
+                                valueSize = 15.sp,
                                 valueColor = TextMain,
                                 meta = buildString {
                                     append("" + v.requests + " 次请求 · 占比 " + (v.total * 100 / totalAll) + "%")
@@ -606,7 +606,7 @@ fun QuickPanel(
                                 fraction = m.totalTokens.toFloat() / maxM.toFloat(),
                                 barColor = TextMain.copy(alpha = 0.55f),
                                 barHeight = 5.dp,
-                                labelSize = 13.5.sp,
+                                labelSize = 13.sp,
                                 valueSize = 12.5.sp,
                                 valueColor = TextSub,
                                 meta = buildString {
@@ -669,13 +669,13 @@ fun QuickPanel(
                                     Text(
                                         v.label,
                                         color = TextMain,
-                                        fontSize = 14.5.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
                                         sub,
                                         color = if (res?.isFailure == true) Warn else TextDim,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 11.sp,
                                         modifier = Modifier.padding(top = 3.dp),
                                     )
                                 }
@@ -693,7 +693,7 @@ fun QuickPanel(
                                         okBal != null -> Danger
                                         else -> TextDim
                                     },
-                                    fontSize = 17.sp,
+                                    fontSize = 18.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     modifier = Modifier.padding(start = 12.dp),
@@ -746,7 +746,7 @@ fun QuickPanel(
                 Text(
                     "数据只保存在本机，按厂商 / 模型分桶；token 取厂商返回的 usage，没 usage 的接口只记请求数；积分类厂商以 token 账本作消耗代理量",
                     color = TextDim,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     lineHeight = 16.sp,
                     modifier = Modifier.padding(top = 20.dp),
                 )
@@ -904,11 +904,11 @@ private fun PanelHairline() {
 @Composable
 private fun LedgerRow(label: String, value: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 11.dp)) {
-        Text(label, color = TextDim, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = TextDim, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         Text(
             value,
             color = TextMain,
-            fontSize = 13.5.sp,
+            fontSize = 13.sp,
             lineHeight = 19.sp,
             modifier = Modifier.padding(top = 3.dp),
         )
@@ -968,7 +968,7 @@ private fun UsageRankRow(
         Text(
             meta,
             color = TextDim,
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             lineHeight = 16.sp,
             modifier = Modifier.padding(top = 5.dp),
         )
@@ -991,7 +991,7 @@ private fun TrendAreaChart(daily: List<Pair<String, Long>>, progress: Float) {
     val ring = Card
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("7 天合计 ", color = TextSub, fontSize = 12.sp)
+            Text("7 天合计 ", color = TextSub, fontSize = 12.5.sp)
             Text(
                 formatTokens(total7),
                 color = TextMain,
@@ -1099,7 +1099,7 @@ private fun TrendAreaChart(daily: List<Pair<String, Long>>, progress: Float) {
                         i == peakIdx -> AccentDeep
                         else -> dim
                     },
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = if (last || i == peakIdx) FontWeight.Medium else FontWeight.Normal,
                 )
             }
@@ -1189,8 +1189,8 @@ private fun DonutChart(slices: List<DonutSlice>, centerTop: String, centerBottom
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(centerTop, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp, maxLines = 1)
-            Text(centerBottom, color = TextDim, fontSize = 10.5.sp, modifier = Modifier.padding(top = 2.dp))
+            Text(centerTop, color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp, maxLines = 1)
+            Text(centerBottom, color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

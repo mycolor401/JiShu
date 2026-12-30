@@ -147,7 +147,7 @@ private fun HubNotifyHintCard() {
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            Text("去开启 ›", color = AccentDeep, fontSize = 12.sp)
+            Text("去开启 ›", color = AccentDeep, fontSize = 12.5.sp)
         }
     }
 }

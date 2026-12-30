@@ -277,7 +277,7 @@ private fun UpdateDialog(
     JAlertDialog(
         onDismissRequest = { if (!downloading) onDismiss() },
         containerColor = Card,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+        shape = CardShape,
         title = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -294,7 +294,7 @@ private fun UpdateDialog(
                 Text(
                     // 公告与更新合并：这句就是那一版的「主线一句话」
                     if (rel.title.isNotBlank()) rel.title else "新版发布说明",
-                    color = TextSub, fontSize = 12.sp, lineHeight = 17.sp,
+                    color = TextSub, fontSize = 12.5.sp, lineHeight = 17.sp,
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
@@ -341,7 +341,7 @@ private fun UpdateDialog(
                             failText.isNotBlank() && !downloading -> Danger
                             else -> TextSub
                         },
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         lineHeight = 16.sp,
                         modifier = Modifier.padding(top = 5.dp),
                     )

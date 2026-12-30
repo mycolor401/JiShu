@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,18 +34,18 @@ fun HubStrip(state: AppState) {
     }
     Surface(
         color = AccentSoft,
-        shape = RoundedCornerShape(10.dp),
+        shape = ChipShape,
         border = BorderStroke(1.dp, AccentLine),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ChipShape)
             .clickable { state.shell.navIntent = NavIntent(Screen.Hub) },
     ) {
         Text(
             text,
             color = AccentDeep,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
         )

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -127,7 +126,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .background(CardAlt, RoundedCornerShape(16.dp))
+                            .background(CardAlt, FieldShape)
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                     ) {
                         JMonoHint(
@@ -178,7 +177,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = { Text("删除脚本？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Text(
@@ -282,7 +281,7 @@ private fun ScriptRow(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = 280.dp)
-                    .background(CardAlt, RoundedCornerShape(16.dp))
+                    .background(CardAlt, FieldShape)
                     .verticalScroll(rememberScrollState())
                     .padding(12.dp),
             ) {
@@ -326,7 +325,7 @@ private fun RunLogCard(app: AppState) {
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = 150.dp)
-                .background(CardAlt, RoundedCornerShape(12.dp))
+                .background(CardAlt, ChipShape)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         ) {
@@ -371,12 +370,12 @@ private fun ScriptEditorDialog(
     JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
+        shape = CardShape,
         title = {
             Text(
                 if (initial == null) "新建脚本" else "编辑脚本",
                 color = TextMain,
-                fontSize = 19.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Normal,
             )
         },
@@ -395,7 +394,7 @@ private fun ScriptEditorDialog(
                     onChange = { desc = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     placeholder = "一句话说明（可留空）",
-                    textStyle = TextStyle(color = TextMain, fontSize = 14.sp),
+                    textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     singleLine = true,
                 )
                 JInput(

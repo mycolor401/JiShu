@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.state.ToggleableState
 import io.github.suqi8.coui.kmp.basic.Checkbox
@@ -115,7 +114,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { expertPicker = false },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text("专家预设库", fontSize = 15.sp) },
             text = {
                 if (avail.isEmpty()) {
@@ -128,7 +127,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                                 Modifier.fillMaxWidth()
                                     .background(
                                         if (c.id in expertPicked) AccentSoft else androidx.compose.ui.graphics.Color.Transparent,
-                                        RoundedCornerShape(12.dp),
+                                        ChipShape,
                                     )
                                     .clickable {
                                         expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
@@ -403,7 +402,7 @@ fun CharacterDetailScreen(
         JAlertDialog(
             onDismissRequest = { confirmDel = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = { Text("删除角色", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = {
                 Column(Modifier.fillMaxWidth()) {

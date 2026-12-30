@@ -29,7 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -287,21 +286,21 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                         tint = AccentDeep,
                         modifier = Modifier
                             .size(14.dp)
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(scaledShape(4.dp))
                             .clickable { cur = root },
                     )
                     var acc = root.path
                     rel.split('/').forEach { seg ->
                         acc += "/$seg"
                         val target = File(acc)
-                        Text("›", color = TextDim, fontSize = 11.5.sp, modifier = Modifier.padding(horizontal = 1.dp))
+                        Text("›", color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 1.dp))
                         Text(
                             seg,
                             color = TextSub,
                             fontSize = 12.5.sp,
                             softWrap = false,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(scaledShape(6.dp))
                                 .clickable { cur = target }
                                 .padding(horizontal = 4.dp, vertical = 3.dp),
                         )
@@ -312,7 +311,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             // 搜索框：默认收起，顶栏搜索图标点一下才展开；排序已移到顶栏图标，这里不再占一整行。
             if (searchOpen) {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = FieldShape,
                     color = CardAlt,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -345,7 +344,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                                 color = TextDim,
                                 fontSize = 13.sp,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
+                                    .clip(scaledShape(4.dp))
                                     .clickable { filter = "" }
                                     .padding(horizontal = 4.dp),
                             )
@@ -370,7 +369,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(FieldShape)
                             .background(Card)
                             .clickable { cur.parentFile?.let { cur = it } }
                             .padding(vertical = 12.dp, horizontal = 14.dp),
@@ -413,7 +412,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(FieldShape)
                         .background(if (picked) AccentSoft else Card)
                         .combinedClickable(
                             onClick = {
@@ -507,7 +506,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { preview = null },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(Modifier.heightIn(max = 420.dp)) {
@@ -525,7 +524,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { menuFor = null },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Column {
@@ -548,7 +547,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { renaming = null },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text("重命名", fontSize = 15.sp) },
             text = { JField("新名称", renameText, { renameText = it }, placeholder = "文件或文件夹名") },
             confirmButton = {
@@ -570,7 +569,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text("删除${if (isDir) "文件夹" else "文件"}", fontSize = 15.sp) },
             text = { Text("「${f.name}」将被永久删除${if (isDir) "（含里面的全部内容）" else ""}，不可恢复。", color = TextSub, fontSize = 13.sp) },
             confirmButton = {
@@ -591,7 +590,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { batchDeleting = false },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text("删除 ${victims.size} 项", fontSize = 15.sp) },
             text = {
                 Text(
@@ -630,7 +629,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
         JAlertDialog(
             onDismissRequest = { creating = false },
             containerColor = Card,
-            shape = RoundedCornerShape(20.dp),
+            shape = BubbleShape,
             title = { Text("新建文件夹", fontSize = 15.sp) },
             text = { JField("名称", newName, { newName = it }, placeholder = "在 ${cur.name.ifBlank { "/" }} 下创建") },
             confirmButton = {

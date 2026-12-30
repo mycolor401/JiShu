@@ -97,7 +97,7 @@ internal fun ParamText(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ChipShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 8.dp),
     )
@@ -221,7 +221,7 @@ internal fun Composer(
          */
         val showComposerHighlight = LocalJiShuColors.current.dark
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = CardShape,
             color = Card,
             modifier = Modifier.fillMaxWidth()
                 .drawBehind {
@@ -326,8 +326,8 @@ internal fun Composer(
                         Surface(
                             shape = CircleShape,
                             color = when {
-                                showStop -> Accent
-                                enabled -> Accent
+                                showStop -> AccentStrong
+                                enabled -> AccentStrong
                                 else -> Color.Transparent
                             },
                             modifier = Modifier
@@ -375,7 +375,7 @@ internal fun Composer(
                                     Box(
                                         Modifier
                                             .size(11.dp)
-                                            .background(Color.White, RoundedCornerShape(2.5.dp))
+                                            .background(Color.White, scaledShape(2.5.dp))
                                     )
                                 } else {
                                     Icon(
@@ -426,7 +426,7 @@ internal fun Composer(
                                             Text(
                                                 m.label,
                                                 color = TextMain,
-                                                fontSize = 14.sp,
+                                                fontSize = 15.sp,
                                                 fontWeight = if (cur) FontWeight.Medium else FontWeight.Normal,
                                             )
                                         },
@@ -478,7 +478,7 @@ private fun BasicTextFieldLike(
         value = value,
         onValueChange = onChange,
         modifier = modifier,
-        textStyle = TextStyle(fontSize = 14.5.sp, color = TextMain),
+        textStyle = TextStyle(fontSize = 15.sp, color = TextMain),
         cursorBrush = SolidColor(Accent),
         maxLines = 5,
         decorationBox = { inner ->
@@ -496,7 +496,7 @@ private fun BasicTextFieldLike(
                     Text(
                         "让机枢做事，或贴一张图和文件",
                         color = TextDim,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -525,7 +525,7 @@ internal fun QuickBar(quicks: List<QuickCommand>, onPick: (QuickCommand) -> Unit
                 Text(
                     q.label.ifBlank { "未命名" },
                     color = TextMain,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Normal,
                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                 )
@@ -646,7 +646,7 @@ internal fun SessionUsageTag(state: AppState, onClick: () -> Unit) {
         softWrap = false,
         // 可点：这里只放得下一个数字，细分与成本得有个去处
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(scaledShape(6.dp))
             .clickable { onClick() }
             .padding(horizontal = 3.dp, vertical = 2.dp),
     )
@@ -674,19 +674,19 @@ private fun QuoteChip(q: Quote, onRemove: () -> Unit) {
                 .padding(top = 2.dp, bottom = 2.dp)
                 .width(3.dp)
                 .height(34.dp)
-                .background(TextMain.copy(alpha = 0.25f), RoundedCornerShape(2.dp))
+                .background(TextMain.copy(alpha = 0.25f), scaledShape(2.dp))
         )
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
             Text(
                 "引用" + if (q.fromUser) " · 你的提问" else " · 我的回答",
                 color = TextSub,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
             )
             Text(
                 q.text,
                 color = TextSub,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 lineHeight = 15.sp,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
@@ -720,7 +720,7 @@ internal fun AttachChip(a: Attachment, onRemove: () -> Unit, onPreview: (() -> U
                 },
             ),
     ) {
-        val shape = RoundedCornerShape(13.dp)
+        val shape = ChipShape
         if (bmp != null) {
             Image(
                 bmp.asImageBitmap(),
@@ -822,7 +822,7 @@ internal fun AttachmentDialog(
                 Text(
                     "注意：图片需要当前模型支持视觉输入，否则会被忽略。",
                     color = TextDim,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     lineHeight = 15.sp,
                     modifier = Modifier.padding(top = 12.dp, start = 2.dp),
                 )
@@ -843,8 +843,8 @@ internal fun AttachOption(
 ) {
     Surface(
         color = CardAlt,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onClick() },
+        shape = FieldShape,
+        modifier = Modifier.fillMaxWidth().clip(FieldShape).clickable { onClick() },
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(shape = CircleShape, color = Line, modifier = Modifier.size(34.dp)) {
@@ -857,7 +857,7 @@ internal fun AttachOption(
                 Text(
                     desc,
                     color = TextSub,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     lineHeight = 16.sp,
                     modifier = Modifier.padding(top = 2.dp),
                 )
