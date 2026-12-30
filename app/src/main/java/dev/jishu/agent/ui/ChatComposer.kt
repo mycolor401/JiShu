@@ -81,9 +81,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -558,7 +555,7 @@ internal fun Composer(
                              * 所以补一个 BackHandler（见函数体开头），否则按返回键
                              * 会直接退到别处而不是关菜单。
                              */
-                            DropdownMenu(
+                            JMenu(
                                 expanded = sendMenuOpen,
                                 onDismissRequest = { sendMenuOpen = false },
                                 containerColor = Card,
@@ -571,7 +568,7 @@ internal fun Composer(
                             ) {
                                 dev.jishu.agent.core.SendMode.entries.forEach { m ->
                                     val cur = m == sendMode
-                                    DropdownMenuItem(
+                                    JMenuItem(
                                         text = {
                                             Text(
                                                 m.label,
@@ -721,7 +718,7 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
     val u = state.sessionUsage
     val cost = state.sessionCost()
     val prof = state.effectiveProfile()
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
@@ -753,7 +750,7 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            JDialogTextButton(onClick = onDismiss) {
                 Text("关闭", color = TextSub, fontSize = 13.sp)
             }
         },
@@ -939,7 +936,7 @@ internal fun AttachmentDialog(
     onPickFiles: () -> Unit,
     onTakePhoto: () -> Unit,
 ) {
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
@@ -979,7 +976,7 @@ internal fun AttachmentDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
         },
     )
 }

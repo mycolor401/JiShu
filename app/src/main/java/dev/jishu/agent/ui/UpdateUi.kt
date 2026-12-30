@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.AlertDialog
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
@@ -278,7 +277,7 @@ private fun UpdateDialog(
     val saved = UpdateCenter.savedFile()
     val apk = rel.apk
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = { if (!downloading) onDismiss() },
         containerColor = Card,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
@@ -354,19 +353,19 @@ private fun UpdateDialog(
         },
         confirmButton = {
             when {
-                downloading -> TextButton(onClick = { UpdateCenter.cancel() }) {
+                downloading -> JDialogTextButton(onClick = { UpdateCenter.cancel() }) {
                     Text("取消下载", color = Danger, fontSize = 13.sp)
                 }
-                saved != null -> TextButton(onClick = { onInstall(saved) }) {
+                saved != null -> JDialogTextButton(onClick = { onInstall(saved) }) {
                     Text("安装", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
-                else -> TextButton(onClick = { UpdateCenter.startDownload() }) {
+                else -> JDialogTextButton(onClick = { UpdateCenter.startDownload() }) {
                     Text("下载并安装", color = AccentDeep, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            JDialogTextButton(onClick = onDismiss) {
                 Text(if (downloading) "后台下载" else "稍后", color = TextSub, fontSize = 13.sp)
             }
         },

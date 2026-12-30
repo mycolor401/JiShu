@@ -22,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -361,7 +360,7 @@ internal fun TeamConflictFileDialog(app: AppState, projectDir: String, file: Str
     }
     val titles = listOf("基准 base", "我的 ours", "它的 theirs")
     val bodies = listOf(base, ours, theirs)
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         title = { Text("冲突：" + file, fontSize = 15.sp) },

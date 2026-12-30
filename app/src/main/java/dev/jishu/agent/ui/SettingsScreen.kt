@@ -66,18 +66,14 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.border
 import androidx.compose.material3.Surface
 import io.github.suqi8.coui.kmp.basic.Switch
-import androidx.compose.material3.AlertDialog
 import dev.jishu.agent.core.PromptAssets
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.DisposableEffect
@@ -1207,7 +1203,7 @@ private fun PromptsSettingsSection(
     editPrompt?.let { editing ->
         var pName by remember(editing.id) { mutableStateOf(editing.name) }
         var pContent by remember(editing.id) { mutableStateOf(editing.content) }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { editPrompt = null },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
@@ -1225,7 +1221,7 @@ private fun PromptsSettingsSection(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val saved = editing.copy(
                         name = pName.trim().ifBlank { "未命名" },
                         content = pContent.trim(),
@@ -1238,7 +1234,7 @@ private fun PromptsSettingsSection(
                 }) { Text("保存", color = AccentDeep, fontSize = 13.5.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { editPrompt = null }) { Text("取消", color = TextSub, fontSize = 13.5.sp) }
+                JDialogTextButton(onClick = { editPrompt = null }) { Text("取消", color = TextSub, fontSize = 13.5.sp) }
             },
         )
     }
@@ -2004,7 +2000,7 @@ private fun ScheduleLogDialog(
     onCleared: () -> Unit,
 ) {
     var text by remember(s.id) { mutableStateOf(ScheduleRunner.readLog(ctx, s)) }
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -2028,10 +2024,10 @@ private fun ScheduleLogDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭", color = AccentDeep, fontSize = 13.5.sp) }
+            JDialogTextButton(onClick = onDismiss) { Text("关闭", color = AccentDeep, fontSize = 13.5.sp) }
         },
         dismissButton = {
-            TextButton(onClick = { ScheduleRunner.clearLog(ctx, s); text = ""; onCleared() }) {
+            JDialogTextButton(onClick = { ScheduleRunner.clearLog(ctx, s); text = ""; onCleared() }) {
                 Text("清空", color = Danger, fontSize = 13.5.sp)
             }
         },
@@ -2072,7 +2068,7 @@ private fun ScheduleEditorDialog(
     var root by remember { mutableStateOf(initial.root) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -2122,6 +2118,7 @@ private fun ScheduleEditorDialog(
         confirmButton = {
             JButton(
                 if (isNew) "创建" else "保存",
+                small = true,
                 onClick = {
                     onSave(
                         initial.copy(
@@ -2140,9 +2137,9 @@ private fun ScheduleEditorDialog(
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
@@ -2208,7 +2205,7 @@ private fun ModelEditorDialog(
     var fetching by remember { mutableStateOf(false) }
     var fetchErr by remember { mutableStateOf("") }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -2513,7 +2510,7 @@ internal fun McpEditorDialog(
     var headers by remember { mutableStateOf(initial.headers) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -2563,9 +2560,9 @@ internal fun McpEditorDialog(
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
@@ -2622,7 +2619,7 @@ private fun QuickEditorDialog(
     var content by remember { mutableStateOf(initial.content) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -2665,9 +2662,9 @@ private fun QuickEditorDialog(
         dismissButton = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
@@ -3182,14 +3179,14 @@ private fun BuildEnvSection(app: AppState) {
                             Text(curEnv.name, color = AccentDeep, fontSize = 13.sp)
                             Icon(Icons.Outlined.ArrowDropDown, contentDescription = null, tint = AccentDeep, modifier = Modifier.size(16.dp))
                         }
-                        DropdownMenu(
+                        JMenu(
                             expanded = envMenuOpen,
                             onDismissRequest = { envMenuOpen = false },
                             containerColor = Card,
                             shape = CardShape,
                         ) {
                             LINUX_ENVS.forEach { env ->
-                                DropdownMenuItem(
+                                JMenuItem(
                                     text = { Text(env.name) },
                                     onClick = { selEnv = env.id; p.selectedEnvId = env.id; envMenuOpen = false },
                                 )
@@ -3254,7 +3251,7 @@ private fun PromptLayersSection(app: AppState) {
 
     val name = editing
     if (name != null) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { editing = null },
             // 必须显式给 containerColor = Card：不给时 M3 AlertDialog 用
             // surfaceContainerHigh，而本主题只覆盖了 surface/surfaceVariant，
@@ -3272,7 +3269,7 @@ private fun PromptLayersSection(app: AppState) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     PromptAssets.write(ctx, name, editText)
                     layers = PromptAssets.list(ctx)
                     editing = null
@@ -3280,12 +3277,12 @@ private fun PromptLayersSection(app: AppState) {
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = {
+                    JDialogTextButton(onClick = {
                         PromptAssets.reset(ctx, name)
                         editText = PromptAssets.read(ctx, name) ?: ""
                         layers = PromptAssets.list(ctx)
                     }) { Text("恢复默认", fontSize = 13.sp) }
-                    TextButton(onClick = { editing = null }) { Text("取消", fontSize = 13.sp) }
+                    JDialogTextButton(onClick = { editing = null }) { Text("取消", fontSize = 13.sp) }
                 }
             },
         )

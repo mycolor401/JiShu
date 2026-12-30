@@ -114,7 +114,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
     if (expertPicker) {
         val have = app.chars.characters.map { it.id }.toSet()
         val avail = remember { ExpertPresets.loadAll(ctx).filter { it.id !in have } }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { expertPicker = false },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
@@ -155,7 +155,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val add = avail.filter { it.id in expertPicked }
                     add.forEach { app.chars.saveCharacter(it) }
                     msg = if (add.isEmpty()) "" else "已添加 ${add.size} 位专家到角色库"
@@ -163,7 +163,7 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
                 }) { Text("添加", color = AccentDeep, fontSize = 13.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { expertPicker = false }) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = { expertPicker = false }) { Text("取消", color = TextSub, fontSize = 13.sp) }
             },
         )
     }
@@ -391,7 +391,7 @@ fun CharacterDetailScreen(
 
     // 删除二次确认：角色卡删了就没了（含已导入的设定），必须显式点确认
     if (confirmDel) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { confirmDel = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
@@ -403,10 +403,10 @@ fun CharacterDetailScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { confirmDel = false; onDelete() }) { Text("删除", color = Danger) }
+                JDialogTextButton(onClick = { confirmDel = false; onDelete() }) { Text("删除", color = Danger) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmDel = false }) { Text("取消", color = TextSub) }
+                JDialogTextButton(onClick = { confirmDel = false }) { Text("取消", color = TextSub) }
             },
         )
     }

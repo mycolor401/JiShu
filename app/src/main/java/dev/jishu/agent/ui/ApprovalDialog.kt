@@ -21,7 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import io.github.suqi8.coui.kmp.window.WindowDialog
 import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.ApprovalPolicy
 import dev.jishu.agent.core.Risk
@@ -68,14 +68,14 @@ fun ApprovalDialog(state: AppState) {
     }
     val sessionLabel = "本会话"
 
-    Dialog(onDismissRequest = { state.answerApproval(ApprovalDecision.DENY) }) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Card,
-            shape = RoundedCornerShape(24.dp),
-            shadowElevation = 16.dp,
-        ) {
-            Column(Modifier.padding(20.dp)) {
+    // COUI 迁移批3：自绘 Dialog 换 WindowDialog（窗口级、无需 Scaffold 宿主）；
+    // 点外部/返回键语义不变，仍是 DENY（不能靠点外绕过审批）。
+    WindowDialog(
+        show = true,
+        backgroundColor = Card,
+        onDismissRequest = { state.answerApproval(ApprovalDecision.DENY) },
+    ) {
+            Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text(
                     if (isSupervise) "机枢监督 · 建议暂停" else when (req.risk) {
                         Risk.HIGH -> "高危操作，需要你确认"
@@ -264,6 +264,5 @@ fun ApprovalDialog(state: AppState) {
                     )
                 }
             }
-        }
     }
 }

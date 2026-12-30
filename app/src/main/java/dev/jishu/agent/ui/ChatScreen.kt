@@ -85,8 +85,6 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
@@ -95,7 +93,6 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -912,7 +909,7 @@ fun ChatScreen(
     if (state.shell.showStopConfirm) {
         // 停止不可撤销：协程一 cancel，这一轮已经跑过的十几次工具调用全部作废。
         // 两个停止入口（顶栏图标 / 进度行文字）都贴着常用点击区，所以统一走二次确认。
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { state.shell.showStopConfirm = false },
             containerColor = Card,
             shape = CardShape,
@@ -926,7 +923,7 @@ fun ChatScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     state.shell.showStopConfirm = false
                     state.stop()
                 }) {
@@ -934,7 +931,7 @@ fun ChatScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { state.shell.showStopConfirm = false }) {
+                JDialogTextButton(onClick = { state.shell.showStopConfirm = false }) {
                     Text("继续跑", color = TextSub, fontSize = 13.sp)
                 }
             },
@@ -942,7 +939,7 @@ fun ChatScreen(
     }
 
     if (showModelPick) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { showModelPick = false },
             containerColor = Card,
             shape = CardShape,
@@ -1123,7 +1120,7 @@ fun ChatScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showModelPick = false }) {
+                JDialogTextButton(onClick = { showModelPick = false }) {
                     Text("关闭", color = TextSub, fontSize = 13.sp)
                 }
             },
@@ -1135,7 +1132,7 @@ fun ChatScreen(
         RollbackDialog(state) { state.git.showRollback = false }
     }
     if (showThinkPick) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { showThinkPick = false },
             containerColor = Card,
             shape = CardShape,
@@ -1197,7 +1194,7 @@ fun ChatScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showThinkPick = false }) {
+                JDialogTextButton(onClick = { showThinkPick = false }) {
                     Text("关闭", color = TextSub, fontSize = 13.sp)
                 }
             },
@@ -1235,7 +1232,7 @@ fun ChatScreen(
                 f.readTextLimited()
             }.getOrElse { "读取失败：${it.message}" }
         }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { filePreview = null },
             containerColor = Card,
             shape = CardShape,
@@ -1255,7 +1252,7 @@ fun ChatScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { filePreview = null }) {
+                JDialogTextButton(onClick = { filePreview = null }) {
                     Text("关闭", color = TextSub, fontSize = 13.sp)
                 }
             },
@@ -1271,7 +1268,7 @@ fun ChatScreen(
     // 用户在这里只负责「把想做的事记下来」，不需要现在就想好分几步。
     if (showAddTask) {
         var title by remember { mutableStateOf("") }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { showAddTask = false },
             containerColor = Card,
             shape = CardShape,
@@ -1287,13 +1284,13 @@ fun ChatScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     state.addFutureTask(title)
                     showAddTask = false
                 }) { Text("添加", color = TextMain, fontWeight = FontWeight.Medium) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddTask = false }) { Text("取消", color = TextDim) }
+                JDialogTextButton(onClick = { showAddTask = false }) { Text("取消", color = TextDim) }
             },
         )
     }
@@ -1478,7 +1475,7 @@ internal fun ChatHeader(
                 "更多",
                 modifier = Modifier.padding(start = 8.dp),
             ) { menuOpen = true }
-            DropdownMenu(
+            JMenu(
                 expanded = menuOpen,
                 onDismissRequest = { menuOpen = false },
                 // 背景与圆角跟全 App 的卡片统一：不指定时 DropdownMenu 走 M3 默认的
@@ -1487,12 +1484,12 @@ internal fun ChatHeader(
                 shape = CardShape,
             ) {
                 // 从顶栏副标题收进来的用量/余额：低频信息，需要一个去处但不该常驻首屏
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text("本会话用量明细", fontSize = 15.sp) },
                     onClick = { menuOpen = false; onShowUsageDetail() },
                 )
                 if (showBalance) {
-                    DropdownMenuItem(
+                    JMenuItem(
                         text = { Text("账户余额", fontSize = 15.sp) },
                         onClick = { menuOpen = false; onShowUsageDetail() },
                     )
@@ -1505,46 +1502,46 @@ internal fun ChatHeader(
                  */
                 // 任务入口：一条任务都没有时面板整块不渲染，菜单就是唯一入口
                 if (state.session.tasks.isEmpty()) {
-                    DropdownMenuItem(
+                    JMenuItem(
                         text = { Text("添加任务", fontSize = 15.sp) },
                         onClick = { menuOpen = false; onAddTask() },
                     )
                 }
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text("临时对话", fontSize = 15.sp) },
                     onClick = { menuOpen = false; state.newEphemeralSession() },
                 )
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text("记忆", fontSize = 15.sp) },
                     onClick = { menuOpen = false; onOpenMemory() },
                 )
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text("压缩上下文", fontSize = 15.sp) },
                     onClick = { menuOpen = false; state.compressNow() },
                 )
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text(if (vdPreviewOn) "关闭虚拟屏预览" else "虚拟屏预览", fontSize = 15.sp) },
                     onClick = { menuOpen = false; onToggleVdPreview() },
                 )
                 // 分支隔离：项目对话才有「合并回主对话 / 回退版本」，主对话不显示。
                 if (state.prefs.gitEnabled && state.git.currentBranch != "main") {
-                    DropdownMenuItem(
+                    JMenuItem(
                         text = { Text("合并到主对话", fontSize = 15.sp) },
                         onClick = { menuOpen = false; state.mergeCurrentToMain() },
                     )
-                    DropdownMenuItem(
+                    JMenuItem(
                         text = { Text("回退版本", fontSize = 15.sp) },
                         onClick = { menuOpen = false; state.git.showRollback = true },
                     )
                 }
                 // 导出当前会话：与下面的「删除」同属对当前会话的操作，挨着放。
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text("导出当前会话", fontSize = 15.sp) },
                     onClick = { menuOpen = false; state.exportSession(state.session.sessionId) },
                 )
                 // 快捷删除当前会话：不可逆且会连 git 分支、工作副本一起清，
                 // 所以这里只打开确认弹窗，不直接删。放在菜单最末，避免误触。
-                DropdownMenuItem(
+                JMenuItem(
                     text = { Text("删除当前会话", fontSize = 15.sp, color = Danger) },
                     onClick = { menuOpen = false; showDeleteConfirm = true },
                 )
@@ -1553,7 +1550,7 @@ internal fun ChatHeader(
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             containerColor = Card,
             shape = CardShape,
@@ -1567,7 +1564,7 @@ internal fun ChatHeader(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     showDeleteConfirm = false
                     state.removeSession(state.session.sessionId)
                 }) {
@@ -1575,7 +1572,7 @@ internal fun ChatHeader(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
+                JDialogTextButton(onClick = { showDeleteConfirm = false }) {
                     Text("取消", color = TextSub, fontSize = 13.sp)
                 }
             },
@@ -1589,7 +1586,7 @@ internal fun ChatHeader(
 @Composable
 internal fun RollbackDialog(state: AppState, onDismiss: () -> Unit) {
     val commits = remember(state.session.sessionId) { state.gitLog() }
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
@@ -1614,7 +1611,7 @@ internal fun RollbackDialog(state: AppState, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            JDialogTextButton(onClick = onDismiss) { Text("取消") }
         },
     )
 }

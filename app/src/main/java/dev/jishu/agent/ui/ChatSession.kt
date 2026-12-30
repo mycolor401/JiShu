@@ -72,9 +72,6 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
@@ -204,7 +201,7 @@ internal fun SessionDialog(
     }
     val fmt = remember { java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()) }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = CardShape,
@@ -315,37 +312,37 @@ internal fun SessionDialog(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        DropdownMenu(
+                                        JMenu(
                                             expanded = menuOpen,
                                             onDismissRequest = { menuOpen = false },
                                             // 与全 App 卡片同一套底色/圆角：不指定会走 M3 默认紫灰
                                             containerColor = Card,
                                             shape = CardShape,
                                         ) {
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("重命名", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; renamingId = s.id; renameText = s.title },
                                             )
                                             // 置顶 / 取消置顶：置顶的排最前，不受「最近更新」影响
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text(if (s.pinned) "取消置顶" else "置顶", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; onPin(s.id, !s.pinned) },
                                             )
                                             // 归档 / 取消归档：只是从列表收起，消息一条不动
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text(if (s.archived) "取消归档" else "归档", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; onArchive(s.id, !s.archived) },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("绑定角色", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; bindingId = s.id },
                                             )
                                             // 导出每行对应的会话（三点菜单里的「导出当前会话」导的是当前这条，两者不冲突）
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("导出", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; onExport(s.id) },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("删除", fontSize = 13.sp, color = Danger) },
                                                 onClick = { menuOpen = false; onDelete(s.id) },
                                             )
@@ -359,16 +356,16 @@ internal fun SessionDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onNew) { Text("新建会话", color = TextMain, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onNew) { Text("新建会话", color = TextMain, fontSize = 13.sp) }
         },
         dismissButton = {
-            TextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
         },
     )
 
     // 重命名弹层：预填当前标题，空标题不落库
         if (renamingId != null) {
-            AlertDialog(
+            JAlertDialog(
                 onDismissRequest = { renamingId = null },
                 containerColor = Card,
                 shape = CardShape,
@@ -382,19 +379,19 @@ internal fun SessionDialog(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    JDialogTextButton(onClick = {
                         onRename(renamingId!!, renameText)
                         renamingId = null
                     }) { Text("保存", color = AccentDeep) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { renamingId = null }) { Text("取消", color = TextDim) }
+                    JDialogTextButton(onClick = { renamingId = null }) { Text("取消", color = TextDim) }
                 },
             )
         }
         // 绑角色弹层：列全部角色 + 「默认人格」解绑项
         if (bindingId != null) {
-            AlertDialog(
+            JAlertDialog(
                 onDismissRequest = { bindingId = null },
                 containerColor = Card,
                 shape = CardShape,
@@ -440,7 +437,7 @@ internal fun SessionDialog(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { bindingId = null }) { Text("取消", color = TextDim) }
+                    JDialogTextButton(onClick = { bindingId = null }) { Text("取消", color = TextDim) }
                 },
             )
         }

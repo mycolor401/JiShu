@@ -36,6 +36,14 @@ import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.DpSize
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import io.github.suqi8.coui.kmp.window.WindowDialog
+import io.github.suqi8.coui.kmp.window.WindowListPopup
+import io.github.suqi8.coui.kmp.basic.ListPopupColumn
+import io.github.suqi8.coui.kmp.basic.DropdownEntry
+import io.github.suqi8.coui.kmp.basic.DropdownItem
+import io.github.suqi8.coui.kmp.menu.WindowDropdownMenu
+import io.github.suqi8.coui.kmp.layout.DialogButtonBar
+import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ThemeController
 
@@ -145,6 +153,39 @@ fun CouiProbeScreen() {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     TextButton(text = "Dialog", onClick = { showDialog = true })
+                    // 批3探针：Window* 变体无需 Scaffold 宿主（根宿主已撤），
+                    // 签名以官方文档 WindowDialog/WindowListPopup/WindowDropdownMenu 页为准。
+                    WindowDialog(
+                        show = false,
+                        title = "probe",
+                        summary = "probe",
+                        backgroundColor = Color.White,
+                        onDismissRequest = {},
+                    ) {
+                        DialogButtonBar(
+                            negative = DialogButtonBarAction(text = "Cancel", onClick = {}),
+                            positive = DialogButtonBarAction(
+                                text = "OK", recommended = true, onClick = {},
+                            ),
+                            neutral = DialogButtonBarAction(text = "Delete", onClick = {}),
+                        )
+                    }
+                    WindowListPopup(
+                        show = false,
+                        backgroundColor = Color.White,
+                        onDismissRequest = {},
+                    ) {
+                        ListPopupColumn { Text("probe") }
+                    }
+                    WindowDropdownMenu(
+                        title = "probe",
+                        entry = DropdownEntry(
+                            items = listOf(
+                                DropdownItem(text = "A", selected = true, onClick = {}),
+                                DropdownItem(text = "Delete", alert = true, onClick = {}),
+                            ),
+                        ),
+                    )
                     OverlayDialog(
                         title = "probe",
                         summary = "probe",

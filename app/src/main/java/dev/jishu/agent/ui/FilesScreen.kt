@@ -514,7 +514,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             runCatching { f.readTextLimited() }
                 .getOrElse { "读取失败：${it.message}" }
         }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { preview = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
@@ -526,13 +526,13 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { preview = null }) { Text("关闭", color = AccentDeep, fontSize = 13.sp) } },
+            confirmButton = { JDialogTextButton(onClick = { preview = null }) { Text("关闭", color = AccentDeep, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 长按菜单：重命名 / 删除 ---------- */
     menuFor?.let { f ->
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { menuFor = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
@@ -556,14 +556,14 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
 
     /* ---------- 重命名 ---------- */
     renaming?.let { f ->
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { renaming = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
             title = { Text("重命名", fontSize = 15.sp) },
             text = { JField("新名称", renameText, { renameText = it }, placeholder = "文件或文件夹名") },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val nn = renameText.trim()
                     val ok = nn.isNotEmpty() && nn != f.name && runCatching { f.renameTo(File(f.parentFile, nn)) }.getOrDefault(false)
                     notice = if (ok) "已重命名" else "重命名失败（名称占用或非法）"
@@ -571,35 +571,35 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     renaming = null
                 }) { Text("确定", color = AccentDeep, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { renaming = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 删除确认 ---------- */
     deleting?.let { f ->
         val isDir = f.isDirectory
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
             title = { Text("删除${if (isDir) "文件夹" else "文件"}", fontSize = 15.sp) },
             text = { Text("「${f.name}」将被永久删除${if (isDir) "（含里面的全部内容）" else ""}，不可恢复。", color = TextSub, fontSize = 13.sp) },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val ok = runCatching { if (isDir) f.deleteRecursively() else f.delete() }.getOrDefault(false)
                     notice = if (ok) "已删除" else "删除失败"
                     if (ok) tick++
                     deleting = null
                 }) { Text("删除", color = Danger, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { deleting = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 批量删除确认 ---------- */
     if (batchDeleting) {
         val victims = entries.filter { selected.contains(it.path) }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { batchDeleting = false },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
@@ -616,7 +616,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     var okCount = 0
                     var badCount = 0
                     victims.forEach { v ->
@@ -633,20 +633,20 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     tick++
                 }) { Text("删除", color = Danger, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
     /* ---------- 新建文件夹 ---------- */
     if (creating) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { creating = false },
             containerColor = Card,
             shape = RoundedCornerShape(20.dp),
             title = { Text("新建文件夹", fontSize = 15.sp) },
             text = { JField("名称", newName, { newName = it }, placeholder = "在 ${cur.name.ifBlank { "/" }} 下创建") },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     val nn = newName.trim()
                     val ok = nn.isNotEmpty() && !nn.contains('/') && runCatching { File(cur, nn).mkdirs() }.getOrDefault(false)
                     notice = if (ok) "已创建" else "创建失败（重名或非法名称）"
@@ -654,7 +654,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     creating = false
                 }) { Text("创建", color = AccentDeep, fontSize = 13.sp) }
             },
-            dismissButton = { TextButton(onClick = { creating = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+            dismissButton = { JDialogTextButton(onClick = { creating = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 }

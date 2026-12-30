@@ -25,9 +25,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.SpaceDashboard
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -280,13 +277,13 @@ fun SessionDrawer(
                                                 modifier = Modifier.size(18.dp),
                                             )
                                         }
-                                        DropdownMenu(
+                                        JMenu(
                                             expanded = menuOpen,
                                             onDismissRequest = { menuOpen = false },
                                             containerColor = Card,
                                             shape = CardShape,
                                         ) {
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("重命名", fontSize = 13.sp) },
                                                 onClick = {
                                                     menuOpen = false
@@ -294,7 +291,7 @@ fun SessionDrawer(
                                                     renameText = s.title
                                                 },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text(if (s.pinned) "取消置顶" else "置顶", fontSize = 13.sp) },
                                                 onClick = {
                                                     menuOpen = false
@@ -302,19 +299,19 @@ fun SessionDrawer(
                                                     state.setSessionPinned(s.id, !s.pinned)
                                                 },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text(if (s.archived) "取消归档" else "归档", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; state.setSessionArchived(s.id, !s.archived) },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("绑定角色", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; bindingId = s.id },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("导出", fontSize = 13.sp) },
                                                 onClick = { menuOpen = false; state.exportSession(s.id) },
                                             )
-                                            DropdownMenuItem(
+                                            JMenuItem(
                                                 text = { Text("删除", fontSize = 13.sp, color = Danger) },
                                                 onClick = { menuOpen = false; deleteTarget = s.id },
                                             )
@@ -377,7 +374,7 @@ fun SessionDrawer(
 
         // 重命名弹层：预填当前标题，空标题不落库
         if (renamingId != null) {
-            AlertDialog(
+            JAlertDialog(
                 onDismissRequest = { renamingId = null },
                 containerColor = Card,
                 shape = CardShape,
@@ -391,13 +388,13 @@ fun SessionDrawer(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    JDialogTextButton(onClick = {
                         state.renameSession(renamingId!!, renameText)
                         renamingId = null
                     }) { Text("保存", color = AccentDeep) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { renamingId = null }) { Text("取消", color = TextDim) }
+                    JDialogTextButton(onClick = { renamingId = null }) { Text("取消", color = TextDim) }
                 },
             )
         }
@@ -405,7 +402,7 @@ fun SessionDrawer(
         // 删除二次确认：与全屏会话管理页一致，不可逆且会清 git 分支与工作副本
         if (deleteTarget != null) {
             val target = state.sessionMetas.firstOrNull { it.id == deleteTarget }
-            AlertDialog(
+            JAlertDialog(
                 onDismissRequest = { deleteTarget = null },
                 containerColor = Card,
                 shape = CardShape,
@@ -419,21 +416,21 @@ fun SessionDrawer(
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    JDialogTextButton(onClick = {
                         val id = deleteTarget
                         deleteTarget = null
                         if (id != null) state.removeSession(id)
                     }) { Text("删除", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deleteTarget = null }) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                    JDialogTextButton(onClick = { deleteTarget = null }) { Text("取消", color = TextSub, fontSize = 13.sp) }
                 },
             )
         }
 
         // 绑定角色弹层：列全部角色 + 「默认人格」解绑项
         if (bindingId != null) {
-            AlertDialog(
+            JAlertDialog(
                 onDismissRequest = { bindingId = null },
                 containerColor = Card,
                 shape = CardShape,
@@ -477,7 +474,7 @@ fun SessionDrawer(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { bindingId = null }) { Text("取消", color = TextDim) }
+                    JDialogTextButton(onClick = { bindingId = null }) { Text("取消", color = TextDim) }
                 },
             )
         }

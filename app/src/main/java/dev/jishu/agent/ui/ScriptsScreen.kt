@@ -23,7 +23,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -176,7 +175,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
     }
 
     deleting?.let { s ->
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
@@ -196,7 +195,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { deleting = null }) {
+                JDialogTextButton(onClick = { deleting = null }) {
                     Text("取消", color = TextDim, fontSize = 13.sp)
                 }
             },
@@ -381,7 +380,7 @@ private fun ScriptEditorDialog(
             ?: ""
     }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -440,7 +439,7 @@ private fun ScriptEditorDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextDim, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextDim, fontSize = 13.sp) }
         },
     )
 }

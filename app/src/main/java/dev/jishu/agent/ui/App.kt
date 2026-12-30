@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
@@ -169,7 +168,7 @@ fun JiShuApp(state: AppState) {
     }
 
     if (askExitWhileBusy) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { askExitWhileBusy = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
@@ -190,14 +189,14 @@ fun JiShuApp(state: AppState) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     askExitWhileBusy = false
                     state.stop()
                     activity?.finish()
                 }) { Text("停止并退出", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = {
-                TextButton(onClick = { askExitWhileBusy = false }) {
+                JDialogTextButton(onClick = { askExitWhileBusy = false }) {
                     Text("继续跑", color = AccentDeep, fontSize = 13.sp)
                 }
             },

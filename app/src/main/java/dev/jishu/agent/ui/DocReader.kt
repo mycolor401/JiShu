@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -186,7 +185,7 @@ private fun AnnotationDialog(
 ) {
     var quote by remember(block) { mutableStateOf(AnnotationFormat.clipQuote(block.text, 300)) }
     var note by remember(block) { mutableStateOf("") }
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = CardShape,
@@ -214,7 +213,7 @@ private fun AnnotationDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            JDialogTextButton(
                 onClick = { onConfirm(Annotation(quote.trim(), note.trim())) },
                 enabled = note.isNotBlank(),
             ) {
@@ -227,7 +226,7 @@ private fun AnnotationDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
         },
     )
 }

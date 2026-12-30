@@ -12,7 +12,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
-import androidx.compose.material3.AlertDialog
 import io.github.suqi8.coui.kmp.basic.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -101,7 +100,7 @@ fun FavoriteFeaturesSection(app: AppState) {
     }
 
     if (pickerOpen) {
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { pickerOpen = false },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
@@ -142,7 +141,7 @@ fun FavoriteFeaturesSection(app: AppState) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { pickerOpen = false }) {
+                JDialogTextButton(onClick = { pickerOpen = false }) {
                     Text("完成", color = AccentDeep, fontSize = 13.sp)
                 }
             },
@@ -151,7 +150,7 @@ fun FavoriteFeaturesSection(app: AppState) {
 
     renaming?.let { target ->
         var text by remember(target.id) { mutableStateOf(target.label) }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { renaming = null },
             containerColor = Card,
             shape = RoundedCornerShape(24.dp),
@@ -168,14 +167,14 @@ fun FavoriteFeaturesSection(app: AppState) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                JDialogTextButton(onClick = {
                     p.upsertFavoriteFeature(target.copy(label = text.trim()))
                     favs = p.favoriteFeatures
                     renaming = null
                 }) { Text("保存", color = AccentDeep, fontSize = 13.sp) }
             },
             dismissButton = {
-                TextButton(onClick = { renaming = null }) {
+                JDialogTextButton(onClick = { renaming = null }) {
                     Text("取消", color = TextSub, fontSize = 13.sp)
                 }
             },

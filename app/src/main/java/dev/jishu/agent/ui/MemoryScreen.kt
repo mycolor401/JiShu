@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -106,7 +105,7 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
         }
     }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -147,13 +146,13 @@ fun MemoryManagerDialog(app: AppState, onClose: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(
+            JDialogTextButton(
                 onClick = { exportLauncher.launch("jishu-memory-${SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())}.json") },
                 enabled = entries.isNotEmpty(),
             ) { Text("导出", color = if (entries.isNotEmpty()) AccentDeep else TextDim, fontSize = 13.sp) }
         },
         dismissButton = {
-            TextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onClose) { Text("关闭", color = TextSub, fontSize = 13.sp) }
         },
     )
 
@@ -265,7 +264,7 @@ private fun MemoryEditDialog(
     // 与 MemoryTool.save 同一套限制，两个入口写出来的数据口径一致
     val ready = key.trim().length in 2..60 && value.trim().length in 4..600
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -302,16 +301,16 @@ private fun MemoryEditDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(key.trim(), value.trim(), kind) }, enabled = ready) {
+            JDialogTextButton(onClick = { onSave(key.trim(), value.trim(), kind) }, enabled = ready) {
                 Text("保存", color = if (ready) AccentDeep else TextDim, fontSize = 13.sp)
             }
         },
         dismissButton = {
             Row {
-                TextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
+                JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
                     Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp)
                 }
-                TextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -175,7 +174,7 @@ fun ChangelogDialog(
     onDismiss: () -> Unit,
     onOpenRepo: (() -> Unit)? = null,
 ) {
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -216,13 +215,13 @@ fun ChangelogDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
+            JDialogTextButton(onClick = onDismiss) {
                 Text("知道了", color = AccentDeep, fontSize = 13.sp)
             }
         },
         dismissButton = if (onOpenRepo != null) {
             {
-                TextButton(onClick = onOpenRepo) {
+                JDialogTextButton(onClick = onOpenRepo) {
                     Text("去仓库看看", color = TextSub, fontSize = 13.sp)
                 }
             }

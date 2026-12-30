@@ -29,7 +29,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
@@ -76,7 +75,6 @@ import dev.jishu.agent.mcp.McpTool
 import dev.jishu.agent.core.McpServerConfig
 import dev.jishu.agent.store.TeamTask
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material.icons.filled.AccountTree
@@ -1082,7 +1080,7 @@ private fun SkillViewDialog(name: String, onClose: () -> Unit, onDelete: () -> U
             .onFailure { err = it.message ?: "读不到这个技能的内容" }
     }
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -1124,12 +1122,12 @@ private fun SkillViewDialog(name: String, onClose: () -> Unit, onDelete: () -> U
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
+            JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
                 Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp)
             }
         },
         dismissButton = {
-            TextButton(onClick = { if (confirming) confirming = false else onClose() }) {
+            JDialogTextButton(onClick = { if (confirming) confirming = false else onClose() }) {
                 Text(if (confirming) "取消" else "关闭", color = TextSub, fontSize = 13.sp)
             }
         },
@@ -1142,7 +1140,7 @@ private fun SkillNewDialog(onClose: () -> Unit, onSave: (String, String) -> Unit
     var body by remember { mutableStateOf(SKILL_TEMPLATE) }
     val ready = name.isNotBlank() && body.isNotBlank()
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -1171,12 +1169,12 @@ private fun SkillNewDialog(onClose: () -> Unit, onSave: (String, String) -> Unit
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(name, body) }, enabled = ready) {
+            JDialogTextButton(onClick = { onSave(name, body) }, enabled = ready) {
                 Text("保存", color = if (ready) AccentDeep else TextDim, fontSize = 13.sp)
             }
         },
         dismissButton = {
-            TextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
+            JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
         },
     )
 }
@@ -1293,7 +1291,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
     // 专家角色（可选）：选了子 Agent 就以该人设干活，不选则是无人设的工程师
     var characterId by remember { mutableStateOf("") }
     val roles = remember { app.chars.characters.filter { it.delegatable && it.enabled } }
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         title = { Text("派遣子 Agent 团队", fontSize = 15.sp) },
@@ -1366,7 +1364,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(
+            JDialogTextButton(
                 enabled = goal.isNotBlank() && rows.any { it.isNotBlank() },
                 onClick = {
                     val specs = rows.filter { it.isNotBlank() }.map {
@@ -1378,7 +1376,7 @@ private fun TeamDispatchDialog(app: AppState, onClose: () -> Unit) {
             ) { Text("派遣", color = AccentDeep) }
         },
         dismissButton = {
-            TextButton(onClick = onClose) { Text("取消", color = TextDim) }
+            JDialogTextButton(onClick = onClose) { Text("取消", color = TextDim) }
         },
     )
 }
@@ -1530,7 +1528,7 @@ private fun TeamSection(
         }
         // 展开中的档案 id：一次只展开一个，避免十几个模型一次性铺满弹层
         var expandedId by remember(slot, curVal) { mutableStateOf(curPid) }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { onMapPicker(null) },
             containerColor = Card,
             title = { Text("选择模型", fontSize = 15.sp) },
@@ -1634,7 +1632,7 @@ private fun TeamSection(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onMapPicker(null) }) { Text("取消", color = TextDim) }
+                JDialogTextButton(onClick = { onMapPicker(null) }) { Text("取消", color = TextDim) }
             },
         )
     }

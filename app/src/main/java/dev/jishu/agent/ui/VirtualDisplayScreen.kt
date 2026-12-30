@@ -27,7 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -825,7 +824,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
 
     if (pickerOpen) {
         var query by remember { mutableStateOf("") }
-        AlertDialog(
+        JAlertDialog(
             onDismissRequest = { pickerOpen = false },
             containerColor = Card,
             title = { Text("选一个应用丢进虚拟屏", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
@@ -870,7 +869,7 @@ fun VirtualDisplayScreen(app: AppState, onBack: () -> Unit) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { pickerOpen = false }) { Text("取消") } },
+            confirmButton = { JDialogTextButton(onClick = { pickerOpen = false }) { Text("取消") } },
         )
     }
 }

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -212,7 +211,7 @@ private fun RuleEditDialog(
     val condOk = trigger != "notify" || pkgFilter.isNotBlank() || keyword.isNotBlank()
     val ready = name.isNotBlank() && target.isNotBlank() && timeOk && condOk
 
-    AlertDialog(
+    JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
         shape = RoundedCornerShape(24.dp),
@@ -265,7 +264,7 @@ private fun RuleEditDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            JDialogTextButton(
                 onClick = {
                     onSave(
                         rule.copy(
@@ -282,11 +281,11 @@ private fun RuleEditDialog(
         dismissButton = {
             Row {
                 if (!isNew) {
-                    TextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
+                    JDialogTextButton(onClick = { if (confirming) onDelete() else confirming = true }) {
                         Text(if (confirming) "确认删除" else "删除", color = Danger, fontSize = 13.sp)
                     }
                 }
-                TextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JDialogTextButton(onClick = onClose) { Text("取消", color = TextSub, fontSize = 13.sp) }
             }
         },
     )
