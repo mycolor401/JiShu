@@ -36,6 +36,8 @@ data class LinuxEnv(
      * 或者我们发一个锁定版本的包——那时必须填，否则等于没有完整性保护。
      */
     val sha256: String = "",
+    /** 档位分组：基础系统 / 构建 / 安全。 */
+    val tier: String = "基础系统",
 )
 
 /**
@@ -46,11 +48,11 @@ data class LinuxEnv(
 val LINUX_ENVS = listOf(
     LinuxEnv(
         id = "build_full",
-        name = "完整构建环境",
-        desc = "JDK21 + Gradle 8.5 + Android SDK 34 + Maven 全离线，装完即可在手机上编译 APK。",
+        name = "完整构建环境（离线包）",
+        desc = "JDK21 + Gradle 8.14.9 + Android SDK + Maven 全离线包（需本地 rootfs.bin），装完即可编译 APK；在线档位装基础系统后再装基础工具效果相同。",
         sizeMb = 736,
-        recommended = true,
         distro = EnvDistro.EULEROS,
+        tier = "Android 构建",
     ),
     LinuxEnv(
         id = "ubuntu_2404",
@@ -84,12 +86,14 @@ val LINUX_ENVS = listOf(
         aptSuite = "trixie",
         aptComponent = "main contrib non-free non-free-firmware",
         hasApt = true,
+        recommended = true,
         stripComponents = 1,
     ),
     LinuxEnv(
         id = "kali_2026",
         name = "Kali Linux 2026.3",
         desc = "Kali 官方 cloud rootfs(arm64)，安全审计 / 渗透测试工具全家桶。",
+        tier = "安全审计",
         sizeMb = 217,
         url = "https://kali.download/cloud-images/current/kali-linux-2026.3-cloud-genericcloud-arm64.tar.xz",
         distro = EnvDistro.KALI,

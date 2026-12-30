@@ -26,7 +26,7 @@ class EnvTool(
 
     override val spec = ToolSpec(
         name = "build_env",
-        description = """机枢自带构建容器（proot + arm64 rootfs：JDK21 / Gradle 8.5 / SDK 34 / Maven）。""",
+        description = """机枢自带构建容器（proot + arm64 rootfs：JDK21 / Gradle 8.14.9 / SDK 34 / Maven）。""",
         schema = objectSchema(
             props = mapOf(
                 "action" to prop("string", "status / prepare / apt_mirror", listOf("status", "prepare", "apt_mirror")),

@@ -11,7 +11,7 @@ import java.io.File
  *   安装后落在 nativeLibraryDir，是真实文件，可直接 exec（不依赖用户装 Termux）。
  * - rootfs 位于 /data/local/tmp/jishu-rootfs：该分区属 shell_data_file，
  *   su 域对它具备 execute 权限，可绕开 app_data_file 上的 chcon 限制。
- * - 容器内是原生 arm64 的 JDK21 + Gradle 8.5 + build-tools 34，可在手机上真编 APK。
+ * - 容器内是原生 arm64 的 JDK21 + Gradle 8.14.9 + build-tools 34，可在手机上真编 APK。
  */
 object ProotEnv {
 

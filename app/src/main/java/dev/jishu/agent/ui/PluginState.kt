@@ -124,7 +124,7 @@ class PluginState(
                 } else ""
                 val envPart = when {
                     envTriggered == 0 -> ""
-                    buildEnvReady -> " · 构建环境已就绪（JDK21+Gradle8.5+SDK34）" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
+                    buildEnvReady -> " · 构建环境已就绪（JDK21+Gradle 8.14.9+SDK34）" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
                     buildEnv -> " · 已触发构建环境安装（gradle/java/SDK 后台进行，进度见设置页）" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
                     buildEnvSetup -> " · 正在线搭建构建工具(apt JDK/Gradle + 下载 Android SDK，约十几分钟，完成后设置页会显示就绪；maven 依赖首次构建在线拉)" + if (toolPart.isNotEmpty()) "；$toolPart" else ""
                     buildEnvMissing.isNotEmpty() -> " · 在线 Linux 缺构建组件（${buildEnvMissing.joinToString(", ") { it.substringAfterLast('/') }}），编 APK 需补装：① 设置页切「完整构建环境」并配 EulerOS 下载地址（或改装 full 包）；② 或终端 apt install openjdk-21-jdk-headless gradle 自装（SDK/aapt2 需 full 包）。" + if (toolPart.isNotEmpty()) "；$toolPart" else ""

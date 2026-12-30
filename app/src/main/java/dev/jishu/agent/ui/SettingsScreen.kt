@@ -2754,7 +2754,6 @@ private fun BuildEnvSection(app: AppState) {
     var manualOk by remember { mutableStateOf(p.buildToolsManualOk) }
     var hasAsset by remember { mutableStateOf(true) }
     var fileTip by remember { mutableStateOf("") }
-    var envMenuOpen by remember { mutableStateOf(false) }
     val envUrls = remember { mutableStateOf(LINUX_ENVS.associate { it.id to p.envUrl(it.id) }) }
     val curUrl = envUrls.value[selEnv] ?: ""
     val curEnv = linuxEnvById(selEnv)
@@ -2774,7 +2773,7 @@ private fun BuildEnvSection(app: AppState) {
         buildToolsReady = manualOk || missCount == 0
         // 自动修正陈旧提示：工具已就位但"上次安装结果"还停留在 rootfs 安装时的"缺少构建组件"
         if (buildToolsReady && EnvInstallState.lastResult?.contains("缺少构建组件") == true) {
-            EnvInstallState.reportBuildEnv("✅ 构建工具已就位：JDK21/Gradle8.5/Android SDK(arm64 aapt2)，可编译 APK", true)
+            EnvInstallState.reportBuildEnv("✅ 构建工具已就位：JDK21/Gradle 8.14.9/Android SDK(arm64 aapt2)，可编译 APK", true)
         }
     }
     LaunchedEffect(Unit) { probe() }
@@ -2934,56 +2933,51 @@ private fun BuildEnvSection(app: AppState) {
             }
             // ② 环境配置：和「审批与轮次」「Shell」等分区统一 —— 分组小字标签 + 一张白卡 + 行间分隔线，
             //    不再用裸的大号 JCardTitle 直接压在灰底上（和别的分区完全两种写法）。
-            JGroupLabel("环境配置")
+            JGroupLabel("预置档位（按需下载）")
             JCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Linux 发行版", color = TextMain, fontSize = 16.sp)
-                        Text(
-                            "选一个在线下载的发行版",
-                            color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Box {
-                        JButton(curEnv.name + " ▾", kind = JBtn.Secondary, small = true) {
-                            envMenuOpen = true
-                        }
-                        JMenu(
-                            expanded = envMenuOpen,
-                            onDismissRequest = { envMenuOpen = false },
-                            containerColor = Card,
-                            shape = CardShape,
-                        ) {
-                            LINUX_ENVS.forEach { env ->
-                                JMenuItem(
-                                    text = { Text(env.name) },
-                                    onClick = { selEnv = env.id; p.selectedEnvId = env.id; envMenuOpen = false },
-                                )
+                LINUX_ENVS.forEachIndexed { i, env ->
+                    if (i > 0) JDivider()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { selEnv = env.id; p.selectedEnvId = env.id }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(env.name, color = TextMain, fontSize = 16.sp)
+                                Spacer(Modifier.width(6.dp))
+                                JStatusChip(env.tier, JChipKind.Neutral)
+                                if (env.recommended) { Spacer(Modifier.width(6.dp)); JStatusChip("推荐", JChipKind.Ok) }
                             }
+                            Text(env.desc, color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
+                            Text("约 ${env.sizeMb} MB", color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                         }
+                        if (selEnv == env.id) JStatusChip("已选", JChipKind.Ok)
                     }
                 }
-                JDivider()
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("运行方式", color = TextMain, fontSize = 16.sp)
-                        Text(
-                            "真 chroot，失败自动回退 proot",
-                            color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
+            }
+            JGroupLabel("运行方式")
+            JCard {
+                JHint("无 root 也能本地构建：普通模式用真 chroot（busybox unshare），失败自动回退 PRoot 模拟 root，apt 装包、编译 APK 都可。有 root 更强：shell 可走 su 拿到系统级权限（改系统文件、真挂载、访问其它 App 数据），容器本身能力不变。")
+            }
+            JGroupLabel("按需工具链")
+            JCard {
+                JHint("基础系统装好后按需一键装，不用全下。")
+                ENV_SCENARIOS.forEachIndexed { i, tool ->
+                    if (i > 0) JDivider()
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tool.name, color = TextMain, fontSize = 16.sp)
+                            Text(tool.desc, color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
+                            val st = app.env.envToolStatus(tool.id)
+                            if (st != "未检测") Text(st, color = TextSub, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        JButton("检测", kind = JBtn.Ghost, small = true) { app.env.checkEnvTool(tool) }
+                        Spacer(Modifier.width(6.dp))
+                        JButton("安装", kind = JBtn.Secondary, small = true) { app.env.installEnvTool(tool) }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    JStatusChip("普通模式 · PRoot", JChipKind.Neutral)
                 }
-                JDivider()
-                JField(
-                    "下载地址", curUrl,
-                    { v -> envUrls.value = envUrls.value + (selEnv to v); p.setEnvUrl(selEnv, v) },
-                    placeholder = "https://.../rootfs.tar.xz", singleLine = true,
-                )
             }
         }
     }

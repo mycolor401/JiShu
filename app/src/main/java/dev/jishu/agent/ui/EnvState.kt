@@ -179,7 +179,7 @@ class EnvState(
     /* ---------------- 在线搭建构建工具（全在线：apt JDK + 下 Gradle/SDK + 内置 arm64 工具覆盖） ---------------- */
 
     /**
-     * 在线搭建构建工具：apt 装 JDK21、下载 Gradle8.5 + Google build-tools/platform、
+     * 在线搭建构建工具：apt 装 JDK21、下载 Gradle 8.14.9 + Google build-tools/platform、
      * 用 App 内置的 arm64 静态工具(aapt/aapt2/aidl/zipalign)覆盖 Google 的 x86 版、
      * 并配 Gradle init 在线仓库(google/mavenCentral，首次构建在线拉依赖)。
      * 后台执行，进度/结果看 buildEnvBusy / buildEnvMsg。
@@ -260,9 +260,9 @@ class EnvState(
                     "https://gh-proxy.com/https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz",
                 ), 100L * 1024 * 1024) &&
                 dl("gradle.zip", listOf(
-                    "https://mirrors.cloud.tencent.com/gradle/gradle-8.5-bin.zip",
-                    "https://mirrors.huaweicloud.com/gradle/gradle-8.5-bin.zip",
-                    "https://services.gradle.org/distributions/gradle-8.5-bin.zip",
+                    "https://mirrors.cloud.tencent.com/gradle/gradle-8.14.9-bin.zip",
+                    "https://mirrors.huaweicloud.com/gradle/gradle-8.14.9-bin.zip",
+                    "https://services.gradle.org/distributions/gradle-8.14.9-bin.zip",
                 ), 100L * 1024 * 1024) &&
                 dl("bt.zip", listOf(
                     "https://mirrors.cloud.tencent.com/AndroidSDK/build-tools_r36_linux.zip",
@@ -286,7 +286,7 @@ class EnvState(
             // 拆多步：解压 JDK/Gradle/SDK 各要几十秒，一条大命令会卡住无反馈；每步完成实时更新第 n/5 步
             val steps = listOf(
                 "解压 JDK 21(1/5)" to pre + "mkdir -p /usr/lib/jvm /opt/gradle/bin /opt/android-sdk/build-tools/34.0.0 /opt/android-sdk/platforms/android-34 /opt/maven-repo /root/.gradle; \$BB tar xzf jdk.tar.gz -C /usr/lib/jvm && ln -sfn jdk-21.0.13+9 /usr/lib/jvm/java-21-openjdk",
-                "解压 Gradle 8.5(2/5)" to pre + "\$BB unzip -q -o gradle.zip -d /opt/gradle && ln -sf gradle-8.5/bin/gradle /opt/gradle/bin/gradle",
+                "解压 Gradle 8.14.9(2/5)" to pre + "\$BB unzip -q -o gradle.zip -d /opt/gradle && ln -sf gradle-8.14.9/bin/gradle /opt/gradle/bin/gradle",
                 "解压 Android build-tools(3/5)" to pre + "\$BB unzip -q -o bt.zip -d /tmp/btx && cp -a /tmp/btx/android-16/. /opt/android-sdk/build-tools/34.0.0/",
                 "解压 Android platform + arm64 工具(4/5)" to pre + "\$BB unzip -q -o p.zip -d /tmp/px && cp /tmp/px/android-35/android.jar /opt/android-sdk/platforms/android-34/; \$BB tar xf rootfs-tools.bin -C /opt/android-sdk/build-tools/34.0.0/ 2>/dev/null || true; chmod +x /opt/android-sdk/build-tools/34.0.0/aapt /opt/android-sdk/build-tools/34.0.0/aapt2 /opt/android-sdk/build-tools/34.0.0/aidl /opt/android-sdk/build-tools/34.0.0/zipalign 2>/dev/null || true",
                 "配置 Gradle 仓库并验证(5/5)" to pre + "mkdir -p /opt/android-sdk/licenses; printf '8933bad161af4178b1185d1a37fbf41ea5269c55\\nd56f5187479451eabf01fb78af6dfcb131a6481e\\n24333f8a63b6825ea9c5514f83c2829b004d1fee\\n' > /opt/android-sdk/licenses/android-sdk-license; printf '84831b9409646a918e30573bab4c9c91346d8abd\\n' > /opt/android-sdk/licenses/android-sdk-preview-license; printf '%s\\n' 'allprojects { buildscript { repositories { google(); mavenCentral() } }; repositories { google(); mavenCentral() } }' 'allprojects { p -> p.afterEvaluate { def a = p.extensions.findByName(\"android\"); if (a != null) { a.aapt2FromMavenOverride = \"/opt/android-sdk/build-tools/34.0.0/aapt2\" } } }' > /root/.gradle/init.gradle; rm -rf /root/buildtools /tmp/btx /tmp/px; echo OK_JDK=\$(/usr/lib/jvm/java-21-openjdk/bin/java -version 2>&1 | head -1); echo OK_AAPT2=\$(/opt/android-sdk/build-tools/34.0.0/aapt2 version 2>&1 | head -1); echo SETUP_DONE"
@@ -303,7 +303,7 @@ class EnvState(
                 finishBuildEnv(null)
                 val msg = when {
                     !toolsOk -> "❌ 内置 busybox/arm64 工具包读取失败"
-                    done -> "✅ 构建工具搭建完成(全程无 dpkg，绕开 SELinux)：JDK21/Gradle8.5/Android SDK(arm64 aapt2) 已就位"
+                    done -> "✅ 构建工具搭建完成(全程无 dpkg，绕开 SELinux)：JDK21/Gradle 8.14.9/Android SDK(arm64 aapt2) 已就位"
                     else -> "❌ ${failedStep.ifBlank { "配置/验证" }}失败：" + failOut.ifBlank { lastOut }.take(900)
                 }
                 buildEnvMsg = msg

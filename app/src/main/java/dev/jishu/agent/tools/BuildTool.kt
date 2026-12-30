@@ -25,7 +25,7 @@ class BuildTool(
 
     override val spec = ToolSpec(
         name = "build_apk",
-        description = """用自带 proot 容器（JDK21+Gradle8.5+build-tools34）本地离线编译 Android 工程。""",
+        description = """用自带 proot 容器（JDK21+Gradle 8.14.9+build-tools34）本地离线编译 Android 工程。""",
         schema = objectSchema(
             props = mapOf(
                 "project" to prop("string", "容器内项目根目录（含 settings.gradle）"),
@@ -79,11 +79,11 @@ class BuildTool(
             append("mkdir -p ").append(tmpRoot).append(" /tmp || true; ")
             append("export GRADLE_OPTS=\"-Djava.io.tmpdir=").append(tmpRoot).append("\"; ")
             append("cd ").append(ProotEnv.sq(project)).append(" || { echo '===BUILD_FAIL=== 项目目录不存在'; exit 2; }; ")
-            // AGP 自动对齐 8.3.2：机枢内置 Gradle 8.5，AGP>8.3.2 需 Gradle 8.7+ 会直接失败；
+            // AGP 自动对齐 8.13.2：与机枢自身构建链一致（Gradle 8.14.9）；
             // 就地改工程副本的两种声明形式（buildscript classpath / plugins version），用户零配置
-            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(com\\.android\\.tools\\.build:gradle:)[0-9.]+#\\18.3.2#g' \"\$f\"; done; ")
-            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E \"s#(id 'com\\.android\\.(application|library)' version ')[0-9.]+#\\18.3.2#g\" \"\$f\"; done; ")
-            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(id(\"com\\.android\\.(application|library)\") version \")[0-9.]+#\\18.3.2#g' \"\$f\"; done; ")
+            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(com\\.android\\.tools\\.build:gradle:)[0-9.]+#\\18.13.2#g' \"\$f\"; done; ")
+            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E \"s#(id 'com\\.android\\.(application|library)' version ')[0-9.]+#\\18.13.2#g\" \"\$f\"; done; ")
+            append("for f in build.gradle build.gradle.kts settings.gradle settings.gradle.kts; do [ -f \"\$f\" ] && sed -i -E 's#(id(\"com\\.android\\.(application|library)\") version \")[0-9.]+#\\18.13.2#g' \"\$f\"; done; ")
             append("LOG=").append(log).append("; : > \$LOG; ")
             // clean 也必须带 tmpdir，否则容器内 /tmp 缺失会让 clean 直接失败（构建目录删不掉→全 UP-TO-DATE）
             if (clean) {

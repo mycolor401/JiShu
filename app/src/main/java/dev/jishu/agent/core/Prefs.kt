@@ -455,9 +455,9 @@ class Prefs(private val ctx: Context) {
         get() = sp.getBoolean("build_tools_manual_ok", false)
         set(v) = sp.edit().putBoolean("build_tools_manual_ok", v).apply()
 
-    /** 当前选中的 Linux 环境 id(默认完整构建环境)。 */
+    /** 当前选中的 Linux 环境 id(默认 Debian 13 基础档)。 */
     var selectedEnvId: String
-        get() = sp.getString("selected_env_id", "build_full") ?: "build_full"
+        get() = sp.getString("selected_env_id", "debian_13") ?: "debian_13"
         set(v) = sp.edit().putString("selected_env_id", v).apply()
 
     /** 某个 Linux 环境的下载地址；build_full 兼容回退到旧 rootfsUrl。 */
