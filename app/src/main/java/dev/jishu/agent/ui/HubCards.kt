@@ -115,7 +115,7 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .clickable { app.openSessionFromHub(card.sessionId) }
-                    .padding(vertical = 8.dp, end = 12.dp),
+                    .padding(top = 8.dp, end = 12.dp, bottom = 8.dp),
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
