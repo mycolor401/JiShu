@@ -1,0 +1,35 @@
+name: Release 1479 (temporary)
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Publish release v1.3.0-1479 from CI artifact
+        run: |
+          set -euo pipefail
+          if gh release view v1.3.0-1479 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "release already exists"; exit 0; fi
+          TARGET=$(gh api "repos/$GITHUB_REPOSITORY/commits/00e6bd5" --jq .sha)
+          echo "target=$TARGET"
+          ART_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52751653771/artifacts" --jq '.artifacts[] | select(.name=="jishu-coui-apk") | .id')
+          echo "artifact=$ART_ID"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ART_ID/zip" > artifact.zip
+          unzip -o artifact.zip
+          ls -la
+          APK=$(ls *.apk | head -1)
+          cp "$APK" JiShu-v1.3.0-1479.apk
+          cat > notes.md <<'EOF'
+          # 机枢 v1.3.0 (1479)
+
+          ## 页脚对齐修复
+          - 用户消息页脚（时间与复制按钮）改为贴气泡右端对齐，修复页脚未与气泡右端对齐的问题。
+
+          APK 由 CI Build APK #77（提交 0641fd4）artifact 解包上传；该提交已通过 PR #2 合并到 main。
+          EOF
+          gh release create v1.3.0-1479 JiShu-v1.3.0-1479.apk --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "机枢 v1.3.0 (1479)" --notes-file notes.md --latest
+          gh release view v1.3.0-1479 --repo "$GITHUB_REPOSITORY"
