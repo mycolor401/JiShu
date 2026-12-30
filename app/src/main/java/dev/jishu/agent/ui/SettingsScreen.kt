@@ -2492,11 +2492,14 @@ private fun ModelEditorDialog(
             }
         },
         dismissButton = {
+            // 与「保存」同走 JButton small（COUI Small 档）：三按钮同高同基线。
+            // 原来删除/取消是 M3 TextButton 裸文字、保存是 COUI 胶囊，行高对不齐。
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("删除", color = Danger, fontSize = 13.sp) }
+                    JButton("删除", kind = JBtn.Danger, small = true, onClick = onDelete)
+                    Spacer(Modifier.width(8.dp))
                 }
-                TextButton(onClick = onDismiss) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                JButton("取消", kind = JBtn.Ghost, small = true, onClick = onDismiss)
             }
         },
     )

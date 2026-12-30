@@ -77,7 +77,6 @@ import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.IconButton
-import io.github.suqi8.coui.kmp.basic.Scaffold
 import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.SwitchDefaults
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -166,15 +165,12 @@ fun JiShuTheme(
     ) {
         MaterialTheme(colorScheme = scheme) {
             COUITheme(controller = couiController) {
-                // COUI 迁移批0：根部套 COUI Scaffold 只为给 Overlay* 弹窗/菜单提供
-                // COUIPopupHost。contentWindowInsets 置零、padding 不消费——各页
-                // insets/键盘顶起仍按原有逻辑走，布局语义不变。
-                Scaffold(
-                    containerColor = colors.bg,
-                    contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0),
-                ) {
-                    Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
-                }
+                // COUI 迁移批0 曾在根部套 COUI Scaffold 给 Overlay* 提供 PopupHost，
+                // 真机反馈主页右缘返回/面板拖动被宿主层拦截，已撤下：当前生产页面
+                // 还没有 Overlay* 组件（只有 CouiProbe 探针自带 Scaffold），批3 弹窗
+                // 改走 Window* 变体（窗口级、无需宿主），或届时只在需要 Overlay 的
+                // 层级局部挂宿主，不再全屏常驻一层。
+                Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
             }
         }
     }

@@ -61,6 +61,12 @@ fun JiShuApp(state: AppState) {
     val hostActivity = LocalContext.current as? Activity
     val context = LocalContext.current
     val nav = remember { AppNavigator() }
+    // 右侧「常用功能」面板状态提前声明：下面的边缘手势认领要读 quickPanelOpen。
+    // progress 0 = 收在屏幕外，1 = 完全展开；拖动过程中面板跟着手指走。
+    val panelProgress = remember { mutableFloatStateOf(0f) }
+    var quickPanelOpen by remember { mutableStateOf(false) }
+    // 面板打开的时刻：区分「打开面板那一滑尾随的系统返回」与「之后真正的返回手势」。
+    val rightPanelOpenedAt = remember { java.util.concurrent.atomic.AtomicLong(0) }
     androidx.compose.runtime.SideEffect {
         hostActivity?.window?.let { w ->
             @Suppress("DEPRECATION")
@@ -70,16 +76,17 @@ fun JiShuApp(state: AppState) {
         }
         // 主页上左右两条边都划出来：左边给会话抽屉，右边给常用功能面板，
         // 两边都是跟手拖动，谁也不比谁差；二级页上还给系统做返回手势。
+        // 面板开着时右缘不再认领：还给系统返回手势，右滑即可收面板
+        // （一直认领的话系统返回根本不发，面板只能靠拖，右缘滑了没反应）。
         val claimEdges = nav.current == Screen.Home && !state.shell.keyboardOpen
-        hostActivity?.claimEdgeGestures(claimLeft = claimEdges, claimRight = claimEdges)
+        hostActivity?.claimEdgeGestures(
+            claimLeft = claimEdges,
+            claimRight = claimEdges && !quickPanelOpen,
+        )
     }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    // 右侧「常用功能」面板：右缘往左拖滑出，跟左侧会话抽屉对称。
-    // progress 0 = 收在屏幕外，1 = 完全展开；拖动过程中面板跟着手指走。
-    val panelProgress = remember { mutableFloatStateOf(0f) }
-    var quickPanelOpen by remember { mutableStateOf(false) }
     /*
      * 右缘落指的时刻。
      *
@@ -121,21 +128,27 @@ fun JiShuApp(state: AppState) {
         // 800ms 窗口盖住"手指抬起后系统才把返回发出来"这一种时序
         val fromRightEdge = SystemClock.uptimeMillis() - rightEdgeDownAt.get() < 800
         when {
-            fromRightEdge && nav.current == Screen.Home && !drawerState.isOpen -> {
-                // 右滑回来的系统返回手势：当成开「常用功能」面板，而不是退出 App。
-                // 面板已经开着就别再关一次——那正是同一次滑动刚打开的。
-                // 连进度一起推上去：只翻标志位的话面板还是 0 进度，等于没开
-                if (!quickPanelOpen) {
-                    quickPanelOpen = true
-                    scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
+            // 右侧常用功能面板开着时，返回先收面板（和左侧抽屉同一口径）。
+            // 必须排在右缘开面板分支前面：原来开面板分支先命中、内层
+            // if (!quickPanelOpen) 为假什么都不做，返回被吞，面板关不掉。
+            // 唯一例外是打开面板那一滑尾随的系统返回（800ms 内）：那是同一次
+            // 滑动的余波，忽略它，否则面板刚打开就被自己关掉。
+            quickPanelOpen -> {
+                val trailingOpenSwipe = fromRightEdge &&
+                    SystemClock.uptimeMillis() - rightPanelOpenedAt.get() < 800
+                if (!trailingOpenSwipe) {
+                    quickPanelOpen = false
+                    scope.launch { animatePanelProgress(panelProgress, 0f, 180) }
                 }
             }
-            drawerState.isOpen -> scope.launch { drawerState.close() }
-            // 右侧常用功能面板开着时，返回先收面板（和左侧抽屉同一口径）
-            quickPanelOpen -> {
-                quickPanelOpen = false
-                scope.launch { animatePanelProgress(panelProgress, 0f, 180) }
+            fromRightEdge && nav.current == Screen.Home && !drawerState.isOpen -> {
+                // 右滑回来的系统返回手势：当成开「常用功能」面板，而不是退出 App。
+                // 连进度一起推上去：只翻标志位的话面板还是 0 进度，等于没开
+                quickPanelOpen = true
+                rightPanelOpenedAt.set(SystemClock.uptimeMillis())
+                scope.launch { animatePanelProgress(panelProgress, 1f, 256) }
             }
+            drawerState.isOpen -> scope.launch { drawerState.close() }
             // 键盘开着先把键盘收掉。手势返回被 App 接管之后，系统不再自动收键盘
             // （以前是系统管的），不自己收的话，在输入框里往里滑一下键盘纹丝不动。
             state.shell.keyboardOpen -> {
@@ -293,7 +306,10 @@ fun JiShuApp(state: AppState) {
                     progress = panelProgress,
                     scope = scope,
                     onEdgeDown = { rightEdgeDownAt.set(SystemClock.uptimeMillis()) },
-                    onOpened = { quickPanelOpen = true },
+                    onOpened = {
+                        quickPanelOpen = true
+                        rightPanelOpenedAt.set(SystemClock.uptimeMillis())
+                    },
                     onClosed = { quickPanelOpen = false },
                 ),
         ) {
