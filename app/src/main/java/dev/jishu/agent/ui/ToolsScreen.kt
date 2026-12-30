@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Restore
@@ -80,7 +79,6 @@ import androidx.compose.material.icons.filled.Close
 import dev.jishu.agent.tools.TeamTaskSpec
 import dev.jishu.agent.gui.A11yBootstrap
 import dev.jishu.agent.gui.A11yService
-import dev.jishu.agent.core.Usage
 import dev.jishu.agent.tools.SkillImporter
 import dev.jishu.agent.tools.Skills
 import kotlinx.coroutines.Dispatchers
@@ -126,7 +124,6 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
     LaunchedEffect(app.memoryVersion) {
         memoryCount = withContext(Dispatchers.IO) { runCatching { app.memory.all().size }.getOrDefault(0) }
     }
-    var usageTick by remember { mutableStateOf(0) }
     var skills by remember { mutableStateOf(Skills.list(app.runtime()).map { it.first to it.second }) }
     // 有 root 才把「一键开启」摆出来，没 root 就老老实实引导去系统设置页
     var rootOk by remember { mutableStateOf(false) }
@@ -719,55 +716,6 @@ fun ToolsScreen(app: AppState, onOpenTab: (Int) -> Unit = {}, onBack: (() -> Uni
             }
         }
 
-        /* ---------- 用量账本（纯本地） ---------- */
-        item {
-            val snap = remember(app.shell.toolsExpanded, usageTick) { Usage.snapshot(app.prefs) }
-            CapabilityCard(
-                icon = Icons.Outlined.Insights,
-                title = "用量",
-                tint = CapTint.Stat,
-                desc = "请求数、token、工具调用与失败率，只记在本机，不上传任何地方。",
-                badge = {
-                    JChip(
-                        if (snap.isEmpty) "暂无数据" else "今日 ${snap.todayTokens} tokens",
-                        TextSub, CardAlt,
-                    )
-                },
-                expanded = app.shell.toolsExpanded == "usage",
-                onToggle = { app.shell.toolsExpanded = if (app.shell.toolsExpanded == "usage") null else "usage" },
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    JStat(snap.todayTokens.toString(), "今日 tokens", Modifier.weight(1f))
-                    JStat(snap.todayRequests.toString(), "今日请求", Modifier.weight(1f))
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    JStat(snap.toolCalls.toString(), "工具调用", Modifier.weight(1f))
-                    JStat("${snap.failRate}%", "失败率", Modifier.weight(1f))
-                }
-                MenuRow(
-                    "累计 token",
-                    "输入 ${snap.promptTokens} · 输出 ${snap.completionTokens} · 合计 ${snap.totalTokens}",
-                )
-                MenuRow(
-                    "输入缓存命中",
-                    if (snap.cacheHitRate < 0) "暂无数据（端点未返回缓存字段）"
-                    else "累计 ${snap.cacheHitRate}% · 今日 ${snap.todayCacheHitRate}% · " +
-                        "命中 ${snap.cachedTokens} / ${snap.promptTokens} tokens",
-                )
-                MenuRow(
-                    "工具失败明细",
-                    "累计失败 ${snap.toolFails} 次 · 今日调用 ${snap.todayTools} 次",
-                )
-                MenuRow(
-                    "清空统计",
-                    "只清本地账本，不影响会话和设置",
-                    onClick = { Usage.reset(app.prefs); usageTick++ },
-                    trailing = { JChip("重置", Danger, DangerSoft) },
-                )
-                JHint("token 取厂商返回的 usage；没 usage 的接口只记请求数。")
-            }
-        }
-
         /* ===== 第三段：工具清单（默认折叠） ===== */
         item(key = "grp-tools") {
             JGroupLabel("模型能调用的工具")
@@ -940,7 +888,6 @@ private object CapTint {
     @get:Composable val Dev: Color get() = tintFor(2)       // 团队、文件
     @get:Composable val Sys: Color get() = tintFor(3)       // 系统命令
     @get:Composable val Skill: Color get() = tintFor(4)     // 技能与记忆
-    @get:Composable val Stat: Color get() = tintFor(0)      // 用量统计
 }
 
 @Composable

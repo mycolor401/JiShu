@@ -282,6 +282,8 @@ fun QuickPanel(
     var daily by remember { mutableStateOf(Usage.dailyTotals(prefs, 7)) }
     var vendors by remember { mutableStateOf(groupVendorBalances(profiles)) }
     var loading by remember { mutableStateOf(false) }
+    // 清空统计的确认弹窗（原工具页用量分区删后，Usage.reset 唯一入口迁到这里）
+    var confirmReset by remember { mutableStateOf(false) }
     var refreshedAt by remember { mutableStateOf(System.currentTimeMillis()) }
     // 打开面板时图表从 0 长出，避免一掀开就是静态堆叠
     val enter = remember { Animatable(0f) }
@@ -721,8 +723,36 @@ fun QuickPanel(
                     )
                 }
 
+                /* ---- 账本明细（原工具页「用量」分区独有项，统计主场统一到右侧） ---- */
+                JFlatSection(title = "账本明细") {
+                    JInfoRow(
+                        "工具调用",
+                        "累计 ${formatTokens(snap.toolCalls)} 次 · 今日 ${formatTokens(snap.todayTools)} 次 · " +
+                            "累计失败 ${formatTokens(snap.toolFails)} 次（失败率 ${snap.failRate}%）",
+                    )
+                    JInfoRow(
+                        "累计输入 · 输出",
+                        buildString {
+                            append("输入 ${formatTokens(snap.promptTokens)} · 输出 ${formatTokens(snap.completionTokens)}")
+                            if (snap.cacheHitRate < 0) {
+                                append(" · 端点未返回缓存字段")
+                            } else {
+                                append(" · 累计缓存命中 ${snap.cacheHitRate}%")
+                                if (snap.todayCacheHitRate >= 0) append(" · 今日 ${snap.todayCacheHitRate}%")
+                                append("（命中 ${formatTokens(snap.cachedTokens)} / ${formatTokens(snap.promptTokens)}）")
+                            }
+                        },
+                    )
+                    JNavRow(
+                        title = "清空统计",
+                        subtitle = "只清本地账本，不影响会话和设置",
+                        trailing = { JChip("重置", Danger, DangerSoft) },
+                        onClick = { confirmReset = true },
+                    )
+                }
+
                 Text(
-                    "数据只保存在本机，按厂商 / 模型分桶；积分类厂商以 token 账本作消耗代理量",
+                    "数据只保存在本机，按厂商 / 模型分桶；token 取厂商返回的 usage，没 usage 的接口只记请求数；积分类厂商以 token 账本作消耗代理量",
                     color = TextDim,
                     fontSize = 11.5.sp,
                     lineHeight = 16.sp,
@@ -731,6 +761,40 @@ fun QuickPanel(
                 Spacer(Modifier.height(20.dp))
             }
         }
+    }
+
+    if (confirmReset) {
+        JAlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = {
+                Text("清空统计？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
+            },
+            text = {
+                Text(
+                    "只清本地用量账本（今日/累计 token、工具调用与失败记录），不影响会话和设置。清了找不回来。",
+                    color = TextSub,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                )
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { confirmReset = false }) {
+                    Text("取消", color = TextSub)
+                }
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    Usage.reset(prefs)
+                    confirmReset = false
+                    // 只刷本地账本三件套，不走 tick++ 免得连带重查各厂商余额（网络）
+                    snap = Usage.snapshot(prefs)
+                    models = Usage.modelSnapshot(prefs)
+                    daily = Usage.dailyTotals(prefs, 7)
+                }) {
+                    Text("清空", color = Danger)
+                }
+            },
+        )
     }
 }
 
