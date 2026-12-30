@@ -295,29 +295,24 @@ class OpenAiClient(private val prefs: Prefs) {
         // 结果是「回答莫名变短」却没有任何线索，这里记下来交给上层提示。
         var badChunks = 0
         var interrupted = false
-        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
-        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
-        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
-        var gotFirstByte = false
-        val firstByteWatchdog = launch {
-            delay(FIRST_BYTE_TIMEOUT_MS)
-            if (!gotFirstByte) {
-                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
-                runCatching { activeCall?.cancel() }
-            }
-        }
+        // 流看门狗：首个 SSE 事件 120s 内没到、或中途 180s 没有任何新事件
+        // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
+        // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
+        // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
+        val watchdog = StreamWatchdog(this) { activeCall }
+        watchdog.start()
 
         try {
             val source = streamResp.body!!.source()
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
+                watchdog.poke()
                 if (line.isEmpty() || !line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
                 if (payload == "[DONE]") break
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
-                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 obj.optJSONObject("usage")?.let { u ->
                     // 缓存命中数有两种写法：OpenAI 及多数兼容端点用 prompt_tokens_details.cached_tokens，
@@ -375,7 +370,7 @@ class OpenAiClient(private val prefs: Prefs) {
             val extra = if (badChunks > 0) "，另有 $badChunks 个分片无法解析" else ""
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字$extra）"))
         } finally {
-            firstByteWatchdog.cancel()
+            watchdog.cancel()
             streamResp.close()
         }
 
@@ -525,17 +520,12 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
-        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
-        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
-        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
-        var gotFirstByte = false
-        val firstByteWatchdog = launch {
-            delay(FIRST_BYTE_TIMEOUT_MS)
-            if (!gotFirstByte) {
-                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
-                runCatching { activeCall?.cancel() }
-            }
-        }
+        // 流看门狗：首个 SSE 事件 120s 内没到、或中途 180s 没有任何新事件
+        // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
+        // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
+        // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
+        val watchdog = StreamWatchdog(this) { activeCall }
+        watchdog.start()
         var promptTokens = 0
         var completionTokens = 0
         var curEvent = ""
@@ -543,6 +533,7 @@ class OpenAiClient(private val prefs: Prefs) {
             val source = streamResp.body!!.source()
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
+                watchdog.poke()
                 if (line.isEmpty()) continue
                 if (line.startsWith("event:")) { curEvent = line.removePrefix("event:").trim(); continue }
                 if (!line.startsWith("data:")) continue
@@ -551,7 +542,6 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
-                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
 
                 when (curEvent) {
                     "message_start" -> {
@@ -599,7 +589,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
-            firstByteWatchdog.cancel()
+            watchdog.cancel()
             streamResp.close()
         }
 
@@ -791,23 +781,19 @@ class OpenAiClient(private val prefs: Prefs) {
         var finishReason = ""
         var badChunks = 0
         var interrupted = false
-        // 首字节看门狗：120s 内一个 SSE 事件都没到（服务端假活/静默挂起）就掐断，
-        // 走 IOException → Failure → StreamBroken → 对话区出带颜色「继续」小字。
-        // 收到任意事件（含 reasoning_content 思考流）即取消，长思考/长回答不受影响。
-        var gotFirstByte = false
-        val firstByteWatchdog = launch {
-            delay(FIRST_BYTE_TIMEOUT_MS)
-            if (!gotFirstByte) {
-                dev.jishu.agent.core.EngineLog.log("llm", "first-byte timeout, cancel call")
-                runCatching { activeCall?.cancel() }
-            }
-        }
+        // 流看门狗：首个 SSE 事件 120s 内没到、或中途 180s 没有任何新事件
+        // （服务端假活/静默挂起）就掐断，走 IOException → Failure → StreamBroken
+        // → 对话区出带颜色「继续」小字。任意事件（含思考流/心跳注释行）都续命；
+        // 180s 给长思考静默期留足余量，又比 readTimeout 300s 早判失败。
+        val watchdog = StreamWatchdog(this) { activeCall }
+        watchdog.start()
         var promptTokens = 0
         var completionTokens = 0
         try {
             val source = streamResp.body!!.source()
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: break
+                watchdog.poke()
                 if (line.isEmpty()) continue
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
@@ -815,7 +801,6 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 解析失败不再无声：分片坏掉会让这一轮正文缺字，必须能在 engine.log 复盘
                 val obj = safeOrNull("llm.sse.parse") { JSONObject(payload) }
                 if (obj == null) { badChunks++; continue }
-                if (!gotFirstByte) { gotFirstByte = true; firstByteWatchdog.cancel() }
                 val type = obj.safeStr("type")
 
                 when (type) {
@@ -863,7 +848,7 @@ class OpenAiClient(private val prefs: Prefs) {
             interrupted = true
             trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
         } finally {
-            firstByteWatchdog.cancel()
+            watchdog.cancel()
             streamResp.close()
         }
 
@@ -1036,6 +1021,51 @@ class OpenAiClient(private val prefs: Prefs) {
         }
     }
 
+    /**
+     * SSE 流看门狗，三条协议路径共用（此前每条各抄一份首字节版，中途 stall 没人管）。
+     *
+     * 两段期限：首个事件前 [FIRST_BYTE_TIMEOUT_MS]，之后每次 [poke] 把期限
+     * 推到「最后事件 + [STREAM_IDLE_TIMEOUT_MS]」。到点仍无新事件就 cancel
+     * 在途 Call，读流抛 IOException 走既有 Failure/StreamBroken 恢复路径。
+     * [poke] 由读流线程调用、期限检查在子协程里，共享字段用 @Volatile。
+     */
+    private class StreamWatchdog(
+        private val scope: kotlinx.coroutines.CoroutineScope,
+        private val call: () -> okhttp3.Call?,
+    ) {
+        @Volatile private var lastEventAt = 0L
+        private var job: kotlinx.coroutines.Job? = null
+
+        fun poke() { lastEventAt = System.currentTimeMillis() }
+
+        fun start() {
+            val startedAt = System.currentTimeMillis()
+            job = scope.launch {
+                while (isActive) {
+                    val last = lastEventAt
+                    val deadline = if (last == 0L) startedAt + OpenAiClient.FIRST_BYTE_TIMEOUT_MS
+                                   else last + OpenAiClient.STREAM_IDLE_TIMEOUT_MS
+                    val wait = deadline - System.currentTimeMillis()
+                    if (wait > 0) { delay(wait); continue }
+                    // 到点后复查：等待期间可能刚有事件进来把期限推远
+                    val last2 = lastEventAt
+                    val deadline2 = if (last2 == 0L) startedAt + OpenAiClient.FIRST_BYTE_TIMEOUT_MS
+                                    else last2 + OpenAiClient.STREAM_IDLE_TIMEOUT_MS
+                    if (System.currentTimeMillis() < deadline2) continue
+                    dev.jishu.agent.core.EngineLog.log(
+                        "llm",
+                        if (last2 == 0L) "first-byte timeout, cancel call"
+                        else "stream idle timeout, cancel call",
+                    )
+                    runCatching { call()?.cancel() }
+                    break
+                }
+            }
+        }
+
+        fun cancel() { job?.cancel(); job = null }
+    }
+
     private companion object {
         /**
          * 进程内共享的 OkHttpClient。
@@ -1051,6 +1081,9 @@ class OpenAiClient(private val prefs: Prefs) {
 
         /** 首字节看门狗：这么久没有任何 SSE 事件到达即判假活断线（120s，避免误伤长思考）。 */
         const val FIRST_BYTE_TIMEOUT_MS = 120_000L
+
+        /** 中途 idle 看门狗：已有事件后这么久没有新事件即判假活（180s，长思考静默留足余量）。 */
+        const val STREAM_IDLE_TIMEOUT_MS = 180_000L
 
         /**
          * 生成会话标题的超时（毫秒）。

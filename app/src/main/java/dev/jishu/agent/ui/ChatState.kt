@@ -286,13 +286,12 @@ class ChatState(
                 appendStream(ev.text, false, turn)
                 // 胶囊底栏的 token 计数靠这里推进：引擎的 usage 要整轮结束才回来，
                 // 中途不给数就等于「实时进展」缺了一块。思考与正文都算产出。
+                // 只进待刷账，40ms 刷新节拍里落状态+推胶囊（见 TurnState.addOutput）。
                 turn.addOutput(ev.text)
-                dev.jishu.agent.core.CapsuleBus.setCounters(tokens = turn.estTokens)
             }
             is AgentEvent.ReasoningDelta -> {
                 appendStream(ev.text, true, turn)
                 turn.addOutput(ev.text)
-                dev.jishu.agent.core.CapsuleBus.setCounters(tokens = turn.estTokens)
             }
             is AgentEvent.AssistantDone -> {
                 // 判据必须是「正文或思考任一非空」，不能只看正文。

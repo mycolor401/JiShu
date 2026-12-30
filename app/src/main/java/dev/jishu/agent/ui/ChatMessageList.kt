@@ -1312,8 +1312,14 @@ internal fun ReasoningBlock(
                 // 起止用 StartEllipsis：从尾部开始截，露的永远是「最新想的」那几行。
                 // 不放进 SelectionContainer：流式中内容每 40ms 在变，选区会反复被冲掉。
                 Box(Modifier.padding(top = 5.dp)) {
+                    // 只喂尾部 2000 字排版：maxLines=4 只露 4 行，但整段思考几万字时
+                    // Text 每 40ms 仍按全量 measure。截尾观感不变（StartEllipsis 本就露尾部）；
+                    // 截断点可能劈开代理对，领头的低代理直接丢掉免得渲染成乱码。
+                    val tail = shown.takeLast(2000).let {
+                        if (it.isNotEmpty() && it[0].isLowSurrogate()) it.drop(1) else it
+                    }
                     Text(
-                        shown,
+                        tail,
                         color = TextDim,
                         fontSize = 11.5.sp,
                         lineHeight = 17.sp,

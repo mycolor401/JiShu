@@ -89,15 +89,31 @@ class TurnState(private val scope: CoroutineScope) {
     private var genStartedAt = 0L
     /** 还没被刷新节拍取走的估算 token 数（见 flushStream） */
     private var genPendingTokens = 0
+    /** 还没被刷新节拍取走的回合累计 token 数（见 flushStream，与 genPendingTokens 同源不同账） */
+    private var estPendingTokens = 0
 
-    /** 累加产出。思考也算产出——模型在想就是在干活，胶囊上该看到数字在动。 */
+    /**
+     * 累加产出。思考也算产出——模型在想就是在干活，胶囊上该看到数字在动。
+     *
+     * 只进待刷账，不直接写 [estTokens] 状态、也不推胶囊：每个 delta 都写会让
+     * 读 estTokens 的界面和胶囊监听以网络包频率重组/重画，与文本 40ms 批量刷
+     * 的设计不一致。flushStream 取账时同频落状态并推胶囊。
+     */
     fun addOutput(text: String) {
         if (text.isNotEmpty()) {
             val n = dev.jishu.agent.core.estimateTokens(text)
-            estTokens += n
+            estPendingTokens += n
             if (genStartedAt == 0L) genStartedAt = System.currentTimeMillis()
             genPendingTokens += n
         }
+    }
+
+    /** 把待刷的回合累计 token 落进状态并推胶囊（flushStream / resetStream 共用）。 */
+    private fun flushEstTokens() {
+        if (estPendingTokens <= 0) return
+        estTokens += estPendingTokens
+        estPendingTokens = 0
+        dev.jishu.agent.core.CapsuleBus.setCounters(tokens = estTokens)
     }
 
     /* ---------------- 轮次进度 ---------------- */
@@ -187,6 +203,8 @@ class TurnState(private val scope: CoroutineScope) {
             streamingReasoning = streamingReasoning + reasonBuf
             reasonBuf.setLength(0)
         }
+        // 回合累计 token 与文本同频落账（见 addOutput）
+        flushEstTokens()
         // 实时速度按 40ms 的刷新节拍更新（与文本刷新同频），不跟着每个 delta 写状态：
         // 每个 delta 都写会让下面的统计行以网络包频率重组。前 200ms 不出数——
         // 刚开头一两个 token 除出来是几千 tok/s，纯属噪声。
@@ -200,6 +218,9 @@ class TurnState(private val scope: CoroutineScope) {
 
     /** 清空流式状态：必须连缓冲和待刷任务一起清，否则旧内容会在下一轮被刷出来 */
     fun resetStream() {
+        // 回合累计账先落袋再清段：AssistantDone 是直接 reset 不经 flush 的，
+        // 不刷的话最后不到 40ms 的增量 token 就丢了，胶囊数字会少一截。
+        flushEstTokens()
         streamFlushJob?.cancel()
         streamFlushJob = null
         streamBuf.setLength(0)
@@ -280,6 +301,7 @@ class TurnState(private val scope: CoroutineScope) {
     fun endTurn() {
         runningToolCount = 0
         estTokens = 0
+        estPendingTokens = 0
         progressIteration = 0
         progressMax = 0
         progressStep = 0
