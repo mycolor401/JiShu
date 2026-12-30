@@ -1,0 +1,80 @@
+name: Release 1.3 merge
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Create merge commit branch
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main coui-spike
+          export GIT_INDEX_FILE="$RUNNER_TEMP/index"
+          git read-tree origin/coui-spike
+          for f in LICENSE CHANGELOG.md CONTRIBUTING.md .gitattributes; do
+            line=$(git ls-tree origin/main -- "$f")
+            if [ -n "$line" ]; then
+              mode=$(echo "$line" | awk '{print $1}')
+              sha=$(echo "$line" | awk '{print $3}')
+              git update-index --add --cacheinfo "$mode,$sha,$f"
+            fi
+          done
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" -p origin/main -p origin/coui-spike -m "Merge coui-spike into main")
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          git push --force origin "$commit:refs/heads/coui-merge-1.3"
+          git ls-tree --name-only "$commit"
+      - name: Download CI artifact and create release
+        env:
+          COMMIT: ${{ steps.merge.outputs.commit }}
+        run: |
+          aid=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52745238007/artifacts" --jq '.artifacts[] | select(.name=="jishu-coui-apk") | .id')
+          echo "artifact id: $aid"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > artifact.zip
+          mkdir -p apk && unzip -o artifact.zip -d apk
+          find apk -type f -ls
+          src=$(find apk -name '*.apk' | head -1)
+          test -n "$src"
+          cp "$src" 'JiShu-v1.3.0(1478).apk'
+          ls -lh 'JiShu-v1.3.0(1478).apk'
+          cat > notes.md <<'EOF'
+          ## 机枢 v1.3.0 (1478)
+
+          ### 界面 COUI
+          - 全面换用 ColorOS 风格 COUI 界面：液态玻璃质感、浅色大圆角卡片、分组列表与彩色图标底座，会话页、设置页与管理中心统一视觉语言。
+
+          ### 管理中心六组
+          - 管理中心按六组重构，模型、联网搜索、MCP 工具、记忆、技能等入口分区归拢，各自独立成页，状态一目了然。
+
+          ### 设置层级
+          - 设置改为层级化结构：总览进入各分组子页，权限、本地模型、工具与界面选项分层呈现。
+
+          ### 思考回传
+          - 模型思考过程（reasoning）完整回传并在会话中展示，多轮工具调用时思考内容随上下文一并传递。
+
+          ### 停止专项
+          - 停止生成专项优化：停止后立即中断流式输出与工具执行，会话状态正确收尾。
+
+          ### 构建链 9.x
+          - 构建链升级至 9.x：Gradle 9.6 / AGP 9.5 / Kotlin 2.5 / compileSdk 37，CI 全绿构建。本版 APK 由 CI Build APK #76（commit b94deb9）构建。
+
+          ### 开源致谢
+          - 感谢 Kotlin、Jetpack Compose、Material 3、OkHttp、Shizuku、Termux、proot、PRoot-Distro、whisper.cpp、llama.cpp、ONNX Runtime、sherpa-onnx、Apache Commons Compress、zxing 等开源项目。机枢基于 GPL-3.0 开源。
+          EOF
+          if gh release view v1.3.0-1478 >/dev/null 2>&1; then
+            gh release upload v1.3.0-1478 'JiShu-v1.3.0(1478).apk' --clobber
+            gh release edit v1.3.0-1478 --title '机枢 v1.3.0 (1478)' --notes-file notes.md
+          else
+            gh release create v1.3.0-1478 'JiShu-v1.3.0(1478).apk' --target "$COMMIT" --title '机枢 v1.3.0 (1478)' --notes-file notes.md
+          fi
+          gh release view v1.3.0-1478
