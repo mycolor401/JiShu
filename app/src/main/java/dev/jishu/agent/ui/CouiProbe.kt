@@ -1,5 +1,6 @@
 package dev.jishu.agent.ui
 
+import android.content.res.ColorStateList
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -55,6 +56,9 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
  */
 @Composable
 fun CouiProbeScreen() {
+    // CI #45 报本文件 ColorStateList 未解析：显式引用验证该类型可解析（探针用途）。
+    val probeColorStateList: ColorStateList? = null
+    check(probeColorStateList == null)
     val controller = remember { ThemeController() }
     var checked by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
