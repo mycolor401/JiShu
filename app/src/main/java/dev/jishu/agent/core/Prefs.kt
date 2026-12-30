@@ -934,7 +934,7 @@ class Prefs(private val ctx: Context) {
         autoRules = autoRules.filterNot { it.id == id }
     }
 
-    /** 顶栏玻璃：能力/设置/总览的半透明顶栏+渐变带。默认开（1419 起的既有视觉）。 */
+    /** 顶栏玻璃（二级页）：半透明顶栏+渐变带。默认开（1419 起的既有视觉）。 */
     var glassTopBar: Boolean
         get() = sp.getBoolean("glass_top_bar", true)
         set(v) = sp.edit().putBoolean("glass_top_bar", v).apply()
@@ -944,12 +944,7 @@ class Prefs(private val ctx: Context) {
         get() = sp.getBoolean("glass_chat_bar", false)
         set(v) = sp.edit().putBoolean("glass_chat_bar", v).apply()
 
-    /** 底栏玻璃：导航栏加半透明白面板+顶部渐变。默认关（保持「图标浮在灰底上」的原设计）。 */
-    var glassBottomBar: Boolean
-        get() = sp.getBoolean("glass_bottom_bar", false)
-        set(v) = sp.edit().putBoolean("glass_bottom_bar", v).apply()
-
-    /** 栏板玻璃不透明度（0.5~1.0，1=不透明）。顶栏底栏共用一个强度。 */
+    /** 栏板玻璃不透明度（0.5~1.0，1=不透明）。二级页/对话页顶栏共用一个强度。 */
     var glassBarAlpha: Float
         get() = clampGlassAlpha(sp.getFloat("glass_bar_alpha", 0.88f))
         set(v) = sp.edit().putFloat("glass_bar_alpha", clampGlassAlpha(v)).apply()

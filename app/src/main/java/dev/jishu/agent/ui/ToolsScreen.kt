@@ -166,7 +166,9 @@ fun ToolsScreen(
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            // 顶栏不透明：滚动内容不透出（伪玻璃半透明会与标题字重叠难读）
+            // 顶栏玻璃（二级页开关）：开=半透明+渐变带，关=不透明旧视觉
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)

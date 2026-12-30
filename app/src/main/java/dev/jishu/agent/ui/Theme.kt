@@ -256,8 +256,12 @@ fun JHeader(
     // 大标题页副标题下沉整行；对话页小标题（17sp）保持原紧凑结构，
     // 否则标题行被 40dp 圆钮撑高后再叠副标题行，顶栏平白高约 19dp。
     val subtitleBelow = titleSize >= 20.sp
+    // 单根 Column：渐变带必须与标题栏同属一个根节点。旧结构是两个兄弟节点，
+    // 对话页塞在 Column 里没事，但叠层页（Box 直接子级）渐变带会按 Box
+    // 默认对齐叠到栏顶而不是栏下——接二级页玻璃前先收成单根。
+    Column(modifier.fillMaxWidth()) {
     Column(
-        modifier.fillMaxWidth().background(Bg.copy(alpha = barAlpha))
+        Modifier.fillMaxWidth().background(Bg.copy(alpha = barAlpha))
     ) {
     Row(
         Modifier
@@ -351,6 +355,7 @@ fun JHeader(
                 )
         )
     }
+    }
 }
 
 /* ---------------- 容器 ---------------- */
@@ -381,7 +386,7 @@ fun JCard(
         border = BorderStroke(1.dp, border),
     ) {
         Box {
-            if (LocalJiShuColors.current.dark) GlassHighlight()
+            GlassHighlight()
             CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
                 Column(
                     Modifier.padding(horizontal = pad, vertical = 14.dp),
@@ -435,12 +440,15 @@ fun JFlatSection(
             shape = CardShape,
             color = if (depth > 0) CardAlt else Card,
         ) {
-            CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    content = content,
-                )
+            Box {
+                GlassHighlight()
+                CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        content = content,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -1193,8 +1201,11 @@ fun JGroupCard(
             shape = CardShape,
             color = if (depth > 0) CardAlt else Card,
         ) {
-            CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
-                Column(Modifier.fillMaxWidth(), content = content)
+            Box {
+                GlassHighlight()
+                CompositionLocalProvider(LocalJCardDepth provides depth + 1) {
+                    Column(Modifier.fillMaxWidth(), content = content)
+                }
             }
         }
     }

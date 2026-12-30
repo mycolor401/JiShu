@@ -27,7 +27,12 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 fun BoxScope.GlassHighlight(alpha: Float? = null) {
-    val a = alpha ?: LocalJiShuColors.current.glassAlpha
+    val colors = LocalJiShuColors.current
+    val a = alpha ?: colors.glassAlpha
+    // 暗色白高光；浅色白线压在白卡上等于没有（滑块拖了没反应就是这么来的），
+    // 改主色调高光线并压一档强度，浅色下也看得见、跟主色走。
+    val tint = if (colors.dark) Color.White.copy(alpha = a)
+               else colors.accent.copy(alpha = a * 0.6f)
     Box(
         Modifier
             .fillMaxWidth()
@@ -35,13 +40,13 @@ fun BoxScope.GlassHighlight(alpha: Float? = null) {
             .align(Alignment.TopCenter)
             .background(
                 Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = a), Color.Transparent),
+                    listOf(tint, Color.Transparent),
                 )
             )
     )
 }
 
-/** 玻璃卡：只在暗色下叠高光，浅色主题保持现有观感。 */
+/** 玻璃卡：叠高光层（强度由主题「卡片高光」滑块控制）。 */
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
@@ -62,7 +67,7 @@ fun GlassCard(
     ) {
         Box(Modifier.fillMaxSize().clip(shape)) {
             content()
-            if (LocalJiShuColors.current.dark) GlassHighlight(highlight)
+            GlassHighlight(highlight)
         }
     }
 }

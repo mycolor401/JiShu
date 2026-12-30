@@ -85,6 +85,8 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { if (onBack != null) JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(app.glassCfg.top, app.glassCfg.alpha),
+            fadeBottom = app.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)

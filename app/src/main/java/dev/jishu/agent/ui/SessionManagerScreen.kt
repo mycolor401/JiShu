@@ -106,6 +106,8 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
             titleEllipsize = true,
             titleColor = TextMain,
             leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+            barAlpha = dev.jishu.agent.core.headerBarAlpha(state.glassCfg.top, state.glassCfg.alpha),
+            fadeBottom = state.glassCfg.top,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(1f)
