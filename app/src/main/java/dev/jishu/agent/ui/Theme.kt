@@ -165,7 +165,6 @@ fun JiShuTheme(
             override val density: Float = androidx.compose.ui.platform.LocalDensity.current.density
             override val fontScale: Float = fontScale
         },
-        shape = RoundedCornerShape(999.dp),
     ) {
         MaterialTheme(colorScheme = scheme) {
             COUITheme(controller = couiController) {
@@ -623,15 +622,13 @@ fun JInput(
     enabled: Boolean = true,
     isError: Boolean = false,
 ) {
-    Column(modifier) {
-        if (label.isNotEmpty()) {
-            Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(4.dp))
-        }
+    // 无 label 时 modifier 直达 TextField：height/weight 等尺寸约束不能被 Column 包装吞掉
+    // （提示词编辑 height(340dp)、脚本 heightIn(min=220dp)、终端 Row weight 都靠它）。
+    if (label.isEmpty()) {
         TextField(
             value = value,
             onValueChange = onChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = modifier,
             backgroundMode = mode,
             insideMargin = DpSize(14.dp, 10.dp),
             colors = TextFieldDefaults.textFieldColors(
@@ -656,6 +653,19 @@ fun JInput(
             visualTransformation = if (password) VisualTransformation.None else visualTransformation,
             cursorBrush = SolidColor(Accent),
         )
+    } else {
+        Column(modifier) {
+            Text(label, color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            JInput(
+                value = value, onChange = onChange, placeholder = placeholder,
+                singleLine = singleLine, maxLines = maxLines, minLines = minLines,
+                textStyle = textStyle, keyboardOptions = keyboardOptions,
+                visualTransformation = visualTransformation, password = password,
+                mode = mode, enabled = enabled, isError = isError,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -749,7 +759,6 @@ fun JPill(
     val bg = if (selected) Line else CardAlt
     Surface(
         modifier = modifier.clip(RoundedCornerShape(999.dp)).clickable { onClick() },
-        shape = RoundedCornerShape(999.dp),
         color = bg,
         border = BorderStroke(1.dp, Color.Transparent),
     ) {
@@ -1413,7 +1422,6 @@ fun JSegmented(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(999.dp)),
-        shape = RoundedCornerShape(999.dp),
         color = CardAlt,
         border = BorderStroke(1.dp, Line),
     ) {
