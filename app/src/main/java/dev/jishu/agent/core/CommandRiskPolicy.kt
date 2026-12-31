@@ -36,8 +36,11 @@ object CommandRiskPolicy {
         if (ANYWHERE_DESTRUCTIVE.any { it.containsMatchIn(maskQuoted(exec)) }) return true
         // 按段看命令头：段首词是破坏性动作才算，参数里出现同名词不算。
         // 命令替换 $()/反引号里的内层命令同样逐段看，夹带躲不过去。
-        val segments = shellSegments(exec) +
-            substitutions(exec).flatMap { shellSegments(it) }
+        // 注意传原文 cmd 而非 exec：shellSegments/substitutions 内部会自己剥
+        // 注释/heredoc，传已剥文本会二次剥离——`cat <<EOF…EOF\nreboot` 剥完剩
+        // `cat <<EOF\n\nreboot`，再剥一遍 reboot 就被当 heredoc 正文吞掉。
+        val segments = shellSegments(cmd) +
+            substitutions(cmd).flatMap { shellSegments(it, alreadyStripped = true) }
         return segments.any { segmentDestructive(it) }
     }
 
@@ -121,7 +124,22 @@ object CommandRiskPolicy {
     private fun segmentDestructive(segment: String): Boolean {
         val tokens = shellTokens(segment)
         if (tokens.isEmpty()) return false
-        return tokensDestructive(tokens)
+        // 重定向只认引号外的：shellTokens 会剥引号，echo '> /system/x' 的
+        // 参数 token 与真重定向同形；以引号开头的 token 是参数不是重定向，
+        // >"/system/x" 这种算子在引号外的仍是真重定向。
+        val quotedTokens = shellTokensQuoted(segment)
+        if (quotedTokens.any { (t, quotedStart) ->
+                !quotedStart && isCriticalRedirect(t)
+            }
+        ) return true
+        // 分离形重定向（> //system/x、> /./system/x）：算子与目标分开，
+        // 目标按规范化路径判，ANYWHERE 正则不做规范化兜不住。
+        if (quotedTokens.zipWithNext().any { (op, target) ->
+                !op.second && op.first.matches(Regex("""^(?:\d*>>?|&>>?)$""")) &&
+                    isCriticalPath(target.first)
+            }
+        ) return true
+        return tokensDestructive(tokens, checkRedirects = false)
     }
 
     /**
@@ -430,13 +448,18 @@ object CommandRiskPolicy {
      * 递归判定：`sudo -u root reboot`、`then reboot`、`time reboot`、
      * `setsid reboot`、`sh -lc reboot` 与裸 reboot 同罪。
      */
-    private fun tokensDestructive(tokens: List<String>): Boolean {
+    private fun tokensDestructive(
+        tokens: List<String>,
+        checkRedirects: Boolean = true,
+    ): Boolean {
         var i = 0
         // 环境赋值不改变命令本身的破坏性，跳过看命令头
         while (i < tokens.size && tokens[i].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) i++
         if (i >= tokens.size) return false
-        // 重定向写关键路径无论段头在哪都算（ls > /system/x、>"/system/x" reboot）
-        if (tokens.any { isCriticalRedirect(it) }) return true
+        // 重定向写关键路径无论段头在哪都算（ls > /system/x、>"/system/x" reboot）；
+        // 段级入口已按 quotedStart 判过（checkRedirects=false），这里只兜
+        // 包装头内层 token 里夹带的真重定向。
+        if (checkRedirects && tokens.any { isCriticalRedirect(it) }) return true
         val body = stripLeadingRedirects(tokens.drop(i))
         if (body.isEmpty()) return false
         unwrapHead(body)?.let { u ->
@@ -444,10 +467,11 @@ object CommandRiskPolicy {
             return if (u.innerShell != null) {
                 shellSegments(u.innerShell).any { segmentDestructive(it) } ||
                     substitutions(u.innerShell).any { sub ->
-                        shellSegments(sub).any { segmentDestructive(it) }
+                        shellSegments(sub, alreadyStripped = true)
+                            .any { segmentDestructive(it) }
                     }
             } else {
-                u.inner.isNotEmpty() && tokensDestructive(u.inner)
+                u.inner.isNotEmpty() && tokensDestructive(u.inner, checkRedirects)
             }
         }
         val headToken = body[0]
@@ -462,7 +486,10 @@ object CommandRiskPolicy {
             ) return true
             val eIdx = restLower.indexOfFirst { it == "-exec" || it == "-execdir" }
             if (eIdx >= 0 && eIdx + 1 < rest.size) {
-                return tokensDestructive(rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" })
+                return tokensDestructive(
+                    rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" },
+                    checkRedirects,
+                )
             }
             return false
         }
@@ -501,12 +528,18 @@ object CommandRiskPolicy {
                     restLower.any { t -> SENSITIVE_SETTING_KEYS.any { t.contains(it) } }
             }
             "chmod", "chown" -> {
+                // 递归改权限只有落在系统分区/根/家目录/整存储顶层才真破坏性；
+                // 不能借 rm 的顶层集（/data/app 在 rm 是卸光应用，chmod -R 它
+                // 只是普通高危 MEDIUM，文件头口径已钉死）。
                 restLower.any {
                     it == "--recursive" ||
                         (it.startsWith("-") && !it.startsWith("--") &&
                             it.drop(1).any { ch -> ch == 'r' || ch == 'R' })
                 } &&
-                    restLower.any { isCriticalPath(it) || isRmCriticalTarget(it) }
+                    rest.any {
+                        isCriticalPath(it) ||
+                            canonicalPath(it.removeSuffix("/*").ifEmpty { "/" }) in CHMOD_TOP_TARGETS
+                    }
             }
             "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir", "dd" -> {
                 // 写进系统分区/关键目录（含 ln -sf/touch/mkdir 单件）
@@ -554,6 +587,14 @@ object CommandRiskPolicy {
         "/mnt/sdcard", "/data", "/data/media", "/data/media/0",
         "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
         "/data/app", "/data/data", "/proc", "/sys", "/dev",
+    )
+
+    /** chmod/chown 递归的顶层目标：根/家目录/整存储/整数据区（不含 /data/app 等普通目录）。 */
+    private val CHMOD_TOP_TARGETS = setOf(
+        "/", "~", "/sdcard", "/storage/emulated", "/storage/emulated/0",
+        "/mnt/sdcard", "/data", "/data/media", "/data/media/0",
+        "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
+        "/data/data", "/proc", "/sys", "/dev",
     )
 
     /**
@@ -720,8 +761,8 @@ object CommandRiskPolicy {
      * [substitutions] 单独提取）；注释与 heredoc 正文先剥。
      * 子 shell 括号作段界：`(ls; reboot)` 两段都看得见段头。
      */
-    fun shellSegments(command: String): List<String> {
-        val cmd = stripNonExecutable(command)
+    fun shellSegments(command: String, alreadyStripped: Boolean = false): List<String> {
+        val cmd = if (alreadyStripped) command else stripNonExecutable(command)
         val out = ArrayList<String>()
         val sb = StringBuilder()
         var quote: Char? = null
@@ -819,8 +860,8 @@ object CommandRiskPolicy {
      * 反引号提取、进程替换在双引号内不是替换不提取。
      * 算术展开 $((...)) 不是命令，不提取（内部嵌套的 $() 仍会扫到）。
      */
-    fun substitutions(command: String): List<String> {
-        val cmd = stripNonExecutable(command)
+    fun substitutions(command: String, alreadyStripped: Boolean = false): List<String> {
+        val cmd = if (alreadyStripped) command else stripNonExecutable(command)
         val out = ArrayList<String>()
         var i = 0
         var quote: Char? = null
@@ -892,7 +933,7 @@ object CommandRiskPolicy {
                     }
                     if (sb.isNotBlank()) out += sb.toString()
                     // 内层可能再嵌替换，递归提取
-                    out += substitutions(sb.toString())
+                    out += substitutions(sb.toString(), alreadyStripped = true)
                     i = j
                 }
                 c == '`' -> {
@@ -907,7 +948,7 @@ object CommandRiskPolicy {
                     }
                     if (sb.isNotBlank()) {
                         out += sb.toString()
-                        out += substitutions(sb.toString())
+                        out += substitutions(sb.toString(), alreadyStripped = true)
                     }
                     i = j + 1
                 }
@@ -922,32 +963,49 @@ object CommandRiskPolicy {
      * `r\m` 的命令头就是 rm、`"reboot"` 与 reboot 同头、
      * 单引号内反斜杠是字面量、双引号内只解 $ ` " \ 转义。
      */
-    fun shellTokens(segment: String): List<String> {
-        val out = ArrayList<String>()
+    fun shellTokens(segment: String): List<String> =
+        shellTokensQuoted(segment).map { it.first }
+
+    /** 同 [shellTokens]，另标每个 token 是否以引号开头（参数 vs 算子之分）。 */
+    fun shellTokensQuoted(segment: String): List<Pair<String, Boolean>> {
+        val out = ArrayList<Pair<String, Boolean>>()
         val sb = StringBuilder()
         var quote: Char? = null
         var hasContent = false
+        var quotedStart = false
+        var quoteCandidate = false
         fun flush() {
-            if (hasContent) out += sb.toString()
+            if (hasContent) out += sb.toString() to quotedStart
             sb.setLength(0)
             hasContent = false
+            quotedStart = false
+            quoteCandidate = false
         }
         var i = 0
         while (i < segment.length) {
             val c = segment[i]
             when {
                 quote == '\'' -> {
-                    if (c == '\'') quote = null else sb.append(c)
+                    if (c == '\'') quote = null else {
+                        if (quoteCandidate && sb.isEmpty()) quotedStart = true
+                        sb.append(c)
+                    }
                     i++
                 }
                 quote == '"' -> {
                     if (c == '\\' && i + 1 < segment.length &&
                         segment[i + 1] in "$`\"\\\n"
                     ) {
-                        if (segment[i + 1] != '\n') sb.append(segment[i + 1])
+                        if (segment[i + 1] != '\n') {
+                            if (quoteCandidate && sb.isEmpty()) quotedStart = true
+                            sb.append(segment[i + 1])
+                        }
                         i += 2
                     } else {
-                        if (c == '"') quote = null else sb.append(c)
+                        if (c == '"') quote = null else {
+                            if (quoteCandidate && sb.isEmpty()) quotedStart = true
+                            sb.append(c)
+                        }
                         i++
                     }
                 }
@@ -959,6 +1017,8 @@ object CommandRiskPolicy {
                     i += 2
                 }
                 c == '\'' || c == '"' -> {
+                    // 空引号（''>/system）不算引号开头：引号里真有内容才标
+                    if (!hasContent) quoteCandidate = true
                     quote = c; hasContent = true; i++
                 }
                 c.isWhitespace() -> {

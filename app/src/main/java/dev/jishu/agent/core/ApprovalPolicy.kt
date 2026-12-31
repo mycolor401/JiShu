@@ -215,7 +215,8 @@ object ApprovalPolicy {
         if (CommandRiskPolicy.isTrulyDestructive(cmd)) return null
         // 命令替换内层命令的前缀一并计入：echo $(date) 与 echo $(cat x) 不同授权
         val allSegments = CommandRiskPolicy.shellSegments(cmd) +
-            CommandRiskPolicy.substitutions(cmd).flatMap { CommandRiskPolicy.shellSegments(it) }
+            CommandRiskPolicy.substitutions(cmd)
+                .flatMap { CommandRiskPolicy.shellSegments(it, alreadyStripped = true) }
         val segments = allSegments
             .map { segmentPrefix(it) }
             .filter { it.isNotEmpty() }
@@ -300,7 +301,9 @@ object ApprovalPolicy {
             if (u.innerShell != null) {
                 val inner = (CommandRiskPolicy.shellSegments(u.innerShell) +
                     CommandRiskPolicy.substitutions(u.innerShell)
-                        .flatMap { CommandRiskPolicy.shellSegments(it) })
+                        .flatMap {
+                            CommandRiskPolicy.shellSegments(it, alreadyStripped = true)
+                        })
                     .map { segmentPrefix(it) }
                     .filter { it.isNotEmpty() }
                 val label = if (headToken.contains('/')) {

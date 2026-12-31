@@ -195,8 +195,23 @@ class CommandRiskPolicyTest {
         // 反引号内嵌替换、算术移位不误认 heredoc
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo `echo $(reboot)`"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo $((1<<EOF))\nreboot\nEOF"))
-        // 引号内危险词不误报
+        // 引号内危险词不误报；算子在引号外的真重定向仍命中
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo 'mkfs'"))
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo '> /system/x'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x >\"/system/x\""))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -R 777 /"))
+        // chmod 通配顶层/整数据区仍 HIGH，$HOME 同 ~
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -R 777 /*"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -R 777 /data/*"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -R 777 /data/data"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -R 777 \$HOME"))
+        // 替换内 heredoc 正文后真命令不被二次剥离吞掉
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo \$(cat <<EOF\nhi\nEOF\nreboot)"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("diff <(cat <<EOF\nhi\nEOF\nreboot) x"))
+        // 分离形重定向目标规范化；包装头内引号参数不误报；空引号前缀真算子
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x > //system/x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x > /./system/x"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("sudo echo '> /system/x'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x ''>/data/system"))
     }
 }
