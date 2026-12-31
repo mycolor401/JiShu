@@ -155,6 +155,42 @@ object Endpoints {
         return PRESETS.firstOrNull { it.baseUrl == b }
     }
 
+    /**
+     * 档案归属厂商：先精确匹配预设地址，再按域名/端口认合法变体
+     * （根地址、完整路径、国际站、本地局域网 IP），认不出返回 null（自定义）。
+     * 订阅端点与主品牌同域名时靠路径先判，避免订阅档案串到主品牌。
+     */
+    fun presetForProfile(baseUrl: String): VendorPreset? {
+        presetForBaseUrl(baseUrl)?.let { return it }
+        val b = baseUrl.trim().lowercase()
+        if (b.isEmpty()) return null
+        fun byLabel(label: String) = PRESETS.firstOrNull { it.label == label }
+        return when {
+            "openrouter.ai" in b -> byLabel("OpenRouter")
+            "/api/coding" in b && "bigmodel" in b -> byLabel("GLM Coding Plan（订阅）")
+            "api.kimi.com" in b -> byLabel("Kimi Code（订阅）")
+            "coding.dashscope" in b -> byLabel("通义 Coding Plan（订阅）")
+            "/api/coding" in b && "volces" in b -> byLabel("豆包 Coding Plan（订阅）")
+            "step_plan" in b -> byLabel("阶跃 Step Plan（订阅）")
+            "api.minimaxi.com" in b -> byLabel("MiniMax Token Plan（订阅）")
+            "deepseek.com" in b -> byLabel("DeepSeek")
+            "dashscope" in b -> byLabel("通义千问")
+            "bigmodel.cn" in b -> byLabel("智谱 GLM")
+            "moonshot" in b || "kimi" in b -> byLabel("Kimi")
+            "minimax" in b -> byLabel("MiniMax")
+            "volces.com" in b -> byLabel("豆包（火山方舟）")
+            "stepfun" in b -> byLabel("阶跃星辰")
+            "siliconflow" in b -> byLabel("硅基流动")
+            "generativelanguage.googleapis.com" in b -> byLabel("Gemini（AI Studio）")
+            "api.x.ai" in b -> byLabel("Grok（xAI）")
+            "api.openai.com" in b -> byLabel("OpenAI")
+            "anthropic.com" in b -> byLabel("Anthropic")
+            ":11434" in b -> byLabel("Ollama 本地")
+            ":8000" in b -> byLabel("vLLM 本地")
+            else -> null
+        }
+    }
+
     val PRESETS = listOf(
         // —— 按量付费（API Key）——
         VendorPreset("DeepSeek", "https://api.deepseek.com/v1", "openai", "deepseek-flash",
@@ -195,7 +231,7 @@ object Endpoints {
         ),
         VendorPreset(
             "OpenRouter", "https://openrouter.ai/api/v1", "openai",
-            note = "可以手填 OpenRouter 的 API Key，也可以回到「我的模型」页用「登录 OpenRouter」" +
+            note = "可以手填 OpenRouter 的 API Key，也可以在模型页点 OpenRouter 厂商用「登录 OpenRouter」" +
                 "官方授权自动建 Key，不用自己去控制台抄。",
             brandColor = 0xFF3F3F46, glyph = "OR", tags = listOf("聚合", "API Key", "可登录授权"), signupUrl = "https://openrouter.ai", signupLabel = "注册/登录"
         ),

@@ -139,7 +139,7 @@ fun JDialogTextButton(
         modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         cornerRadius = ButtonDefaults.CornerRadiusSmall,
         // COUI 默认 minWidth=132dp 是大档值，small 档必须压小，否则三按钮行挤爆
-        minWidth = 72.dp,
+        minWidth = 64.dp,
         minHeight = ButtonDefaults.MinHeightSmall,
         insideMargin = ButtonDefaults.InsideMarginSmall,
         colors = ButtonDefaults.buttonColors(

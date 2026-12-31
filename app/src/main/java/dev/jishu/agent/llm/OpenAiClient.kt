@@ -60,9 +60,9 @@ internal fun subscriptionErrorMessage(code: String, serverMessage: String = ""):
     "subscription_sharing_route_not_supported" ->
         "订阅通道不支持这个请求路径，请确认机枢已更新到最新版；仍不行请切到 API Key 档案。"
     "subscription_sharing_invalid_user" ->
-        "ChatGPT 登录状态校验失败，请到 设置 → 我的模型 重新登录。"
+        "ChatGPT 登录状态校验失败，请到 设置 → 模型 → ChatGPT 订阅 重新登录。"
     "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context" ->
-        "这个账号的授权不包含套餐额度使用权限，请到 设置 → 我的模型 点「启用套餐额度」重新授权。"
+        "这个账号的授权不包含套餐额度使用权限，请到 设置 → 模型 → ChatGPT 订阅 点「启用套餐额度」重新授权。"
     else -> null
 }
 
@@ -91,7 +91,7 @@ internal fun subscriptionHttpError(code: Int, body: String): String {
     }.getOrDefault("")
     subscriptionErrorMessage(errCode, serverMsg)?.let { return it }
     return when (code) {
-        401 -> "ChatGPT 登录未被接受（401），请到 设置 → 我的模型 检查账号并重新登录"
+        401 -> "ChatGPT 登录未被接受（401），请到 设置 → 模型 → ChatGPT 订阅 检查账号并重新登录"
         403 -> "ChatGPT 套餐通道拒绝了这次请求（403，可能是地区或策略限制）" +
             if (serverMsg.isNotBlank()) "：$serverMsg" else ""
         429 -> "请求过于频繁（429），请稍后再试"
@@ -1587,7 +1587,7 @@ class OpenAiClient(private val prefs: Prefs) {
 
         /** 把服务端的英文错误翻译成用户能照着做的提示。 */
         fun friendlyHttpError(code: Int, body: String): String = when (code) {
-            401 -> "API Key 无效或未授权（401），请到 设置 → 我的模型 检查密钥"
+            401 -> "API Key 无效或未授权（401），请到 设置 → 模型 检查密钥"
             402 -> "账户余额不足（402），请先充值"
             403 -> "无访问权限（403）：模型未开通、或密钥被限制"
             404 -> "接口地址不存在（404），请检查 Base URL 是否填错：" + body.take(200)

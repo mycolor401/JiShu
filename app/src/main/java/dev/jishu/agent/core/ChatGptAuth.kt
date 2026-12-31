@@ -675,9 +675,9 @@ object ChatGptAuth {
      */
     suspend fun accessToken(prefs: Prefs, accountId: String, forceRefresh: Boolean = false): String {
         val first = account(prefs, accountId)
-            ?: throw AuthException("ChatGPT 账号记录不存在，请到 设置 → 我的模型 重新登录")
+            ?: throw AuthException("ChatGPT 账号记录不存在，请到 设置 → 模型 → ChatGPT 订阅 重新登录")
         if (!first.planEnabled) {
-            throw AuthException("这个账号还没有授权机枢使用 ChatGPT 套餐额度，请到 设置 → 我的模型 点「启用套餐额度」")
+            throw AuthException("这个账号还没有授权机枢使用 ChatGPT 套餐额度，请到 设置 → 模型 → ChatGPT 订阅 点「启用套餐额度」")
         }
         val freshEnough = first.accessToken.isNotBlank() &&
             first.expiresAtMs > System.currentTimeMillis() + REFRESH_SKEW_MS
@@ -685,7 +685,7 @@ object ChatGptAuth {
         return mutex.withLock {
             // 锁内复查：等锁期间可能已有别的协程刷新完
             val cur = account(prefs, accountId)
-                ?: throw AuthException("ChatGPT 账号记录不存在，请到 设置 → 我的模型 重新登录")
+                ?: throw AuthException("ChatGPT 账号记录不存在，请到 设置 → 模型 → ChatGPT 订阅 重新登录")
             val stillFresh = cur.accessToken.isNotBlank() &&
                 cur.expiresAtMs > System.currentTimeMillis() + REFRESH_SKEW_MS
             if (!forceRefresh && stillFresh) return@withLock cur.accessToken
@@ -701,7 +701,7 @@ object ChatGptAuth {
     private suspend fun refreshLocked(prefs: Prefs, account: Account): Account =
         withContext(Dispatchers.IO) {
             if (account.refreshToken.isBlank()) {
-                throw AuthException("ChatGPT 登录已失效，请到 设置 → 我的模型 重新登录")
+                throw AuthException("ChatGPT 登录已失效，请到 设置 → 模型 → ChatGPT 订阅 重新登录")
             }
             val (status, text) = try {
                 postForm(
@@ -727,7 +727,7 @@ object ChatGptAuth {
                         prefs,
                         account.copy(accessToken = "", refreshToken = "", idToken = "", scopes = emptyList(), expiresAtMs = 0L),
                     )
-                    throw AuthException("ChatGPT 登录已失效（可能已在 ChatGPT 设置中断开），请到 设置 → 我的模型 重新登录")
+                    throw AuthException("ChatGPT 登录已失效（可能已在 ChatGPT 设置中断开），请到 设置 → 模型 → ChatGPT 订阅 重新登录")
                 }
                 throw AuthException(
                     "刷新 ChatGPT 登录失败（${code.ifBlank { "HTTP $status" }}），请稍后重试",

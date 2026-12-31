@@ -448,7 +448,10 @@ fun SettingsSectionPage(
         title = meta?.title ?: "设置",
         subtitle = meta?.summary ?: "",
         scroll = host.sectionScroll(sectionId),
-        onBack = onBack,
+        // 模型厂商详情里顶栏返回先回厂商列表，与系统返回/页内返回一致
+        onBack = if (sectionId == "model" && host.modelVendorKey != null) {
+            { host.modelVendorKey = null }
+        } else onBack,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalOpenEditor provides onOpenEditor,
@@ -761,8 +764,12 @@ fun EditorPage(app: AppState, kind: String, targetId: String, onBack: () -> Unit
     }
 }
 
-
-/** 设置分区「model」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
+/**
+ * 设置分区「model」：厂商列表 → 厂商详情两层。
+ * 点进模型先看各家厂商（已配置置顶），点厂商才进详细设置：
+ * 该厂商的档案（切换/编辑/添加）、登录卡（ChatGPT/OpenRouter）、注册入口。
+ * 思考等级是全局项，留在厂商列表页底部。
+ */
 @Composable
 private fun ModelSettingsSection(
     app: AppState,
@@ -778,20 +785,24 @@ private fun ModelSettingsSection(
     var testResult by testResultState
     var thinkLvl by thinkLvlState
     val openEditor = LocalOpenEditor.current
-    SettingsSectionContent {
-    JCard {
-        JCardTitle("我的模型") {
-            JButton("+ 添加", kind = JBtn.Secondary, small = true) {
-                val fresh = ModelProfile()
-                editModel = fresh
-                openEditor("model", fresh.id)
-            }
-        }
-        JHint("点一行切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
+    // 当前打开的厂商 key：null=厂商列表；"chatgpt"/"custom"/预设 label=详情
+    var vendorKey by app.settingsHost.modelVendorKeyState
+    BackHandler(enabled = vendorKey != null) { vendorKey = null }
+    // 列表/详情切换回顶，不共用滚动偏移
+    val modelScroll = app.settingsHost.sectionScroll("model")
+    LaunchedEffect(vendorKey) { modelScroll.scrollTo(0) }
 
-        Spacer(Modifier.height(2.dp))
-        // 模型列表：品牌简标（按端点反查预设，自定义给中性色块）+ 名字 + 标记 + 灰色模型名
-        profiles.forEach { prof ->
+    // 档案归属厂商：预设地址精确匹配；OpenRouter 登录档案可能是 /api 写法，单独认
+    fun profileVendor(prof: ModelProfile): String =
+        if (prof.isChatGpt) "chatgpt"
+        else Endpoints.presetForProfile(prof.baseUrl)?.label ?: "custom"
+
+    fun vendorProfiles(key: String): List<ModelProfile> =
+        profiles.filter { profileVendor(it) == key }
+
+    @Composable
+    fun ProfileRows(list: List<ModelProfile>) {
+        list.forEach { prof ->
             val selected = prof.id == activeId
             Column(Modifier.fillMaxWidth()) {
                 Row(
@@ -815,7 +826,6 @@ private fun ModelSettingsSection(
                                 prof.name,
                                 color = TextMain,
                                 fontSize = 16.sp,
-                                fontWeight = FontWeight.Normal,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
                             if (selected) {
@@ -842,7 +852,6 @@ private fun ModelSettingsSection(
                             fontFamily = FontFamily.Monospace,
                             modifier = Modifier.padding(top = 3.dp),
                         )
-                        // 档案下还有别的模型可切：露一行提示，不然用户不知道这里能选
                         val extra = prof.models.count { it.isNotBlank() && it != prof.model }
                         if (extra > 0) {
                             Text(
@@ -862,41 +871,220 @@ private fun ModelSettingsSection(
                 JDivider(Modifier.padding(start = 4.dp))
             }
         }
+    }
 
-        if (profiles.isEmpty()) {
-            JHint("还没有模型。点右上角「+ 添加」填一个 OpenAI 兼容端点。")
+    @Composable
+    fun VendorRow(
+        key: String,
+        label: String,
+        summary: String,
+        preset: Endpoints.VendorPreset?,
+        showDivider: Boolean,
+    ) {
+        val mine = vendorProfiles(key)
+        val hasCurrent = mine.any { it.id == activeId }
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(ChipShape)
+                    .clickable { vendorKey = key }
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                when {
+                    key == "chatgpt" -> ProfileVendorIcon("ChatGPT", "", true)
+                    preset != null -> VendorIcon(preset)
+                    else -> ProfileVendorIcon("自定义", "", false)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, color = TextMain, fontSize = 16.sp, modifier = Modifier.weight(1f, fill = false))
+                        if (hasCurrent) {
+                            Spacer(Modifier.width(6.dp))
+                            JStatusChip("当前", JChipKind.Ok)
+                        } else if (mine.isNotEmpty()) {
+                            Spacer(Modifier.width(6.dp))
+                            JStatusChip("已配置 ${mine.size}", JChipKind.Neutral)
+                        }
+                    }
+                    Text(
+                        summary,
+                        color = TextDim,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.padding(top = 3.dp),
+                    )
+                }
+                JChevron()
+            }
+            if (showDivider) JDivider(Modifier.padding(start = 54.dp))
         }
+    }
 
-        JDivider()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            JButton("测试当前模型", small = true, kind = JBtn.Secondary, onClick = {
-                testResult = "测试中…"
-                app.testConnection { testResult = it }
-            })
-            Text(
-                testResult,
-                color = when {
-                    testResult.startsWith("连接成功") -> AccentDeep
-                    testResult == "测试中…" || testResult.isBlank() -> TextDim
-                    else -> Danger
-                },
-                fontSize = 12.5.sp,
-                lineHeight = 17.sp,
-                modifier = Modifier.padding(start = 10.dp).weight(1f),
-            )
+    SettingsSectionContent {
+        val key = vendorKey
+        if (key == null) {
+            // —— 厂商列表 ——
+            val configuredPresets = Endpoints.PRESETS.filter { vendorProfiles(it.label).isNotEmpty() }
+            val otherPresets = Endpoints.PRESETS.filter { vendorProfiles(it.label).isEmpty() }
+            val hasChatGpt = vendorProfiles("chatgpt").isNotEmpty()
+            val hasCustom = vendorProfiles("custom").isNotEmpty()
+            if (hasChatGpt || configuredPresets.isNotEmpty() || hasCustom) {
+                JGroupLabel("已配置")
+                JCard {
+                    val rows = mutableListOf<Triple<String, String, Endpoints.VendorPreset?>>()
+                    if (hasChatGpt) rows += Triple("chatgpt", "Plus/Pro 套餐额度 · 官方登录", null)
+                    configuredPresets.forEach { preset ->
+                        rows += Triple(
+                            preset.label,
+                            preset.tags.joinToString(" · ").ifBlank { hostOf(preset.baseUrl) },
+                            preset,
+                        )
+                    }
+                    if (hasCustom) rows += Triple("custom", "中转 / 自建 / 未识别的地址", null)
+                    rows.forEachIndexed { i, (k, summary, preset) ->
+                        VendorRow(
+                            k,
+                            when (k) {
+                                "chatgpt" -> "ChatGPT 订阅"
+                                "custom" -> "自定义端点"
+                                else -> k
+                            },
+                            summary, preset, i < rows.lastIndex,
+                        )
+                    }
+                }
+            }
+            JGroupLabel("全部厂商")
+            JCard {
+                JHint("点一家厂商进去添加和设置；已配置的在上面。")
+                if (!hasChatGpt) {
+                    VendorRow("chatgpt", "ChatGPT 订阅", "Plus/Pro 套餐额度 · 官方登录", null, true)
+                }
+                otherPresets.forEachIndexed { i, preset ->
+                    VendorRow(
+                        preset.label, preset.label,
+                        preset.tags.joinToString(" · ").ifBlank { hostOf(preset.baseUrl) },
+                        preset, i < otherPresets.lastIndex || !hasCustom,
+                    )
+                }
+                if (!hasCustom) {
+                    VendorRow("custom", "自定义端点", "中转 / 自建 / 手填任意地址", null, false)
+                }
+            }
+        } else {
+            // —— 厂商详情 ——
+            val preset = Endpoints.PRESETS.firstOrNull { it.label == key }
+            val mine = vendorProfiles(key)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                JButton("‹ 全部厂商", kind = JBtn.Ghost, small = true) { vendorKey = null }
+            }
+            JCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        key == "chatgpt" -> ProfileVendorIcon("ChatGPT", "", true, 44.dp)
+                        preset != null -> VendorIcon(preset, 44.dp)
+                        else -> ProfileVendorIcon("自定义", "", false, 44.dp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            when (key) {
+                                "chatgpt" -> "ChatGPT 订阅"
+                                "custom" -> "自定义端点"
+                                else -> preset?.label ?: key
+                            },
+                            color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            when (key) {
+                                "chatgpt" -> "官方登录 · 套餐额度"
+                                "custom" -> "手填任意 OpenAI / Anthropic 兼容地址"
+                                else -> preset?.tags?.joinToString(" · ") ?: ""
+                            },
+                            color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    if (preset != null && preset.signupUrl.isNotBlank()) {
+                        JButton(preset.signupLabel, kind = JBtn.Secondary, small = true) {
+                            openExternalUrl(app.ctx, preset.signupUrl)
+                        }
+                    }
+                }
+                if (preset != null && preset.note.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    JHint(preset.note)
+                }
+            }
+            if (key == "chatgpt") {
+                ChatGptCard(app) {
+                    app.settingsHost.reloadModels()
+                    activeId = p.activeProfileId
+                }
+            }
+            if (preset?.label == "OpenRouter") {
+                OpenRouterCard(app) {
+                    app.settingsHost.reloadModels()
+                    activeId = p.activeProfileId
+                }
+            }
+            JGroupLabel("档案")
+            JCard {
+                JCardTitle("我的档案") {
+                    if (key != "chatgpt") {
+                        JButton("+ 添加", kind = JBtn.Secondary, small = true) {
+                            val fresh = if (preset != null) {
+                                ModelProfile(
+                                    name = preset.label,
+                                    baseUrl = preset.baseUrl,
+                                    apiType = preset.apiType,
+                                    model = preset.model,
+                                )
+                            } else {
+                                ModelProfile(name = "", baseUrl = "", model = "")
+                            }
+                            editModel = fresh
+                            openEditor("model", fresh.id)
+                        }
+                    }
+                }
+                if (mine.isEmpty()) {
+                    JHint(
+                        if (key == "chatgpt") "还没有订阅档案，先在上面登录。"
+                        else "还没有档案，点右上角「+ 添加」填 Key 和模型。"
+                    )
+                } else {
+                    JHint("点一行切换为当前，点「编辑」改参数。")
+                    Spacer(Modifier.height(2.dp))
+                    ProfileRows(mine)
+                }
+                if (mine.any { it.id == activeId }) {
+                    JDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        JButton("测试当前模型", small = true, kind = JBtn.Secondary, onClick = {
+                            testResult = "测试中…"
+                            app.testConnection { testResult = it }
+                        })
+                        Text(
+                            testResult,
+                            color = when {
+                                testResult.startsWith("连接成功") -> AccentDeep
+                                testResult == "测试中…" || testResult.isBlank() -> TextDim
+                                else -> Danger
+                            },
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            modifier = Modifier.padding(start = 10.dp).weight(1f),
+                        )
+                    }
+                    JHint("测试会真的发一次最小请求，消耗几分钱 token。ChatGPT 订阅档案改拉模型清单验证，不耗套餐额度。")
+                }
+            }
         }
-        JHint("测试会真的发一次最小请求，消耗几分钱 token。ChatGPT 订阅档案改拉模型清单验证，不耗套餐额度。")
-    }
-    JGroupLabel("ChatGPT 订阅")
-    ChatGptCard(app) {
-        app.settingsHost.reloadModels()
-        activeId = p.activeProfileId
-    }
-    JGroupLabel("OpenRouter 登录")
-    OpenRouterCard(app) {
-        app.settingsHost.reloadModels()
-        activeId = p.activeProfileId
-    }
+        if (vendorKey == null) {
     JGroupLabel("思考等级")
     JCard {
         JHint("能禁用的端点会真的关掉；reasoner 类模型关不彻底，要彻底不思考请换模型。")
@@ -959,6 +1147,7 @@ private fun ModelSettingsSection(
         JHint("档次越高，同一句话越慢、token 越多，但难题的推理更完整。")
     }
     }
+        }
 }
 
 /** 设置分区「agent」：从 SettingsScreen 主函数纯移动抽出，状态仍由父级 remember 持有并以 MutableState 传入。 */
@@ -2179,7 +2368,7 @@ private fun ModelEditorPage(
     onBack: () -> Unit,
 ) {
     // 新建时名称留空，靠 placeholder 提示；否则默认「新模型」会和用户输入拼在一起
-    var name by remember { mutableStateOf(if (isNew) "" else initial.name) }
+    var name by remember { mutableStateOf(if (isNew && initial.name == "新模型") "" else initial.name) }
     var baseUrl by remember { mutableStateOf(initial.baseUrl) }
     var apiKey by remember { mutableStateOf(initial.apiKey) }
     var model by remember { mutableStateOf(initial.model) }
@@ -2189,7 +2378,7 @@ private fun ModelEditorPage(
     // 以前只能靠导入备份或改代码用上，界面上根本选不到。
     var apiType by remember { mutableStateOf(initial.apiType.ifBlank { "openai" }) }
     // 厂商预设展开开关。默认收起：新建时才需要，老档案编辑时展开只会占地方。
-    var showPresets by remember { mutableStateOf(isNew) }
+    var showPresets by remember { mutableStateOf(isNew && initial.baseUrl.isBlank()) }
     // 0/留空 = 自动（按模型名推断）。显示成空串而不是 "0"，否则看着像要填个 0
     var ctxWin by remember {
         mutableStateOf(if (initial.contextWindow > 0) initial.contextWindow.toString() else "")
@@ -2233,7 +2422,7 @@ private fun ModelEditorPage(
     var fetching by remember { mutableStateOf(false) }
     var fetchErr by remember { mutableStateOf("") }
 
-    val dirty = name != (if (isNew) "" else initial.name) || baseUrl != initial.baseUrl ||
+    val dirty = name != (if (isNew && initial.name == "新模型") "" else initial.name) || baseUrl != initial.baseUrl ||
         apiKey != initial.apiKey || model != initial.model || vision != initial.vision ||
         apiType != initial.apiType.ifBlank { "openai" } ||
         ctxWin != (if (initial.contextWindow > 0) initial.contextWindow.toString() else "") ||
@@ -2304,7 +2493,7 @@ private fun ModelEditorPage(
                     JHint(
                         "这是 ChatGPT 订阅档案：请求走官方接口并使用你的套餐额度，" +
                             "不需要填 API 地址和 API Key。切换账号、重新登录或登出，" +
-                            "请回到「我的模型」页的「ChatGPT 订阅」分组操作；这里只能改名称、模型和参数。"
+                            "请回到模型页点「ChatGPT 订阅」厂商操作；这里只能改名称、模型和参数。"
                     )
                     Spacer(Modifier.height(10.dp))
                 } else {
@@ -2704,12 +2893,12 @@ private fun McpEditorPage(
     onDelete: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(if (isNew) "" else initial.name) }
+    var name by remember { mutableStateOf(if (isNew && initial.name == "新模型") "" else initial.name) }
     var url by remember { mutableStateOf(initial.url) }
     var headers by remember { mutableStateOf(initial.headers) }
     var enabled by remember { mutableStateOf(initial.enabled) }
 
-    val dirty = name != (if (isNew) "" else initial.name) || url != initial.url ||
+    val dirty = name != (if (isNew && initial.name == "新模型") "" else initial.name) || url != initial.url ||
         headers != initial.headers || enabled != initial.enabled
     EditorPageScaffold(
         app = app,

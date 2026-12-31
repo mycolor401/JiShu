@@ -610,12 +610,13 @@ fun JButton(
         // 弹窗按钮行内等宽填充（见 LocalDialogButtonFill）；行外保持自然宽
         modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         cornerRadius = if (small) LocalJiShuColors.current.buttonRadius * 0.75f else LocalJiShuColors.current.buttonRadius,
-        // COUI 默认 minWidth=132dp 是大档值：small 档不压小，三按钮行必挤爆
-        // （保存被挤成竖条真机实证）；大档保留 COUI 口径
-        minWidth = if (small) 72.dp else 132.dp,
-        minHeight = if (small) ButtonDefaults.MinHeightSmall else ButtonDefaults.MinHeight,
+        // 全仓主按钮收紧（真机反馈过高过宽）：大档 132→104dp 宽、
+        // 内边距 24/13→18/9、高钉 44dp（触控下限）；small 72→64dp。
+        // 长文案（Continue with ChatGPT）按文字自然宽，不再被最小宽撑大。
+        minWidth = if (small) 64.dp else 104.dp,
+        minHeight = if (small) ButtonDefaults.MinHeightSmall else 44.dp,
         insideMargin = if (small) ButtonDefaults.InsideMarginSmall
-        else androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 13.dp),
+        else androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 9.dp),
         colors = ButtonDefaults.buttonColors(
             color = container,
             // 禁用底也不能用 CardAlt：落在 CardAlt 卡上同样隐形，只靠文字变淡区分
@@ -626,7 +627,7 @@ fun JButton(
     ) {
         Text(
             text,
-            fontSize = if (small) 13.sp else 15.sp,
+            fontSize = if (small) 13.sp else 14.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (enabled) content else TextDim,
             // 按钮文字永不竖排：宽度不够时省略，而不是一字一行

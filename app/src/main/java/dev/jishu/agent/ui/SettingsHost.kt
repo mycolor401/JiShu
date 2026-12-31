@@ -66,6 +66,9 @@ class SettingsHostState(
     val testResultState = mutableStateOf("")
     var testResult by testResultState
     // 思考等级：四个档位直接落 prefs，下一轮请求即生效
+    /** 模型页当前打开的厂商 key（null=厂商列表）：上提 host，编辑往返不丢层级 */
+    val modelVendorKeyState = mutableStateOf<String?>(null)
+    var modelVendorKey by modelVendorKeyState
     val thinkLvlState = mutableStateOf(p.thinkingLevel)
     var thinkLvl by thinkLvlState
 
