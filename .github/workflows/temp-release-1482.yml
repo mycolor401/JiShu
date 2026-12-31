@@ -1,0 +1,43 @@
+name: temp-release-1482
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/temp-release-1482.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: jishu-coui-apk
+          path: artifact
+          run-id: 52921599166
+          github-token: ${{ github.token }}
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          if gh release view v1.3.0-1482 --repo mycolor401/JiShu >/dev/null 2>&1; then
+            echo "release v1.3.0-1482 already exists, skip"
+            exit 0
+          fi
+          find artifact -type f -ls
+          APK=$(find artifact -name '*.apk' | head -n1)
+          test -n "$APK"
+          cp "$APK" JiShu-v1.3.0-1482.apk
+          cat > notes.md <<'EOF'
+          ## 更新说明
+
+          - 新增 ChatGPT 订阅登录：模型页用 Plus/Pro 账号登录即可调用套餐模型，凭据只存本机不进备份
+          - 输入框 + 与语音按钮去掉圆底背景，其余圆钮底色改浅不再显黑
+          - 光标竖杠与选区水滴统一主题色，全仓文本框一致
+          - 多行输入框文字不再出框错位，框高随内容撑开
+          EOF
+          gh release create v1.3.0-1482 JiShu-v1.3.0-1482.apk --repo mycolor401/JiShu --target cc8ac2fd07f4eb48a1979b722da496cdef11350d --title '机枢 v1.3.0 (1482)' --notes-file notes.md --latest
