@@ -58,7 +58,6 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.border
 import androidx.compose.material3.Surface
-import io.github.suqi8.coui.kmp.basic.Switch
 import dev.jishu.agent.core.PromptAssets
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1040,7 +1039,7 @@ private fun ModelSettingsSection(
                                     JStatusChip("不在清单", JChipKind.Neutral)
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Switch(checked = on, onCheckedChange = { toggle(id, it) })
+                                JSwitch(checked = on, onCheckedChange = { toggle(id, it) })
                             }
                         }
                     }
@@ -1533,7 +1532,7 @@ private fun PromptsSettingsSection(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    Switch(
+                    JSwitch(
                         checked = item.enabled,
                         onCheckedChange = { on ->
                             savePrompts(promptList.map { if (it.id == item.id) it.copy(enabled = on) else it })
@@ -1599,7 +1598,7 @@ private fun QuickSettingsSection(
                             // 关键：不要给它 size(42x26) 这类小于最小触控尺寸的强制值——
                             // 触控区会被撑回 48dp 并盖住左边的删除按钮（看起来就是两个控件叠着）。
                             // 保持默认 52x32 布局，只用 scale 做视觉缩小。
-                            Switch(
+                            JSwitch(
                                 checked = q.enabled,
                                 onCheckedChange = { on ->
                                     p.upsertQuickCommand(q.copy(enabled = on))
@@ -2328,7 +2327,7 @@ private fun ScheduleRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.End,
         ) {
-            Switch(checked = s.enabled, onCheckedChange = onToggle)
+            JSwitch(checked = s.enabled, onCheckedChange = onToggle)
             Spacer(Modifier.width(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 JButton(
@@ -2865,7 +2864,7 @@ private fun ModelEditorPage(
                                     JStatusChip("当前", JChipKind.Ok)
                                     Spacer(Modifier.width(6.dp))
                                 }
-                                Switch(
+                                JSwitch(
                                     checked = on,
                                     onCheckedChange = { want ->
                                         if (id != model) {
@@ -3637,7 +3636,7 @@ private fun PromptLayersSection(app: AppState) {
                         if (li.modified) JStatusChip("已改", JChipKind.Warn)
                     }
                 }
-                Switch(
+                JSwitch(
                     checked = li.enabled,
                     onCheckedChange = { on ->
                         PromptAssets.setEnabled(ctx, li.name, on)

@@ -24,8 +24,6 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
-import io.github.suqi8.coui.kmp.basic.Switch
-import io.github.suqi8.coui.kmp.basic.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -388,16 +386,13 @@ private fun RootCard(
                         )
                     }
                 }
-                Switch(
+                // root 是危险语义：开关保留 Danger 红，与同页红色警示一致，
+                // 一眼识别「正以 root 执行」；其余 JSwitch 全仓主题绿。
+                JSwitch(
                     checked = useRoot && available,
                     onCheckedChange = { onToggle(it) },
                     enabled = available,
-                    colors = SwitchDefaults.switchColors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = Danger,
-                        uncheckedThumbColor = Color.White,
-                        uncheckedTrackColor = Track,
-                    ),
+                    accent = Danger,
                 )
             }
 

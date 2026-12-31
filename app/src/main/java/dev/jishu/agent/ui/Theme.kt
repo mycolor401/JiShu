@@ -71,6 +71,7 @@ import io.github.suqi8.coui.kmp.basic.Slider
 import io.github.suqi8.coui.kmp.basic.SliderDefaults
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.SwitchDefaults
 import io.github.suqi8.coui.kmp.basic.InputField
 import io.github.suqi8.coui.kmp.basic.TextField
@@ -1039,6 +1040,42 @@ fun JRangeRow(
     }
 }
 
+/**
+ * 全仓开关颜色唯一口径：checked 轨道跟随主题强调色 Accent（默认主题绿，
+ * 用户换主题色时一并跟随，不写死绿值），未选轨道 Track、滑块白。
+ * 裸 COUI Switch 默认蓝色（真机反馈：选模型多选蓝、「支持图片输入」绿，
+ * 同页两色），所有开关一律走 JSwitch / JSwitchRow，禁止直接用裸 Switch。
+ */
+@Composable
+fun jSwitchColors(accent: Color = Accent) = SwitchDefaults.switchColors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = accent,
+    uncheckedThumbColor = Color.White,
+    uncheckedTrackColor = Track,
+)
+
+/**
+ * 裸开关的统一封装：尺寸/行为与 COUI Switch 原样，仅颜色走 [jSwitchColors]。
+ * [accent] 默认主题强调色；仅危险语义开关（如终端 root）显式传 Danger 保留红，
+ * 其余 JSwitch 一律不传、保持主题绿唯一口径。
+ */
+@Composable
+fun JSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    accent: Color = Accent,
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        colors = jSwitchColors(accent),
+    )
+}
+
 @Composable
 fun JSwitchRow(
     title: String,
@@ -1057,12 +1094,7 @@ fun JSwitchRow(
         checked = checked,
         onCheckedChange = onChange,
         insideMargin = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp),
-        switchColors = SwitchDefaults.switchColors(
-            checkedThumbColor = Color.White,
-            checkedTrackColor = accent,
-            uncheckedThumbColor = Color.White,
-            uncheckedTrackColor = Track,
-        ),
+        switchColors = jSwitchColors(accent),
     )
 }
 
