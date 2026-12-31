@@ -268,7 +268,6 @@ internal fun Composer(
                             .padding(start = 6.dp, top = 2.dp)
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(ControlSoft, CircleShape)
                             .clickable { onAdd() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -285,7 +284,6 @@ internal fun Composer(
                                 .padding(start = 6.dp, top = 2.dp)
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(ControlSoft, CircleShape)
                                 .clickable { onVoice() },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -474,6 +472,8 @@ private fun BasicTextFieldLike(
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 光标竖杠 Accent 与选区水滴同色：水滴走 JiShuTheme 根部统一提供的
+    // LocalTextSelectionColors（全仓一份），这里只管竖杠。
     BasicTextField(
         value = value,
         onValueChange = onChange,

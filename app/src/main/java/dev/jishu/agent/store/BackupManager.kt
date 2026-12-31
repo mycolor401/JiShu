@@ -44,7 +44,11 @@ object BackupManager {
         val profiles = JSONArray()
         // 备份导出必须写明文 apiKey：Keystore 密钥不能跨设备/跨恢复，导出密文等于丢 key。
         // 代价是备份文件本身含明文密钥，属于「用户自己有权知道」的取舍，UI 导出时已提示妥善保管。
-        prefs.profiles.forEach { profiles.put(it.toJson(sealKey = false)) }
+        // 例外是 ChatGPT 订阅档案：OAuth token 绝不进备份（账号记录根本不在导出范围），
+        // apiKey 强制清空、账号引用由 toJson(sealKey=false) 剥掉，导入后重新登录即可。
+        prefs.profiles.forEach {
+            profiles.put((if (it.isChatGpt) it.copy(apiKey = "") else it).toJson(sealKey = false))
+        }
         val root = JSONObject().apply {
             put("version", VERSION)
             put("app", "jishu")

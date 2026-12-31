@@ -100,7 +100,17 @@ data class ModelProfile(
      * 另一个名字，由 [resolveSessionProfile] 用 copy(model=) 覆盖。
      */
     val models: List<String> = emptyList(),
+    /**
+     * 鉴权方式：apikey=填 [apiKey]（默认）；chatgpt=Sign in with ChatGPT 订阅登录，
+     * 请求时用 OAuth access token 当 Bearer（见 core/ChatGptAuth.kt），[apiKey] 恒为空。
+     * 订阅档案的 baseUrl/apiType 固定为官方 https://api.openai.com/v1 + responses。
+     */
+    val authType: String = "apikey",
+    /** authType=chatgpt 时指向的账号记录 id（ChatGptAuth.Account.id）。token 本身绝不进档案。 */
+    val chatGptAccountId: String = "",
 ) {
+    /** 是否走 ChatGPT 订阅登录通道。 */
+    val isChatGpt: Boolean get() = authType == "chatgpt"
     /** 档案是否填了足够算成本的单价（任一为 0 都算不出完整成本）。 */
     val hasPricing: Boolean get() = priceIn > 0.0 || priceOut > 0.0
 
@@ -147,6 +157,11 @@ data class ModelProfile(
         put("balancePath", balancePath)
         put("balanceUnit", balanceUnit)
         put("models", JSONArray(models))
+        put("authType", authType)
+        // 备份导出（sealKey=false）不带账号引用：OAuth token 从不进备份，
+        // 换机后账号记录不存在，留着悬空 id 只会让档案指向一个不存在的账号。
+        // authType 保留，导入后界面提示重新登录即可。
+        put("chatGptAccountId", if (sealKey) chatGptAccountId else "")
     }
 
     companion object {
@@ -181,6 +196,9 @@ data class ModelProfile(
                 val arr = o.optJSONArray("models") ?: JSONArray()
                 (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf { s -> s.isNotEmpty() } }
             }.getOrDefault(emptyList()).distinct(),
+            // 缺字段（旧档案）= apikey；未知值也回落 apikey，不让手改的备份把档案带进死胡同
+            authType = o.optString("authType").takeIf { it == "chatgpt" } ?: "apikey",
+            chatGptAccountId = o.optString("chatGptAccountId"),
         )
 
         fun listFromJson(raw: String): List<ModelProfile> = runCatching {

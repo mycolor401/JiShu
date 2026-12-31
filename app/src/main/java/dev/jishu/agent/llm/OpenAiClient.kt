@@ -36,6 +36,70 @@ import java.util.concurrent.TimeUnit
  */
 internal fun JSONObject.safeStr(key: String): String = if (isNull(key)) "" else optString(key)
 
+/** 订阅通道里全部本地工具所在的 namespace 名（官方要求 function 工具分组进 namespace）。 */
+internal const val CHATGPT_TOOL_NAMESPACE = "jishu"
+
+/**
+ * 订阅通道结构化错误码 → 用户能照着做的文案（官方 Errors and recovery 表）。
+ * 返回 null 表示不是已知的订阅错误码，调用方回落到通用文案。
+ */
+internal fun subscriptionErrorMessage(code: String, serverMessage: String = ""): String? = when (code) {
+    "subscription_sharing_usage_limit_exceeded" ->
+        "ChatGPT 套餐用量已达上限（可能是套餐额度，也可能是机枢这个应用的限额）。" +
+            "请到 ChatGPT 设置 → Usage 查看用量与限额，恢复后再继续；也可以先切到其他模型档案。"
+    "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable" ->
+        "ChatGPT 套餐用量暂时无法校验，登录凭据已保留，请稍后再试。"
+    "subscription_sharing_user_not_eligible" ->
+        "当前 ChatGPT 账号/工作区不能用套餐额度跑机枢（资格或策略限制），重试和重新登录都解决不了，" +
+            "请换一个账号，或改用自己的 API Key 档案。"
+    "subscription_sharing_unsupported_capability" ->
+        "这次请求里有订阅通道不支持的内容或工具，已停止发送" +
+            (if (serverMessage.isNotBlank()) "（服务端说明：$serverMessage）" else "") +
+            "。可以换个说法重试，或切到 API Key 档案。"
+    "subscription_sharing_route_not_supported" ->
+        "订阅通道不支持这个请求路径，请确认机枢已更新到最新版；仍不行请切到 API Key 档案。"
+    "subscription_sharing_invalid_user" ->
+        "ChatGPT 登录状态校验失败，请到 设置 → 我的模型 重新登录。"
+    "chatpass_v2_scope_not_authorized", "chatpass_v2_invalid_authorization_context" ->
+        "这个账号的授权不包含套餐额度使用权限，请到 设置 → 我的模型 点「启用套餐额度」重新授权。"
+    else -> null
+}
+
+/** 订阅错误里重试同一请求毫无意义的（用量/资格/能力/路径），建连重试要跳过。 */
+internal fun isNonRetryableSubscriptionError(errBody: String): Boolean =
+    listOf(
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_user_not_eligible",
+        "subscription_sharing_unsupported_capability",
+        "subscription_sharing_route_not_supported",
+        "chatpass_v2_scope_not_authorized",
+        "chatpass_v2_invalid_authorization_context",
+    ).any { errBody.contains(it) }
+
+/**
+ * 订阅通道 HTTP 错误文案。先按结构化 error.code 映射；没有 code 时按官方
+ * direct-admission 状态表（401/403/503，body 可能只是 {"detail":...}）给提示。
+ */
+internal fun subscriptionHttpError(code: Int, body: String): String {
+    val errCode = runCatching {
+        JSONObject(body).optJSONObject("error")?.safeStr("code") ?: ""
+    }.getOrDefault("")
+    val serverMsg = runCatching {
+        JSONObject(body).optJSONObject("error")?.safeStr("message")
+            ?: JSONObject(body).safeStr("detail")
+    }.getOrDefault("")
+    subscriptionErrorMessage(errCode, serverMsg)?.let { return it }
+    return when (code) {
+        401 -> "ChatGPT 登录未被接受（401），请到 设置 → 我的模型 检查账号并重新登录"
+        403 -> "ChatGPT 套餐通道拒绝了这次请求（403，可能是地区或策略限制）" +
+            if (serverMsg.isNotBlank()) "：$serverMsg" else ""
+        429 -> "请求过于频繁（429），请稍后再试"
+        503 -> "ChatGPT 套餐通道暂时不可用（503），登录凭据已保留，请稍后重试"
+        in 500..599 -> "服务端错误（$code），请稍后重试"
+        else -> "HTTP $code：" + body.take(500)
+    }
+}
+
 sealed class StreamEvent {
     data class Delta(val text: String) : StreamEvent()
     data class Reasoning(val text: String) : StreamEvent()
@@ -121,13 +185,67 @@ class OpenAiClient(private val prefs: Prefs) {
                 // 有上限地读（见 BodyLimit）：这一条走的是配置里的 baseUrl，同样不该无限读
                 val text = dev.jishu.agent.core.BodyLimit.readResponse(r).text
                 if (!r.isSuccessful) throw IllegalStateException("HTTP ${r.code}：${text.take(200)}")
-                val arr = JSONObject(text).optJSONArray("data") ?: JSONArray()
-                (0 until arr.length()).mapNotNull { i ->
-                    arr.optJSONObject(i)?.safeStr("id")?.takeIf { it.isNotBlank() }
-                }.distinct().sorted()
+                parseModelIds(text)
             }
         }
     }
+
+    /**
+     * 解析模型清单响应，两种形状都认：
+     * - 标准 OpenAI：data[].id
+     * - ChatGPT 订阅通道：models[].slug（只留 visibility=list，保服务端顺序，见官方文档）
+     */
+    private fun parseModelIds(text: String): List<String> {
+        val root = JSONObject(text)
+        root.optJSONArray("models")?.let { arr ->
+            return (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                if (o.safeStr("visibility").let { it.isNotBlank() && it != "list" }) null
+                else o.safeStr("slug").takeIf { it.isNotBlank() }
+            }.distinct()
+        }
+        val arr = root.optJSONArray("data") ?: JSONArray()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.safeStr("id")?.takeIf { it.isNotBlank() }
+        }.distinct().sorted()
+    }
+
+    /** ChatGPT 订阅账号可用模型（slug to 展示名）。401 时强制刷新 token 再试一次。 */
+    suspend fun fetchChatGptModels(accountId: String): Result<List<Pair<String, String>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                var token = dev.jishu.agent.core.ChatGptAuth.accessToken(prefs, accountId)
+                var retried = false
+                var result: List<Pair<String, String>>? = null
+                while (result == null) {
+                    val req = Request.Builder()
+                        .url(dev.jishu.agent.core.ChatGptAuth.RESOURCE + "/models")
+                        .addHeader("Authorization", "Bearer $token")
+                        .get().build()
+                    val (code, text) = http.newCall(req).execute().use { r ->
+                        r.code to dev.jishu.agent.core.BodyLimit.readResponse(r).text
+                    }
+                    if (code == 401 && !retried) {
+                        retried = true
+                        token = dev.jishu.agent.core.ChatGptAuth.accessToken(
+                            prefs, accountId, forceRefresh = true,
+                        )
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw IllegalStateException(subscriptionHttpError(code, text))
+                    }
+                    val arr = JSONObject(text).optJSONArray("models") ?: JSONArray()
+                    result = (0 until arr.length()).mapNotNull { i ->
+                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                        if (o.safeStr("visibility").let { it.isNotBlank() && it != "list" }) null
+                        else o.safeStr("slug").takeIf { it.isNotBlank() }
+                            ?.let { it to o.safeStr("display_name").ifBlank { it } }
+                    }.distinctBy { it.first }
+                }
+                result ?: emptyList()
+            }
+        }
 
     /**
      * @param profile 本次请求使用的模型档案。传 null 时用全局当前生效档案；
@@ -149,9 +267,11 @@ class OpenAiClient(private val prefs: Prefs) {
         // 这样抽水协程跑在 IO 线程上，主线程再卡也能把增量搬进无限队列；
         // 排在 flowOn 之后抽水协程跟收集者在主线程，主线程卡住照样丢。
         // 队列总量以一轮回答长度为界（Finished 本就含全文），不会无界膨胀。
-        return when (prof.apiType) {
-            "anthropic" -> streamAnthropic(prof, messages, tools, onDegrade)
-            "responses" -> streamResponses(prof, messages, tools, onDegrade)
+        return when {
+            // 订阅档案恒走 Responses + 官方端点，apiType 不参与分流（防手改档案把 token 带偏）
+            prof.isChatGpt -> streamResponses(prof, messages, tools, onDegrade)
+            prof.apiType == "anthropic" -> streamAnthropic(prof, messages, tools, onDegrade)
+            prof.apiType == "responses" -> streamResponses(prof, messages, tools, onDegrade)
             else -> streamOpenAi(prof, messages, tools, onDegrade)
         }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
     }
@@ -671,6 +791,19 @@ class OpenAiClient(private val prefs: Prefs) {
         var thinkLevel = prefs.thinkingLevel
         // 「关」档能不能真的发 none：被拒过一次后这个档案的关档就不发 none 了。
         val allowNone = Thinking.profileKey(prof.baseUrl, prof.model) !in prefs.thinkOffUnsupportedProfiles
+        // ChatGPT 订阅通道：Bearer 用 OAuth access token，端点恒为官方 api.openai.com，
+        // 请求体按官方 Preview limitations 收敛（store:false、抑制不支持字段、工具进 namespace）。
+        val subscription = prof.isChatGpt
+        var bearer = prof.apiKey
+        if (subscription) {
+            bearer = try {
+                dev.jishu.agent.core.ChatGptAuth.accessToken(prefs, prof.chatGptAccountId)
+            } catch (e: dev.jishu.agent.core.ChatGptAuth.AuthException) {
+                trySend(StreamEvent.Failure(e.message ?: "ChatGPT 登录不可用"))
+                close()
+                return@callbackFlow
+            }
+        }
         fun buildReq(strict: Boolean, withThinking: Boolean = true): Request {
         val clean = if (strict) dev.jishu.agent.core.degradedHistory(messages)
                     else dev.jishu.agent.core.sanitizeHistory(messages)
@@ -693,11 +826,15 @@ class OpenAiClient(private val prefs: Prefs) {
                     } else {
                         if (m.content.isNotBlank()) input.put(JSONObject().put("role", "assistant").put("content", m.content))
                         m.toolCalls.forEach { tc ->
-                            input.put(JSONObject()
+                            val item = JSONObject()
                                 .put("type", "function_call")
                                 .put("call_id", tc.id)
                                 .put("name", tc.name)
-                                .put("arguments", tc.arguments.ifBlank { "{}" }))
+                                .put("arguments", tc.arguments.ifBlank { "{}" })
+                            // 订阅通道的工具都在 namespace 里，回放历史调用要带上 namespace，
+                            // 否则服务端对不上工具定义
+                            if (subscription) item.put("namespace", CHATGPT_TOOL_NAMESPACE)
+                            input.put(item)
                         }
                     }
                 }
@@ -712,12 +849,18 @@ class OpenAiClient(private val prefs: Prefs) {
         val body = JSONObject().apply {
             put("model", prof.model)
             put("stream", true)
-            // Responses API 的输出上限字段名不同：max_output_tokens（不是 max_tokens）
-            if (prof.resolvedMaxOutput > 0) put("max_output_tokens", prof.resolvedMaxOutput)
+            if (subscription) {
+                // 官方要求订阅通道每请求 store:false + stream:true；
+                // max_output_tokens 在不支持字段清单里，档案里填了也必须抑制
+                put("store", false)
+            } else if (prof.resolvedMaxOutput > 0) {
+                // Responses API 的输出上限字段名不同：max_output_tokens（不是 max_tokens）
+                put("max_output_tokens", prof.resolvedMaxOutput)
+            }
             if (instructions.isNotEmpty()) put("instructions", instructions.toString())
             put("input", input)
             if (tools.isNotEmpty()) {
-                put("tools", JSONArray().apply {
+                val fnTools = JSONArray().apply {
                     tools.forEach { t ->
                         put(JSONObject().apply {
                             put("type", "function")
@@ -726,7 +869,19 @@ class OpenAiClient(private val prefs: Prefs) {
                             put("parameters", t.schema)
                         })
                     }
-                })
+                }
+                if (subscription) {
+                    // 官方要求 function/custom 工具分组进 namespace（或 additional_tools input），
+                    // 顶层裸 function 工具在订阅通道会被拒。全部本地工具进一个 namespace。
+                    put("tools", JSONArray().put(JSONObject().apply {
+                        put("type", "namespace")
+                        put("name", CHATGPT_TOOL_NAMESPACE)
+                        put("description", "机枢的本地工具：文件、Shell、网络与设备操作")
+                        put("tools", fnTools)
+                    }))
+                } else {
+                    put("tools", fnTools)
+                }
             }
             // 思考等级：Responses 用 reasoning.effort，none 即显式关闭
             Thinking.applyResponses(
@@ -738,8 +893,12 @@ class OpenAiClient(private val prefs: Prefs) {
         }
 
         return Request.Builder()
-            .url(responsesEndpoint(prof.baseUrl))
-            .addHeader("Authorization", "Bearer ${prof.apiKey}")
+            // 订阅通道端点写死官方地址：access token 绝不能被档案里的 baseUrl 带到别的主机
+            .url(
+                if (subscription) dev.jishu.agent.core.ChatGptAuth.RESOURCE + "/responses"
+                else responsesEndpoint(prof.baseUrl)
+            )
+            .addHeader("Authorization", "Bearer $bearer")
             .addHeader("Content-Type", "application/json")
             .addHeader("Accept", "text/event-stream")
             .post(body.toString().toRequestBody("application/json".toMediaType()))
@@ -792,6 +951,17 @@ class OpenAiClient(private val prefs: Prefs) {
             },
             rebuildOn400 = { buildReq(true, withThinking = !thinkStripped) },
             onDegrade = onDegrade,
+            subscription = subscription,
+            // 401 只刷新一次再重试：token 可能刚被撤销/提前失效，刷新成功说明会话还活着；
+            // 刷新也失败就把原因（需重新登录）直接报给用户，不循环
+            rebuildOn401 = if (!subscription) null else {
+                {
+                    bearer = dev.jishu.agent.core.ChatGptAuth.accessToken(
+                        prefs, prof.chatGptAccountId, forceRefresh = true,
+                    )
+                    buildReq(false, withThinking = !thinkStripped)
+                }
+            },
         )
         val streamResp = conn.response
         if (streamResp == null) {
@@ -843,7 +1013,11 @@ class OpenAiClient(private val prefs: Prefs) {
                             val key = item.safeStr("id").ifBlank { obj.safeStr("output_index") }
                             val acc = toolAcc.getOrPut(key) { Acc() }
                             item.safeStr("call_id").takeIf { it.isNotBlank() }?.let { acc.id = it }
-                            item.safeStr("name").takeIf { it.isNotBlank() }?.let { acc.name = it }
+                            // namespace 工具的回包 name 应为裸名 + namespace 字段；
+                            // 万一服务端给的是 namespace__name 拼法，剥掉前缀对齐本地工具名
+                            item.safeStr("name").takeIf { it.isNotBlank() }?.let {
+                                acc.name = it.removePrefix(CHATGPT_TOOL_NAMESPACE + "__")
+                            }
                         }
                     }
                     "response.function_call_arguments.delta" -> {
@@ -862,10 +1036,14 @@ class OpenAiClient(private val prefs: Prefs) {
                         }
                     }
                     "response.failed", "error" -> {
-                        val msg = obj.optJSONObject("response")?.optJSONObject("error")?.safeStr("message")
-                            ?: obj.optJSONObject("error")?.safeStr("message")
-                            ?: obj.safeStr("message")
-                        trySend(StreamEvent.Failure("Responses 错误：${msg.ifBlank { payload }}"))
+                        val errObj = obj.optJSONObject("response")?.optJSONObject("error")
+                            ?: obj.optJSONObject("error")
+                        val msg = errObj?.safeStr("message") ?: obj.safeStr("message")
+                        // 订阅用量错误可能在流已开始后以 response.failed 到达（官方文档），按 code 映射
+                        val mapped = if (subscription) {
+                            subscriptionErrorMessage(errObj?.safeStr("code") ?: "", msg)
+                        } else null
+                        trySend(StreamEvent.Failure(mapped ?: "Responses 错误：${msg.ifBlank { payload }}"))
                     }
                 }
             }
@@ -958,12 +1136,17 @@ class OpenAiClient(private val prefs: Prefs) {
          * 就是「切回低档也没反应」的根源。
          */
         rebuildThinking: ((String) -> Request?)? = null,
+        /** ChatGPT 订阅通道：错误文案走订阅映射，且用量/资格类错误不盲重试。 */
+        subscription: Boolean = false,
+        /** 401 时刷新凭据重建请求（只试一次）。抛 AuthException 时其 message 直接作为失败原因。 */
+        rebuildOn401: (suspend () -> Request?)? = null,
     ): Conn {
         var attempt = 0
         var curReq = req
         var healed = false
         var thinkStripped = false
         var thinkRetried = false
+        var authRetried = false
         while (true) {
             val call = http.newCall(curReq)
             onCall(call)
@@ -975,7 +1158,24 @@ class OpenAiClient(private val prefs: Prefs) {
                 val errBody = runCatching { dev.jishu.agent.core.BodyLimit.readResponse(r).text }.getOrDefault("")
                 val retryAfter = r.header("Retry-After")?.trim()?.toLongOrNull()
                 r.close()
-                val error = friendlyHttpError(code, errBody)
+                val error = if (subscription) subscriptionHttpError(code, errBody)
+                            else friendlyHttpError(code, errBody)
+                // 401 刷新一次：订阅 token 可能提前失效。刷新失败（需重新登录）直接报原因。
+                if (code == 401 && !authRetried && rebuildOn401 != null) {
+                    authRetried = true
+                    val alt = try {
+                        rebuildOn401()
+                    } catch (e: dev.jishu.agent.core.ChatGptAuth.AuthException) {
+                        return Conn(null, e.message ?: error)
+                    }
+                    if (alt != null) {
+                        onRetryHint("ChatGPT 登录已刷新，正在重试")
+                        curReq = alt
+                        continue
+                    }
+                }
+                // 订阅用量/资格/能力类错误：官方要求停，不要先走 400 自愈降级再报错
+                if (subscription && isNonRetryableSubscriptionError(errBody)) return Conn(null, error)
                 // 400 第零级：先问「能不能换个方式继续思考」。
                 // 档位值非法 / 不许关闭，这两种都能救回来，且不需要牺牲这个档案的思考能力。
                 if (code == 400 && !thinkRetried && rebuildThinking != null) {
@@ -1254,8 +1454,15 @@ class OpenAiClient(private val prefs: Prefs) {
         }
     }
 
-    /** 设置页的连通性自检：发一条极短的普通请求。 */
+    /** 设置页的连通性自检：发一条极短的普通请求。订阅档案改拉模型清单验证，不耗套餐推理额度。 */
     suspend fun testConnection(): String {
+        val prof = prefs.activeProfile
+        if (prof.isChatGpt) {
+            return fetchChatGptModels(prof.chatGptAccountId).fold(
+                onSuccess = { "连接成功（ChatGPT 订阅可用，${it.size} 个模型）" },
+                onFailure = { "失败：${it.message}" },
+            )
+        }
         val body = JSONObject().apply {
             put("model", prefs.model)
             put("messages", JSONArray().apply {

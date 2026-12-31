@@ -823,7 +823,10 @@ private fun ModelSettingsSection(
                                 Spacer(Modifier.width(6.dp))
                                 JStatusChip("图片", JChipKind.Neutral)
                             }
-                            if (prof.apiKey.isBlank()) {
+                            if (prof.isChatGpt) {
+                                Spacer(Modifier.width(6.dp))
+                                JStatusChip("ChatGPT 订阅", JChipKind.Neutral)
+                            } else if (prof.apiKey.isBlank()) {
                                 Spacer(Modifier.width(6.dp))
                                 JStatusChip("缺密钥", JChipKind.Danger)
                             }
@@ -879,7 +882,12 @@ private fun ModelSettingsSection(
                 modifier = Modifier.padding(start = 10.dp).weight(1f),
             )
         }
-        JHint("测试会真的发一次最小请求，消耗几分钱 token。")
+        JHint("测试会真的发一次最小请求，消耗几分钱 token。ChatGPT 订阅档案改拉模型清单验证，不耗套餐额度。")
+    }
+    JGroupLabel("ChatGPT 订阅")
+    ChatGptCard(app) {
+        app.settingsHost.reloadModels()
+        activeId = p.activeProfileId
     }
     JGroupLabel("思考等级")
     JCard {
@@ -2218,12 +2226,15 @@ private fun ModelEditorPage(
                 onSave(
                     initial.copy(
                         name = name.trim().ifBlank { "未命名模型" },
-                        baseUrl = baseUrl.trim(),
-                        apiKey = apiKey.trim(),
+                        // 订阅档案保存时强制官方端点（界面已隐藏这些字段，这里兜底防旧数据漂移）
+                        baseUrl = if (initial.isChatGpt) {
+                            dev.jishu.agent.core.ChatGptAuth.RESOURCE
+                        } else baseUrl.trim(),
+                        apiKey = if (initial.isChatGpt) "" else apiKey.trim(),
                         model = model.trim(),
                         vision = vision,
                         // 协议：以前这个弹窗没暴露它，anthropic / responses 只能靠导入备份用上
-                        apiType = apiType,
+                        apiType = if (initial.isChatGpt) "responses" else apiType,
                         // 留空/填 0 = 自动推断；填了值就收敛到合法区间。
                         // 用 parseCount 而不是 toIntOrNull：用户照提示填 128k / 1M / 20万 都要认。
                         contextWindow = parseCount(ctxWin)?.takeIf { it > 0 }?.coerceIn(8_000, 2_000_000) ?: 0,
@@ -2249,6 +2260,16 @@ private fun ModelEditorPage(
                 JField("名称", name, { name = it }, "DeepSeek 日常")
                 Spacer(Modifier.height(10.dp))
 
+                if (initial.isChatGpt) {
+                    // 订阅档案没有地址/协议/密钥可填：端点恒为官方 api.openai.com，
+                    // 鉴权用登录凭据。账号切换与登出在「我的模型」页的 ChatGPT 订阅卡里。
+                    JHint(
+                        "这是 ChatGPT 订阅档案：请求走官方接口并使用你的套餐额度，" +
+                            "不需要填 API 地址和 API Key。切换账号、重新登录或登出，" +
+                            "请回到「我的模型」页的「ChatGPT 订阅」分组操作；这里只能改名称、模型和参数。"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                } else {
                 // —— 厂商预设：点一下填好地址与协议，省得抄 URL ——
                 Row(
                     Modifier.fillMaxWidth(),
@@ -2348,6 +2369,7 @@ private fun ModelEditorPage(
 
                 JField("API Key", apiKey, { apiKey = it }, "sk-…", password = true)
                 Spacer(Modifier.height(10.dp))
+                }
                 JField("模型名", model, { model = it }, "deepseek-chat / gpt-4o / qwen-vl-max")
                 Spacer(Modifier.height(8.dp))
                 // 拿当前填的地址 + key 直接问端点要清单：能拉就点选，省得背模型名
@@ -2356,12 +2378,20 @@ private fun ModelEditorPage(
                         if (fetching) "获取中…" else "获取可用模型",
                         kind = JBtn.Secondary,
                         small = true,
-                        enabled = !fetching && baseUrl.isNotBlank() && apiKey.isNotBlank(),
+                        enabled = !fetching && (initial.isChatGpt ||
+                            (baseUrl.isNotBlank() && apiKey.isNotBlank())),
                     ) {
                         fetching = true
                         fetchErr = ""
                         scope.launch {
-                            val r = onFetchModels(baseUrl.trim(), apiKey.trim())
+                            // 订阅档案用登录凭据拉官方模型清单（slug），不走地址+key
+                            val r = if (initial.isChatGpt) {
+                                dev.jishu.agent.llm.OpenAiClient(app.prefs)
+                                    .fetchChatGptModels(initial.chatGptAccountId)
+                                    .map { list -> list.map { it.first } }
+                            } else {
+                                onFetchModels(baseUrl.trim(), apiKey.trim())
+                            }
                             fetching = false
                             r.onSuccess { list ->
                                 // 拉回来的清单存进 fetched（保存时写入档案的 models），不只是当下选一下：
@@ -2473,6 +2503,7 @@ private fun ModelEditorPage(
                 )
                 Spacer(Modifier.height(10.dp))
             }
+            if (!initial.isChatGpt) {
             Spacer(Modifier.height(8.dp))
             JCard {
                 JCardTitle("额度接口")
@@ -2486,6 +2517,7 @@ private fun ModelEditorPage(
                 JHint("积分/套餐站填这三项后，右侧面板「账户余量」实时显示额度；Key 沿用上面的 API Key。不填则按内置厂商识别。")
                 Spacer(Modifier.height(6.dp))
                 JHint("任意 OpenAI 兼容端点（DeepSeek / 通义 / Kimi / GLM / Ollama），需支持 function calling。")
+            }
             }
     }
 }
