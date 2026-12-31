@@ -458,7 +458,7 @@ object ChatGptAuth {
             }
         }
         try {
-            server.soTimeout = LOGIN_TIMEOUT_MS
+            server.soTimeout = LOGIN_TIMEOUT_MS.toInt()
             val redirectUri = "http://127.0.0.1:${server.localPort}$CALLBACK_PATH"
             val url = buildAuthorizeUrl(
                 clientId = existing?.clientId ?: DYNAMIC_CLIENT_ID,
@@ -798,6 +798,6 @@ object ChatGptAuth {
         }
     }
 
-    private const val LOGIN_TIMEOUT_MS = 300_000
+    private const val LOGIN_TIMEOUT_MS = 300_000L
     private const val REFRESH_SKEW_MS = 60_000L
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -2380,7 +2381,7 @@ private fun ModelEditorPage(
                                         }
                                     }
                                     if (v.signupUrl.isNotBlank()) {
-                                        // 入口文案全显不省略；热区靠 padding 撑到 ≥48dp 高
+                                        // 入口文案全显不省略；热区 heightIn(min=48dp) 钉死，字号缩放也不缩水
                                         Text(
                                             v.signupLabel,
                                             color = AccentDeep,
@@ -2391,7 +2392,9 @@ private fun ModelEditorPage(
                                             modifier = Modifier
                                                 .clip(scaledShape(8.dp))
                                                 .clickable { openExternalUrl(app.ctx, v.signupUrl) }
-                                                .padding(horizontal = 10.dp, vertical = 16.dp),
+                                                .heightIn(min = 48.dp)
+                                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                                .wrapContentHeight(Alignment.CenterVertically),
                                         )
                                     }
                                 }

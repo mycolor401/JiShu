@@ -223,13 +223,27 @@ class ApprovalState(
     ): ((Long, dev.jishu.agent.core.ApprovalDecision) -> Unit)? =
         synchronized(lock) { resolvers.remove(token) }
 
-    /** 关闭全部弹窗（仅全局动作，例如退出时兜底）。计时协程发现队列空会自停。 */
+    /**
+     * 关闭全部弹窗（仅全局动作，例如退出时兜底）。计时协程发现队列空会自停。
+     *
+     * 被清掉的每条都回填 TIMEOUT（走各自 onTimeout，与后台倒计时归零同口径）：
+     * 只摘队列不回填的话，对应引擎还卡在 await() 上干等——子引擎审批
+     * 尤其如此（发起方未必被取消）。resolver 不预先摘除，onTimeout 里
+     * consumeResolver 才能拿到子引擎回填口；回调后统一清残留。
+     */
     fun clear() {
-        synchronized(lock) {
+        val removed = synchronized(lock) {
+            val copy = queue.toList()
             queue.clear()
-            resolvers.clear()
+            copy
         }
         approvalPaused = false
+        try {
+            // 逐条 runCatching：一条回调抛异常不能中断其余回填（挂死复现）
+            removed.forEach { runCatching { it.onTimeout(it.req) } }
+        } finally {
+            synchronized(lock) { removed.forEach { resolvers.remove(it.req.token) } }
+        }
     }
 
     /**
@@ -239,10 +253,16 @@ class ApprovalState(
      * 清了那条它的引擎就只能干等到超时（看着像任务突然不动了）。
      */
     fun clearForSession(sessionId: Long) {
-        synchronized(lock) {
-            val hit = queue.filter { it.req.sessionId == sessionId }
-            hit.forEach { resolvers.remove(it.req.token) }
-            queue.removeAll(hit)
+        val hit = synchronized(lock) {
+            val matched = queue.filter { it.req.sessionId == sessionId }
+            queue.removeAll(matched)
+            matched
+        }
+        // 与 clear() 同口径回填 TIMEOUT：清会话不能让等待中的引擎挂死
+        try {
+            hit.forEach { runCatching { it.onTimeout(it.req) } }
+        } finally {
+            synchronized(lock) { hit.forEach { resolvers.remove(it.req.token) } }
         }
     }
 

@@ -50,7 +50,8 @@ class SysCtlTool : Tool {
         if (cmd.isEmpty()) throw ToolError("cmd 不能为空")
         val root = args.optBoolean("root", true)
         val timeout = args.optInt("timeout", 30).coerceIn(1, 300)
-        val verifyCmd = args.optString("verify_cmd").trim().ifBlank { inferVerify(cmd) }
+        val verifyCmd = args.optString("verify_cmd").trim()
+            .ifBlank { ToolRiskPolicy.inferVerifyCmd(cmd) }
         val expect = args.optString("expect").trim()
 
         val sb = StringBuilder()
@@ -90,15 +91,4 @@ class SysCtlTool : Tool {
         return@withContext sb.toString()
     }
 
-    /** 从写命令推断对应的读命令；识别不了返回空串（调用方据此跳过核验）。 */
-    private fun inferVerify(cmd: String): String {
-        val parts = cmd.trim().split(Regex("\\s+"))
-        return when {
-            parts.size >= 4 && parts[0] == "settings" && parts[1] == "put" ->
-                "settings get ${parts[2]} ${parts[3]}"
-            parts.size >= 3 && parts[0] == "setprop" ->
-                "getprop ${parts[1]}"
-            else -> ""
-        }
-    }
 }

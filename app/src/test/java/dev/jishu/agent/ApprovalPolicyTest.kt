@@ -482,4 +482,103 @@ class ApprovalPolicyTest {
             )
         )
     }
+
+    @Test
+    fun prefix_keywordWrapperAndDumpsysGranularity() {
+        assertEquals(
+            "sudo(-u root) + rm",
+            ApprovalPolicy.commandPrefix("sh", "sudo -u root rm /tmp/x"),
+        )
+        assertEquals(
+            "env(-u FOO) + ls",
+            ApprovalPolicy.commandPrefix("sh", "env -u FOO ls"),
+        )
+        assertEquals(
+            "xargs + rm",
+            ApprovalPolicy.commandPrefix("sh", "xargs -I {} rm {}"),
+        )
+        assertEquals(
+            "sh -c + ls",
+            ApprovalPolicy.commandPrefix("sh", "sh -lc ls"),
+        )
+        assertEquals("time + ls", ApprovalPolicy.commandPrefix("sh", "time ls"))
+        assertEquals("setsid + ls", ApprovalPolicy.commandPrefix("sh", "setsid ls"))
+        assertEquals(
+            "diff + ls",
+            ApprovalPolicy.commandPrefix("sh", "diff <(ls) x"),
+        )
+        // dumpsys 服务+子命令粒度：battery 授权不放行 deviceidle 写操作
+        assertEquals(
+            "dumpsys battery",
+            ApprovalPolicy.commandPrefix("sh", "dumpsys battery"),
+        )
+        assertEquals(
+            "dumpsys deviceidle whitelist",
+            ApprovalPolicy.commandPrefix("sh", "dumpsys deviceidle whitelist +com.x"),
+        )
+        assertEquals(
+            "dumpsys batterystats --reset",
+            ApprovalPolicy.commandPrefix("sh", "dumpsys batterystats --reset"),
+        )
+        // 关键字段：then 段内层计入，fi 段不计
+        assertEquals(
+            "if + true + then + ls",
+            ApprovalPolicy.commandPrefix("sh", "if true; then ls; fi"),
+        )
+    }
+
+    @Test
+    fun normalize_commentAndHeredoc() {
+        // 改注释不换 key；heredoc 正文不同换 key、正文换行不作分隔
+        assertEquals(
+            ApprovalPolicy.normalizeCommand("echo hi # one"),
+            ApprovalPolicy.normalizeCommand("echo hi # two"),
+        )
+        assertTrue(
+            ApprovalPolicy.normalizeCommand("cat <<EOF\na\nEOF") !=
+                ApprovalPolicy.normalizeCommand("cat <<EOF\nb\nEOF")
+        )
+        assertTrue(
+            ApprovalPolicy.normalizeCommand("echo \"a\\\" ; ls\"") !=
+                ApprovalPolicy.normalizeCommand("echo \"a\\\" ; rm\"")
+        )
+    }
+
+    @Test
+    fun sysCtlShadowField_changesGrant() {
+        // cmd 前缀批过之后，verify_cmd 换命令不能借道
+        val (approvedPrefix, _) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1", "", root = true,
+        )
+        val (shadowPrefix, shadowFull) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1", "pm uninstall com.example", root = true,
+        )
+        val pk = ApprovalPolicy.prefixKey("sys_ctl", Risk.HIGH, approvedPrefix!!)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sys_ctl", Risk.HIGH, 0, setOf(pk), noSession,
+                commandPrefix = shadowPrefix,
+                fullCommand = shadowFull,
+            )
+        )
+        // cmd 未闭合 heredoc 吞不掉 verify：verify 破坏性时无前缀
+        val (heredocPrefix, _) = ApprovalPolicy.sysCtlGrant(
+            "cat <<EOF\nhi", "reboot", root = true,
+        )
+        assertNull(heredocPrefix)
+        // 路径型包装头内层计入，不一词碰撞
+        assertEquals(
+            "/usr/bin/sudo + ls",
+            ApprovalPolicy.commandPrefix("sh", "/usr/bin/sudo ls"),
+        )
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "/usr/bin/sudo ls") !=
+                ApprovalPolicy.commandPrefix("sh", "/usr/bin/sudo pm uninstall com.x")
+        )
+        // 段头重定向剥掉看内层
+        assertEquals(
+            "ls",
+            ApprovalPolicy.commandPrefix("sh", ">/tmp/x ls"),
+        )
+    }
 }

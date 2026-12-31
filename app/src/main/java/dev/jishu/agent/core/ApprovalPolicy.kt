@@ -53,6 +53,10 @@ object ApprovalPolicy {
      * 不能因为规范化就互相命中。
      */
     fun normalizeCommand(command: String): String {
+        // 注释不是命令内容：改注释不重弹；heredoc 正文是数据内容，
+        // 以哈希附在末尾区分（正文不同 = 不同命令），正文换行不作分隔符。
+        val bodies = ArrayList<String>()
+        val stripped = CommandRiskPolicy.stripNonExecutable(command, bodies)
         val sb = StringBuilder()
         var quote: Char? = null
         var pendingSpace = false
@@ -61,13 +65,30 @@ object ApprovalPolicy {
             if (sb.isNotEmpty() && !sb.endsWith(' ')) sb.append(' ')
             pendingSpace = false
         }
-        while (i < command.length) {
-            val c = command[i]
+        while (i < stripped.length) {
+            val c = stripped[i]
             when {
-                quote != null -> {
+                quote == '\'' -> {
                     sb.append(c)
-                    if (c == quote && (i == 0 || command[i - 1] != '\\')) quote = null
+                    if (c == '\'') quote = null
                     i++
+                }
+                quote == '"' -> {
+                    // 双引号内反斜杠只转义 $ ` " \ 换行：\" 不闭合引号，
+                    // \\ 之后的 " 才闭合——旧实现只看前一字符会判反
+                    if (c == '\\' && i + 1 < stripped.length &&
+                        stripped[i + 1] in "$`\"\\\n"
+                    ) {
+                        sb.append(c).append(stripped[i + 1]); i += 2
+                    } else {
+                        sb.append(c)
+                        if (c == '"') quote = null
+                        i++
+                    }
+                }
+                c == '\\' && i + 1 < stripped.length -> {
+                    if (pendingSpace) space()
+                    sb.append(c).append(stripped[i + 1]); i += 2
                 }
                 c == '\'' || c == '"' -> {
                     if (pendingSpace) space()
@@ -87,10 +108,10 @@ object ApprovalPolicy {
                     pendingSpace = true
                     i++
                 }
-                c == '&' && command.getOrNull(i + 1) == '&' -> {
+                c == '&' && stripped.getOrNull(i + 1) == '&' -> {
                     space(); sb.append("&&"); pendingSpace = true; i += 2
                 }
-                c == '|' && command.getOrNull(i + 1) == '|' -> {
+                c == '|' && stripped.getOrNull(i + 1) == '|' -> {
                     space(); sb.append("||"); pendingSpace = true; i += 2
                 }
                 c == ';' || c == '|' -> {
@@ -99,7 +120,7 @@ object ApprovalPolicy {
                 c == '>' || c == '<' -> {
                     space()
                     sb.append(c)
-                    if (command.getOrNull(i + 1) == c) {
+                    if (stripped.getOrNull(i + 1) == c) {
                         sb.append(c); i++
                     }
                     pendingSpace = true
@@ -112,7 +133,11 @@ object ApprovalPolicy {
                 }
             }
         }
-        return sb.toString().trim().removeSuffix(";").trim()
+        var result = sb.toString().trim().removeSuffix(";").trim()
+        if (bodies.isNotEmpty()) {
+            result += " <<heredoc:" + bodies.joinToString(",") { "${it.length}:${commandHash(it)}" }
+        }
+        return result
     }
 
     /**
@@ -202,6 +227,34 @@ object ApprovalPolicy {
     }
 
     /**
+     * sys_ctl 授权粒度：cmd 与 verify_cmd **按字段分别**算前缀/破坏性再组合。
+     *
+     * 不能把两字段拼成一段文本再算：cmd 以未闭合 heredoc 或尾部续行结尾时，
+     * 拼在后面的 verify 行会被当正文/参数吞掉，影子字段借道复活。
+     * 任一字段真破坏性 → 前缀 null（只能单条记，单条键含两字段全文+root）。
+     * 返回 (前缀或 null, 单条匹配用的复合全文)。
+     */
+    fun sysCtlGrant(
+        cmd: String,
+        verifyCmd: String,
+        root: Boolean,
+    ): Pair<String?, String> {
+        val verify = verifyCmd.trim().ifBlank { ToolRiskPolicy.inferVerifyCmd(cmd) }
+        val full = ToolRiskPolicy.sysCtlApprovalCommand(cmd, verifyCmd, root)
+        val destructive = CommandRiskPolicy.isTrulyDestructive(cmd) ||
+            (verify.isNotBlank() && CommandRiskPolicy.isTrulyDestructive(verify))
+        if (destructive) return null to full
+        val cmdPrefix = commandPrefix("sys_ctl", cmd) ?: return null to full
+        val verifyPrefix = if (verify.isBlank()) {
+            "noverify"
+        } else {
+            commandPrefix("sys_ctl", verify) ?: return null to full
+        }
+        val rootMark = if (root) "env:JISHU_ROOT" else "env:JISHU_NOROOT"
+        return "$rootMark + $cmdPrefix + verify:$verifyPrefix" to full
+    }
+
+    /**
      * 单段命令的前缀。
      *
      * 收窄规则（审查必修，防一词前缀夹带）：
@@ -227,54 +280,55 @@ object ApprovalPolicy {
         }
         if (i >= tokens.size) return ""
         val envPart = if (envNames.isEmpty()) "" else "env:${envNames.joinToString(",")} + "
-        return envPart + tokensPrefix(tokens.drop(i))
+        return envPart + tokensPrefix(CommandRiskPolicy.stripLeadingRedirects(tokens.drop(i)))
     }
 
     private fun tokensPrefix(tokens: List<String>): String {
         if (tokens.isEmpty()) return ""
         val headToken = tokens[0]
-        // 路径型命令：全路径即身份，不与裸名同授权
-        if (headToken.contains('/')) return headToken
-        val head = headToken.lowercase()
+        val head = headToken.substringAfterLast('/').lowercase()
         val rest = tokens.drop(1)
-        return when (head) {
-            "sudo", "busybox", "nohup", "env", "command", "exec" -> {
-                val inner = rest.dropWhile { it.startsWith("-") || it.contains('=') }
-                if (inner.isEmpty()) "" else "$head + ${tokensPrefix(inner)}"
-            }
-            "su" -> {
-                val cIdx = rest.indexOf("-c")
-                if (cIdx >= 0 && cIdx + 1 < rest.size) {
-                    val inner = segmentPrefix(rest.drop(cIdx + 1).joinToString(" "))
-                    if (inner.isEmpty()) "" else "su -c + $inner"
+        // 路径型包装头（/usr/bin/sudo、bin/sh -c）先 unwrap 再记内层，
+        // 不能一词全路径放行任意内层；非包装的路径命令全路径即身份
+        if (headToken.contains('/') &&
+            CommandRiskPolicy.unwrapHead(tokens) == null
+        ) return headToken
+        // 关键字/包装头与破坏性判定共用 unwrapHead 一份口径：
+        // sudo -u root rm、env -u FOO ls、xargs -I {} rm、sh -lc '…'、
+        // time/setsid/then/do 包裹的内层都计入前缀，包装身份也区分。
+        CommandRiskPolicy.unwrapHead(tokens)?.let { u ->
+            if (u.innerShell != null) {
+                val inner = (CommandRiskPolicy.shellSegments(u.innerShell) +
+                    CommandRiskPolicy.substitutions(u.innerShell)
+                        .flatMap { CommandRiskPolicy.shellSegments(it) })
+                    .map { segmentPrefix(it) }
+                    .filter { it.isNotEmpty() }
+                val label = if (headToken.contains('/')) {
+                    headToken + u.label.removePrefix(head)
                 } else {
-                    // su / su root：切用户本身即意图，按目标用户区分
-                    "su ${rest.firstOrNull { !it.startsWith("-") } ?: "root"}"
+                    u.label
                 }
+                return if (inner.isEmpty()) "" else
+                    "$label + ${inner.joinToString(" + ")}"
             }
-            "sh", "bash", "zsh", "mksh", "ash" -> {
-                val cIdx = rest.indexOf("-c")
-                when {
-                    cIdx >= 0 && cIdx + 1 < rest.size -> {
-                        val inner = segmentPrefix(rest.drop(cIdx + 1).joinToString(" "))
-                        if (inner.isEmpty()) "" else "$head -c + $inner"
-                    }
-                    else -> {
-                        // sh script.sh：脚本名即身份，换脚本重新问
-                        val script = rest.firstOrNull { !it.startsWith("-") }
-                        if (script == null) "" else "$head $script"
-                    }
-                }
+            if (u.inner.isEmpty()) return ""
+            val innerPrefix = segmentPrefix(u.inner.joinToString(" "))
+            val label = if (headToken.contains('/')) {
+                headToken + u.label.removePrefix(head)
+            } else {
+                u.label
             }
-            "eval" -> {
-                if (rest.isEmpty()) "" else {
-                    val inner = segmentPrefix(rest.joinToString(" "))
-                    if (inner.isEmpty()) "" else "eval + $inner"
-                }
+            return if (innerPrefix.isEmpty()) "" else "$label + $innerPrefix"
+        }
+        return when (head) {
+            "su" -> {
+                // su / su root：切用户本身即意图，按目标用户区分
+                "su ${rest.firstOrNull { !it.startsWith("-") } ?: "root"}"
             }
-            "xargs" -> {
-                val inner = rest.dropWhile { it.startsWith("-") }
-                if (inner.isEmpty()) "" else "xargs + ${tokensPrefix(inner)}"
+            "sh", "bash", "zsh", "mksh", "ash", "dash", "ksh" -> {
+                // sh script.sh：脚本名即身份，换脚本重新问
+                val script = rest.firstOrNull { !it.startsWith("-") }
+                if (script == null) "" else "$head $script"
             }
             "find" -> {
                 val lower = rest.map { it.lowercase() }
@@ -288,11 +342,23 @@ object ApprovalPolicy {
                     else -> "find"
                 }
             }
-            "timeout", "stdbuf", "nice", "ionice" -> {
-                val inner = rest.dropWhile {
-                    it.startsWith("-") || it.all { ch -> ch.isDigit() || ch == '.' }
+            "dumpsys" -> {
+                // dumpsys 按服务+子命令记：dumpsys battery 的授权不能放行
+                // dumpsys deviceidle whitelist +pkg 这类写操作。
+                // 第三词只收纯词子命令（activities/whitelist…）或写标志
+                // （--reset），包名/数值等参数不计入。
+                val svc = rest.firstOrNull { !it.startsWith("-") }?.lowercase()
+                if (svc == null) {
+                    val first = rest.firstOrNull()?.lowercase()
+                    if (first == null) "dumpsys" else "dumpsys $first"
+                } else {
+                    val after = rest.drop(rest.indexOfFirst { !it.startsWith("-") } + 1)
+                    val sub = after.firstOrNull()?.lowercase()
+                    val takeSub = sub != null &&
+                        (sub.matches(Regex("[a-z][a-z0-9_-]*")) ||
+                            sub.startsWith("--"))
+                    if (takeSub) "dumpsys $svc $sub" else "dumpsys $svc"
                 }
-                if (inner.isEmpty()) "" else "$head + ${tokensPrefix(inner)}"
             }
             in SUBCOMMAND_HEADS -> {
                 val sub = subcommandOf(rest)

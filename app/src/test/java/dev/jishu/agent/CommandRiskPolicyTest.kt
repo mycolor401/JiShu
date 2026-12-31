@@ -110,4 +110,93 @@ class CommandRiskPolicyTest {
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("touch /sdcard/evil"))
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("pm clear com.example.app"))
     }
+
+    @Test
+    fun keywordAndWrapperHeads_areHigh() {
+        // 关键字段头
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("if true; then reboot; fi"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("while true; do reboot; done"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("{ reboot; }"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("! reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("(reboot)"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("case x in a) reboot;; esac"))
+        // 带值参数的包装头
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sudo -u root reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sudo -uroot reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("env -u FOO reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("env FOO=1 reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo x | xargs -I {} rm -rf /"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sh -lc reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("bash -c 'ls; reboot'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("time reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("time -p reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("setsid reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("timeout -s KILL 5 reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("stdbuf -oL reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("nice -n 10 reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("su root -c reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo x | xargs -0 rm -rf /"))
+        // 进程替换内层
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("diff <(reboot) x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat >(rm -rf /)"))
+        // 普通对应物仍 MEDIUM；command -v 只是查询
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("sudo -u root ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("time ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("command -v reboot"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("diff <(ls) x"))
+    }
+
+    @Test
+    fun commentsHeredocAndQuotes_notExecuted() {
+        // 注释/heredoc 正文里的危险词不执行，不误报
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo hi # rm -rf /"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("cat <<EOF\nrm -rf /\nEOF"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo 'rm -rf /'"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo \"a\\\"; reboot\""))
+        // 正文外的真命令照样命中；转义拼写的命令头也是真命令
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat <<EOF\nhi\nEOF\nreboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("r\\m -rf /"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("\"reboot\""))
+    }
+
+    @Test
+    fun criticalPathCoverage_expanded() {
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /product"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /apex/com.android.art"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /data/media/0"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /data/data"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cp x /product/etc/x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cp x /data/system/x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x > /apex/x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf //system/../system/bin"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("find /product -delete"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("rm -rf /data/local/tmp/x"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("cp x /sdcard/x"))
+    }
+
+    @Test
+    fun reviewBypassSamples_areHigh() {
+        // 引号 heredoc 定界符后真命令不被吞
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat <<'EOF'\nhello\nEOF\nreboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat <<EOF-1\nhi\nEOF-1\nreboot"))
+        // 双引号内 $() 后分隔符不被吞
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo \"$(ls)\"; reboot"))
+        // command 执行形不是查询
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("command reboot -v"))
+        // xargs 可选值选项、env 单横线、sudo --chdir
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo x | xargs -i reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("env - reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sudo --chdir /tmp reboot"))
+        // 段头重定向、chmod 组合选项、find 关键路径 -exec
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor(">/tmp/x reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("2>/dev/null reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -Rf 777 /system"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("find /system -exec rm {} +"))
+        // 反引号内嵌替换、算术移位不误认 heredoc
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo `echo $(reboot)`"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo $((1<<EOF))\nreboot\nEOF"))
+        // 引号内危险词不误报
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo 'mkfs'"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo '> /system/x'"))
+    }
 }

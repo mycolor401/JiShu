@@ -33,7 +33,7 @@ object OpenRouterAuth {
     const val AUTH_URL = "https://openrouter.ai/auth"
     const val KEYS_URL = "$BASE_URL/auth/keys"
     const val CALLBACK_PATH = "/auth/callback"
-    private const val LOGIN_TIMEOUT_MS = 300_000
+    private const val LOGIN_TIMEOUT_MS = 300_000L
 
     /** 登录失败时给用户看的一句话。message 必须能直接显示，不含 Key/code。 */
     class AuthException(message: String) : Exception(message)
@@ -70,7 +70,7 @@ object OpenRouterAuth {
             }
         }
         try {
-            server.soTimeout = LOGIN_TIMEOUT_MS
+            server.soTimeout = LOGIN_TIMEOUT_MS.toInt()
             val callbackUrl = "http://127.0.0.1:${server.localPort}$CALLBACK_PATH"
             val opened = openBrowser(
                 buildAuthorizeUrl(callbackUrl, ChatGptAuth.codeChallenge(verifier), state),

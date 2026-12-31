@@ -61,9 +61,14 @@ class ToolRiskPolicyTest {
         assertEquals(Risk.MEDIUM, ToolRiskPolicy.sysCtlRisk("settings get system brightness", ""))
         assertEquals(Risk.MEDIUM, ToolRiskPolicy.sysCtlRisk("getprop ro.build.id", ""))
         assertEquals(Risk.MEDIUM, ToolRiskPolicy.sysCtlRisk("pm list packages", ""))
-        // dumpsys 整家移出只读白名单（deviceidle whitelist/batterystats --reset 是写）
-        assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("dumpsys wifi", ""))
+        // dumpsys 按服务粒度：只读服务 MEDIUM，写子命令 HIGH
+        assertEquals(Risk.MEDIUM, ToolRiskPolicy.sysCtlRisk("dumpsys wifi", ""))
+        assertEquals(Risk.MEDIUM, ToolRiskPolicy.sysCtlRisk("dumpsys activity activities", ""))
+        assertEquals(Risk.MEDIUM, ToolRiskPolicy.sysCtlRisk("dumpsys package com.example.app", ""))
         assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("dumpsys deviceidle whitelist +com.x", ""))
+        assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("dumpsys batterystats --reset", ""))
+        assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("dumpsys activity set-inactive com.x true", ""))
+        assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("dumpsys unknownsvc", ""))
         // 写命令 HIGH；verify_cmd 藏写命令也 HIGH；复合命令不算只读
         assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("settings put system brightness 1", ""))
         assertEquals(Risk.HIGH, ToolRiskPolicy.sysCtlRisk("getprop x", "settings put system y 1"))
@@ -158,6 +163,29 @@ class ToolRiskPolicyTest {
         // 类别授权在列表里显示范围而不是原始 scope
         assertTrue(
             ApprovalPolicy.describeKey("ui_action#MEDIUM#scope:nav").contains("导航")
+        )
+    }
+
+    @Test
+    fun sysCtlApprovalCommand_includesVerifyAndRoot() {
+        // 影子字段：verify_cmd 换命令、root 翻转都必须换授权键
+        val base = ToolRiskPolicy.sysCtlApprovalCommand(
+            "settings put system x 1", "", root = true,
+        )
+        val shadow = ToolRiskPolicy.sysCtlApprovalCommand(
+            "settings put system x 1", "rm -rf /data/x", root = true,
+        )
+        val noRoot = ToolRiskPolicy.sysCtlApprovalCommand(
+            "settings put system x 1", "", root = false,
+        )
+        assertTrue(base != shadow)
+        assertTrue(base != noRoot)
+        // 推断的读回也进键：显式写同款 verify 与不写等价
+        assertEquals(
+            base,
+            ToolRiskPolicy.sysCtlApprovalCommand(
+                "settings put system x 1", "settings get system x", root = true,
+            ),
         )
     }
 }

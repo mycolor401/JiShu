@@ -215,4 +215,36 @@ class ApprovalStateTest {
         state.clearForSession(0L)
         assertNull(state.consumeResolver(10))
     }
+
+    @Test
+    fun clearResolvesTimeoutForAll() {
+        val expired = ArrayList<Long>()
+        state.show(req(1), 300) { expired += it.token }
+        state.show(
+            ApprovalRequest(
+                token = 2, toolName = "sh", risk = Risk.HIGH,
+                argsPreview = "x", sessionId = 7L,
+            ),
+            300,
+        ) { expired += it.token }
+        state.clear()
+        assertEquals(listOf(1L, 2L), expired)
+        assertEquals(0, state.pendingCount)
+    }
+
+    @Test
+    fun clearForSessionResolvesTimeoutOnlyThatSession() {
+        val expired = ArrayList<Long>()
+        state.show(req(1), 300) { expired += it.token }
+        state.show(
+            ApprovalRequest(
+                token = 2, toolName = "sh", risk = Risk.HIGH,
+                argsPreview = "x", sessionId = 7L,
+            ),
+            300,
+        ) { expired += it.token }
+        state.clearForSession(7L)
+        assertEquals(listOf(2L), expired)
+        assertEquals(1, state.pendingCount)
+    }
 }

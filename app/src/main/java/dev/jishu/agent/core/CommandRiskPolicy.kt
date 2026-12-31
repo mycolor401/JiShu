@@ -29,26 +29,69 @@ object CommandRiskPolicy {
     fun isTrulyDestructive(command: String): Boolean {
         val cmd = command.trim()
         if (cmd.isEmpty()) return false
+        // 注释/heredoc 正文不是执行内容，先剥掉再判（echo '# rm -rf /' 不误报，
+        // cat <<EOF 正文里的 rm 也不误报；真命令在正文外照样命中）
+        val exec = stripNonExecutable(cmd)
         // 无论出现在哪一段都算的模式
-        if (ANYWHERE_DESTRUCTIVE.any { it.containsMatchIn(cmd) }) return true
+        if (ANYWHERE_DESTRUCTIVE.any { it.containsMatchIn(maskQuoted(exec)) }) return true
         // 按段看命令头：段首词是破坏性动作才算，参数里出现同名词不算。
         // 命令替换 $()/反引号里的内层命令同样逐段看，夹带躲不过去。
-        val segments = shellSegments(cmd) +
-            substitutions(cmd).flatMap { shellSegments(it) }
+        val segments = shellSegments(exec) +
+            substitutions(exec).flatMap { shellSegments(it) }
         return segments.any { segmentDestructive(it) }
+    }
+
+    /**
+     * 把引号内内容掩成空格（保留长度）：ANYWHERE 正则只看引号外，
+     * `echo 'rm -rf /'` 不误报；引号内的真执行靠段头 unwrap
+     * （sh -c 'rm -rf /'）与 substitutions（echo $(rm -rf /)）命中。
+     */
+    private fun maskQuoted(cmd: String): String {
+        val out = StringBuilder(cmd.length)
+        var quote: Char? = null
+        var i = 0
+        while (i < cmd.length) {
+            val c = cmd[i]
+            when {
+                quote == '\'' -> {
+                    out.append(if (c == '\n') '\n' else ' ')
+                    if (c == '\'') quote = null
+                    i++
+                }
+                quote == '"' -> {
+                    if (c == '\\' && i + 1 < cmd.length && cmd[i + 1] in "$`\"\\\n") {
+                        out.append("  "); i += 2
+                    } else {
+                        out.append(if (c == '\n') '\n' else ' ')
+                        if (c == '"') quote = null
+                        i++
+                    }
+                }
+                c == '\\' && i + 1 < cmd.length -> {
+                    out.append(c).append(cmd[i + 1]); i += 2
+                }
+                c == '\'' || c == '"' -> {
+                    quote = c; out.append(' '); i++
+                }
+                else -> {
+                    out.append(c); i++
+                }
+            }
+        }
+        return out.toString()
     }
 
     private val ANYWHERE_DESTRUCTIVE = listOf(
         // rm 递归/强制删根、家目录、存储顶层、系统分区顶层（目标后跟空白/结尾/分隔符/通配）
         Regex(
             """\brm\s+(?:--?[a-zA-Z-]+\s+)*["']?(?:/\*?|~/?\*?|\$\{?HOME\}?/?\*?|""" +
-                """/(?:system|vendor|boot|dev|proc|sys|persist|sdcard|storage/emulated/0)/?\*?|""" +
-                """/data/(?:system|user|misc|app)/?\*?|/data/?\*?)["']?(\s|$|[;&|])""",
+                """/(?:system|system_ext|vendor|product|odm|oem|apex|boot|dev|proc|sys|persist|metadata|etc|sdcard|storage/emulated/0|mnt/sdcard)/?\*?|""" +
+                """/data/(?:system|user|user_de|misc|app|data|media)/?\*?|/data/?\*?)["']?(\s|$|[;&|])""",
             RegexOption.IGNORE_CASE,
         ),
         // 重定向写进系统分区/关键目录（cat x > /system/... 与 cp 同罪）
         Regex(
-            """>>?\s*["']?/(?:system|vendor|boot|persist|dev/block|data/system|data/misc)/""",
+            """>>?\s*["']?/(?:system|system_ext|vendor|product|odm|oem|apex|boot|persist|metadata|etc|dev/block|data/system|data/misc)/""",
             RegexOption.IGNORE_CASE,
         ),
         Regex("""\bmkfs(\.[a-z0-9]+)?\b""", RegexOption.IGNORE_CASE),
@@ -82,63 +125,346 @@ object CommandRiskPolicy {
     }
 
     /**
-     * 按 token 序列判破坏性。包装头（sudo/su -c/busybox/env/nohup/timeout…）
-     * 剥掉后对内层命令递归判定：`su -c reboot`、`busybox reboot` 与裸 reboot 同罪。
+     * 包装头剥离结果。[label] 给授权前缀区分身份（sudo -u root ≠ sudo）；
+     * [inner] 是内层命令 token；[innerShell] 非空时内层是一整段 shell 文本
+     * （sh -lc 'a; b'），要按段再判/再取前缀；[queryOnly] 是只查询不执行
+     * （command -v reboot），不算破坏性、授权也单独记。
+     */
+    data class Unwrapped(
+        val label: String,
+        val inner: List<String>,
+        val innerShell: String? = null,
+        val queryOnly: Boolean = false,
+    )
+
+    /**
+     * 段头判定：关键字与包装命令剥掉后看内层，破坏性判定与授权前缀共用。
+     *
+     * 覆盖面（复审 P0/P1 补齐）：
+     *  - 关键字：then/do/else/elif/if/while/until/!/{/coproc/case 模式头；
+     *  - 带值参数的包装：sudo -u root、env -u FOO、xargs -I {}、sh -lc、
+     *    timeout -s KILL 5、stdbuf -oL、nice -n 10、ionice -c 2 -n 0、
+     *    su/runuser/doas -u、exec -a name、flock -c、chroot dir、watch -n 1；
+     *  - 无值包装：time/setsid/nohup/busybox/command/eval。
+     * 识别不了内层时返回 inner 为空，调用方退回单条授权/不判破坏性，
+     * 绝不把包装头本身当一词前缀放行任意内层。
+     */
+    fun unwrapHead(tokens: List<String>): Unwrapped? {
+        if (tokens.isEmpty()) return null
+        val headToken = tokens[0]
+        val head = headToken.substringAfterLast('/').lowercase()
+        val rest = tokens.drop(1)
+        // case 模式头：`a) reboot` / `*) reboot`，模式本身不是命令
+        if (headToken.endsWith(")") && rest.isNotEmpty() &&
+            !headToken.contains('(')
+        ) {
+            return Unwrapped("case)", rest)
+        }
+        when (head) {
+            // 块尾关键字：本身无命令，内层为空（前缀过滤掉、破坏性为假）
+            "fi", "done", "esac", "}" -> return Unwrapped(head, emptyList())
+            // 条件/循环头：后面跟的是真执行的命令（if reboot; then …）
+            "then", "do", "else", "elif", "if", "while", "until", "!", "{", "coproc" ->
+                return Unwrapped(head, rest)
+            // for/select 头：后面是变量/词表不是命令，不剥（词表里的
+            // 命令替换由 substitutions 单独看）；前缀只记关键字本身
+            "for", "select" -> return null
+            "case" -> {
+                // case x in a) reboot：模式头在段中，模式后的才是命令
+                val pIdx = rest.indexOfFirst { it.endsWith(")") && !it.contains('(') }
+                return if (pIdx >= 0 && pIdx + 1 < rest.size) {
+                    Unwrapped("case", rest.drop(pIdx + 1))
+                } else {
+                    null
+                }
+            }
+        }
+        return when (head) {
+            "sudo", "doas" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('u', 'g', 'h', 'p', 'C', 'T', 'U', 'r', 't', 'D'),
+                    valueLong = setOf(
+                        "--user", "--group", "--host", "--prompt", "--close-from",
+                        "--command-timeout", "--other-user", "--role", "--type", "--chdir",
+                    ),
+                )
+                val user = optValue(opts, 'u', "--user")
+                Unwrapped(if (user != null) "$head(-u $user)" else head, inner)
+            }
+            "env" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('u', 'C', 'S'),
+                    valueLong = setOf("--unset", "--chdir", "--split-string"),
+                    stopAtAssign = true,
+                )
+                val split = optValue(opts, 'S', "--split-string")
+                val unset = opts.filter { it.first == "-u" || it.first == "--unset" }
+                    .map { it.second }
+                val label = when {
+                    split != null -> "env -S"
+                    unset.isNotEmpty() -> "env(-u ${unset.joinToString(",")})"
+                    else -> "env"
+                }
+                if (split != null) Unwrapped(label, shellTokens(split), innerShell = split)
+                else Unwrapped(label, inner)
+            }
+            "xargs" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('I', 'L', 'n', 'P', 's', 'd', 'a', 'E'),
+                    valueLong = setOf(
+                        "--replace", "--max-lines", "--max-args", "--max-procs",
+                        "--max-chars", "--delimiter", "--arg-file", "--eof",
+                    ),
+                )
+                // xargs 无命令时默认 echo
+                Unwrapped("xargs", inner.ifEmpty { listOf("echo") })
+            }
+            "sh", "bash", "zsh", "mksh", "ash", "dash", "ksh" -> {
+                val cIdx = rest.indexOfFirst { t ->
+                    t == "-c" || (t.startsWith("-") && !t.startsWith("--") &&
+                        t.length > 2 && t.drop(1).all { it.isLetter() } && 'c' in t)
+                }
+                when {
+                    cIdx >= 0 && cIdx + 1 < rest.size -> {
+                        val script = rest.drop(cIdx + 1).joinToString(" ")
+                        Unwrapped("$head -c", shellTokens(script), innerShell = script)
+                    }
+                    cIdx >= 0 -> Unwrapped("$head -c", emptyList())
+                    else -> null // sh script.sh：脚本名即身份，调用方按两词记
+                }
+            }
+            "su", "runuser" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('c', 's', 'g', 'G', 'u'),
+                    valueLong = setOf(
+                        "--command", "--shell", "--group", "--supp-group", "--user",
+                    ),
+                )
+                // su root -c reboot：目标用户在 -c 之前，选项解析会先停在
+                // 位置参数上，要在剩余 token 里再找 -c/--command
+                val cIdx = inner.indexOfFirst { it == "-c" || it == "--command" }
+                val cmd = optValue(opts, 'c', "--command")
+                    ?: if (cIdx >= 0 && cIdx + 1 < inner.size) {
+                        inner.drop(cIdx + 1).joinToString(" ")
+                    } else {
+                        null
+                    }
+                when {
+                    cmd != null ->
+                        Unwrapped("$head -c", shellTokens(cmd), innerShell = cmd)
+                    head == "runuser" && inner.isNotEmpty() -> {
+                        // runuser -u user -- cmd / runuser user cmd：跳过目标用户
+                        val user = optValue(opts, 'u', "--user")
+                        val body = if (user != null) inner else inner.drop(1)
+                        Unwrapped(
+                            if (user != null) "runuser(-u $user)" else "runuser",
+                            body,
+                        )
+                    }
+                    else -> null // su / su root：切用户本身即意图，调用方按用户记
+                }
+            }
+            "busybox", "nohup", "setsid", "time" -> {
+                val inner = rest.dropWhile { it.startsWith("-") }
+                Unwrapped(head, inner)
+            }
+            "command" -> {
+                // -v/-V 只在命令名之前的选项区算查询：command reboot -v
+                // 执行的是 reboot，-v 是它的参数，不能标 queryOnly
+                val opts = rest.takeWhile { it.startsWith("-") }
+                val query = opts.any { it == "-v" || it == "-V" }
+                val inner = rest.drop(opts.size)
+                Unwrapped(if (query) "command -v" else "command", inner, queryOnly = query)
+            }
+            "exec" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest, valueShort = setOf('a'), valueLong = emptySet(),
+                )
+                Unwrapped("exec", inner)
+            }
+            "eval" -> {
+                val script = rest.joinToString(" ")
+                Unwrapped("eval", shellTokens(script), innerShell = script)
+            }
+            "timeout" -> {
+                val (_, afterOpts) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('k', 's'),
+                    valueLong = setOf("--kill-after", "--signal"),
+                )
+                // 第一个位置参数是时长，之后才是命令
+                Unwrapped("timeout", afterOpts.drop(1))
+            }
+            "stdbuf" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest, valueShort = setOf('i', 'o', 'e'), valueLong = emptySet(),
+                )
+                Unwrapped("stdbuf", inner)
+            }
+            "nice" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('n'),
+                    valueLong = setOf("--adjustment"),
+                )
+                Unwrapped("nice", inner)
+            }
+            "ionice" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('c', 'n', 'p', 'P', 'u'),
+                    valueLong = setOf("--class", "--classdata", "--pid", "--pgid", "--uid"),
+                )
+                Unwrapped("ionice", inner)
+            }
+            "watch" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('n'),
+                    valueLong = setOf("--interval"),
+                )
+                Unwrapped("watch", inner)
+            }
+            "flock" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('c', 'w', 'E'),
+                    valueLong = setOf("--command", "--timeout", "--conflict-exit-code"),
+                )
+                val cmd = optValue(opts, 'c', "--command")
+                when {
+                    cmd != null -> Unwrapped("flock -c", shellTokens(cmd), innerShell = cmd)
+                    // flock <file|fd> <cmd…>：第一个位置参数是锁文件
+                    inner.size > 1 -> Unwrapped("flock", inner.drop(1))
+                    else -> Unwrapped("flock", emptyList())
+                }
+            }
+            "chroot" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = emptySet(),
+                    valueLong = setOf("--userspec", "--groups"),
+                )
+                // chroot <dir> <cmd…>
+                Unwrapped("chroot", inner.drop(1))
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * 解析包装命令的选项：返回 (选项名→值 列表, 剩余 token)。
+     * 带值选项三种写法都认：`-u root` / `-uroot` / `--user=root` / `--user root`；
+     * 组合短选项 `-nu root` 里 u 在末位带值、 `-nu root` 与 `-un` 区分开。
+     * `--` 之后全部是内层命令；[stopAtAssign] 时环境赋值也停（env FOO=1 cmd）。
+     */
+    private fun parseWrapperOpts(
+        rest: List<String>,
+        valueShort: Set<Char>,
+        valueLong: Set<String>,
+        stopAtAssign: Boolean = false,
+    ): Pair<List<Pair<String, String>>, List<String>> {
+        val opts = ArrayList<Pair<String, String>>()
+        var i = 0
+        while (i < rest.size) {
+            val t = rest[i]
+            when {
+                t == "--" -> return opts to rest.drop(i + 1)
+                t == "-" -> i++ // env - / sudo - ：单横线是选项不是命令
+                stopAtAssign && t.matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*""")) ->
+                    return opts to rest.drop(i)
+                t.startsWith("--") -> {
+                    val name = t.substringBefore('=')
+                    val inline = t.substringAfter('=', "")
+                    when {
+                        name in valueLong && inline.isNotEmpty() -> {
+                            opts += name to inline; i++
+                        }
+                        name in valueLong && i + 1 < rest.size -> {
+                            opts += name to rest[i + 1]; i += 2
+                        }
+                        else -> i++
+                    }
+                }
+                t.startsWith("-") && t.length > 1 && t[1].isLetterOrDigit() -> {
+                    // 组合短选项逐字扫：带值字母若不在末位，其后整串就是值
+                    var j = 1
+                    var consumedNext = false
+                    var stop = false
+                    while (j < t.length) {
+                        val ch = t[j]
+                        if (ch in valueShort) {
+                            val inline = t.substring(j + 1)
+                            if (inline.isNotEmpty()) {
+                                opts += "-$ch" to inline
+                            } else if (i + 1 < rest.size) {
+                                opts += "-$ch" to rest[i + 1]
+                                consumedNext = true
+                            }
+                            stop = true
+                            break
+                        }
+                        j++
+                    }
+                    i += if (consumedNext) 2 else 1
+                    if (!stop && j < t.length) break
+                }
+                else -> return opts to rest.drop(i)
+            }
+        }
+        return opts to emptyList()
+    }
+
+    private fun optValue(
+        opts: List<Pair<String, String>>,
+        short: Char,
+        long: String,
+    ): String? = opts.firstOrNull { it.first == "-$short" || it.first == long }?.second
+
+    /**
+     * 按 token 序列判破坏性。包装头/关键字经 [unwrapHead] 剥掉后对内层
+     * 递归判定：`sudo -u root reboot`、`then reboot`、`time reboot`、
+     * `setsid reboot`、`sh -lc reboot` 与裸 reboot 同罪。
      */
     private fun tokensDestructive(tokens: List<String>): Boolean {
         var i = 0
         // 环境赋值不改变命令本身的破坏性，跳过看命令头
         while (i < tokens.size && tokens[i].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) i++
         if (i >= tokens.size) return false
-        val headToken = tokens[i]
+        // 重定向写关键路径无论段头在哪都算（ls > /system/x、>"/system/x" reboot）
+        if (tokens.any { isCriticalRedirect(it) }) return true
+        val body = stripLeadingRedirects(tokens.drop(i))
+        if (body.isEmpty()) return false
+        unwrapHead(body)?.let { u ->
+            if (u.queryOnly) return false
+            return if (u.innerShell != null) {
+                shellSegments(u.innerShell).any { segmentDestructive(it) } ||
+                    substitutions(u.innerShell).any { sub ->
+                        shellSegments(sub).any { segmentDestructive(it) }
+                    }
+            } else {
+                u.inner.isNotEmpty() && tokensDestructive(u.inner)
+            }
+        }
+        val headToken = body[0]
         val head = headToken.substringAfterLast('/').lowercase()
-        val rest = tokens.drop(i + 1)
+        val rest = body.drop(1)
         val restLower = rest.map { it.lowercase() }
-        // 包装头：找到内层命令起点递归
-        when (head) {
-            "sudo", "busybox", "nohup", "env", "command", "exec" -> {
-                val inner = rest.dropWhile { it.startsWith("-") || it.contains('=') }
-                return inner.isNotEmpty() && tokensDestructive(inner)
+        if (head == "find") {
+            // find /system -delete、find . -exec rm -rf / {} ;
+            if ((restLower.contains("-delete") ||
+                    restLower.any { it == "-exec" || it == "-execdir" }) &&
+                restLower.any { isCriticalPath(it) || isRmCriticalTarget(it) }
+            ) return true
+            val eIdx = restLower.indexOfFirst { it == "-exec" || it == "-execdir" }
+            if (eIdx >= 0 && eIdx + 1 < rest.size) {
+                return tokensDestructive(rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" })
             }
-            "su" -> {
-                // su -c <cmd...> / su root -c <cmd>：-c 之后是内层命令
-                val cIdx = restLower.indexOf("-c")
-                if (cIdx >= 0 && cIdx + 1 < rest.size) {
-                    return tokensDestructive(shellTokens(rest.drop(cIdx + 1).joinToString(" ")))
-                }
-                return false
-            }
-            "timeout", "stdbuf", "nice", "ionice" -> {
-                // timeout 5 reboot / nice -n 10 reboot：跳过参数找内层命令头
-                val inner = rest.dropWhile {
-                    it.startsWith("-") || it.all { ch -> ch.isDigit() || ch == '.' }
-                }
-                return inner.isNotEmpty() && tokensDestructive(inner)
-            }
-            "sh", "bash", "zsh", "mksh", "ash" -> {
-                val cIdx = restLower.indexOf("-c")
-                if (cIdx >= 0 && cIdx + 1 < rest.size) {
-                    return tokensDestructive(shellTokens(rest.drop(cIdx + 1).joinToString(" ")))
-                }
-                return false
-            }
-            "eval" -> return rest.isNotEmpty() &&
-                tokensDestructive(shellTokens(rest.joinToString(" ")))
-            "xargs" -> {
-                val inner = rest.dropWhile { it.startsWith("-") }
-                return inner.isNotEmpty() && tokensDestructive(inner)
-            }
-            "find" -> {
-                // find /system -delete、find . -exec rm -rf / {} ;
-                if (restLower.contains("-delete") &&
-                    restLower.any { isCriticalPath(it) || it == "~" || it == "$" + "HOME" }
-                ) return true
-                val eIdx = restLower.indexOfFirst { it == "-exec" || it == "-execdir" }
-                if (eIdx >= 0 && eIdx + 1 < rest.size) {
-                    return tokensDestructive(rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" })
-                }
-                return false
-            }
+            return false
         }
         return when (head) {
             "reboot", "shutdown", "poweroff", "halt", "wipe", "passwd" -> true
@@ -175,68 +501,298 @@ object CommandRiskPolicy {
                     restLower.any { t -> SENSITIVE_SETTING_KEYS.any { t.contains(it) } }
             }
             "chmod", "chown" -> {
-                restLower.any { it == "-r" || it == "--recursive" } &&
-                    restLower.any { isCriticalPath(it) }
+                restLower.any {
+                    it == "--recursive" ||
+                        (it.startsWith("-") && !it.startsWith("--") &&
+                            it.drop(1).any { ch -> ch == 'r' || ch == 'R' })
+                } &&
+                    restLower.any { isCriticalPath(it) || isRmCriticalTarget(it) }
             }
             "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir", "dd" -> {
-                // 写进 /system /vendor /boot 等系统分区（含 ln -sf/touch/mkdir 单件）
+                // 写进系统分区/关键目录（含 ln -sf/touch/mkdir 单件）
                 restLower.any { isCriticalPath(it.removePrefix("of=")) }
             }
             else -> false
         }
     }
 
-    /** rm 目标是否落在真破坏性范围（顶层/家目录/系统路径）。 */
-    private fun isRmCriticalTarget(token: String): Boolean {
-        val t = token.trim('"', '\'').trimEnd('/')
-        if (t in setOf("", "/", "/*", "~", "$" + "HOME", "$" + "{HOME}",
-                "/sdcard", "/storage/emulated/0", "/data", "/system", "/vendor",
-                "/boot", "/dev", "/proc", "/sys", "/persist", "/data/system",
-                "/data/user", "/data/misc", "/data/app")
-        ) return true
-        return listOf("/system/", "/vendor/", "/boot/", "/persist/", "/dev/block/",
-            "/data/system/", "/data/misc/")
-            .any { t.startsWith(it) }
-    }
-
-    private fun isCriticalPath(token: String): Boolean {
-        val t = token.trim('"', '\'')
-        return t == "/" || t == "/*" ||
-            listOf("/system", "/vendor", "/boot", "/persist", "/dev/block")
-                .any { t == it || t.startsWith("$it/") }
+    /** token 是否为写关键路径的重定向（>/system/x、2>>/vendor/x 形）。 */
+    private fun isCriticalRedirect(token: String): Boolean {
+        val m = Regex("""^(?:\d*>>?|&>>?)(.+)$""").find(token) ?: return false
+        return isCriticalPath(m.groupValues[1])
     }
 
     /**
-     * 把复合命令按顶层分隔符（&& || ; | & 换行）切段，引号内的分隔符不切。
-     * 审批前缀授权与破坏性判定共用这一份切法，两处口径必须一致。
+     * 剥掉段头重定向：`>/tmp/x reboot`、`2>/dev/null reboot` 的命令头
+     * 是 reboot 不是重定向。分离形（`> /tmp/x reboot`）连目标一起剥。
+     */
+    fun stripLeadingRedirects(tokens: List<String>): List<String> {
+        var i = 0
+        while (i < tokens.size) {
+            val t = tokens[i]
+            when {
+                t.matches(Regex("""^(?:\d*>>?|&>>?|\d*<)$""")) -> i += 2
+                t.matches(Regex("""^(?:\d*>>?|&>>?|\d*<).+""")) -> i++
+                else -> return tokens.drop(i)
+            }
+        }
+        return emptyList()
+    }
+
+    /** 系统分区/关键目录根：写进去或递归删都算真破坏性。 */
+    private val CRITICAL_ROOTS = listOf(
+        "/system", "/system_ext", "/vendor", "/product", "/odm", "/oem",
+        "/apex", "/boot", "/persist", "/metadata", "/etc", "/dev/block",
+        "/data/system", "/data/misc",
+    )
+
+    /** rm 顶层目标：删掉等于删根/家目录/整存储/整数据区。 */
+    private val RM_TOP_TARGETS = setOf(
+        "", "/", "/*", "~", "~/*", "$" + "HOME", "$" + "{HOME}",
+        "$" + "HOME/*", "$" + "{HOME}/*",
+        "/sdcard", "/storage/emulated", "/storage/emulated/0",
+        "/mnt/sdcard", "/data", "/data/media", "/data/media/0",
+        "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
+        "/data/app", "/data/data", "/proc", "/sys", "/dev",
+    )
+
+    /**
+     * 路径词法规范化：去引号、合并重复斜杠、解 `.`/`..` 段、去尾斜杠。
+     * `/system/../system/bin`、`//system`、`/data/./system` 不能靠写法躲判定。
+     * 相对路径不解（工作目录未知），只处理绝对路径与 ~/ $HOME 前缀。
+     */
+    fun canonicalPath(token: String): String {
+        var t = token.trim().trim('"', '\'')
+        if (t.startsWith("$" + "{HOME}")) t = "~" + t.removePrefix("$" + "{HOME}")
+        if (t.startsWith("$" + "HOME")) t = "~" + t.removePrefix("$" + "HOME")
+        val absolute = t.startsWith("/")
+        val home = t == "~" || t.startsWith("~/")
+        if (!absolute && !home) return t.trimEnd('/').ifEmpty { t }
+        val parts = ArrayList<String>()
+        for (seg in t.split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (parts.isNotEmpty() && parts.last() != "~") {
+                    parts.removeAt(parts.lastIndex)
+                }
+                else -> parts += seg
+            }
+        }
+        val joined = parts.joinToString("/")
+        return when {
+            home -> if (joined == "~") "~" else joined
+            joined.isEmpty() -> "/"
+            else -> "/$joined"
+        }
+    }
+
+    /** rm 目标是否落在真破坏性范围（顶层/家目录/系统路径）。 */
+    private fun isRmCriticalTarget(token: String): Boolean {
+        val raw = token.trim('"', '\'')
+        // 通配顶层：/system/*、~/*、/data/* 删的是整个目录内容
+        val t = canonicalPath(raw.removeSuffix("/*").ifEmpty { "/" })
+        if (t in RM_TOP_TARGETS) return true
+        if (raw.trimEnd('/') in RM_TOP_TARGETS) return true
+        return CRITICAL_ROOTS.any { t == it || t.startsWith("$it/") }
+    }
+
+    private fun isCriticalPath(token: String): Boolean {
+        val t = canonicalPath(token.removeSuffix("/*"))
+        return t == "/" || CRITICAL_ROOTS.any { t == it || t.startsWith("$it/") }
+    }
+
+    /**
+     * 剥掉不执行的部分：注释与 heredoc 正文。
+     *
+     * 注释：引号外、词首位置的 `#` 到行尾（`echo a#b` 不是注释）。
+     * heredoc：`<<EOF`/`<<-EOF`/`<<'EOF'` 之后到定界行之间的正文是数据
+     * 不是命令——正文里的 `rm -rf /` 不该触发破坏性判定，正文里的分号/
+     * 换行也不该切段。定界行本身一并剥掉，保留换行作分隔。
+     * 引号状态机：单引号内无转义；双引号内反斜杠只转义 $ ` " \ 换行；
+     * 引号外反斜杠转义下一字符（`\#` 不是注释、`\"` 不开引号）。
+     */
+    fun stripNonExecutable(
+        command: String,
+        heredocBodies: MutableList<String>? = null,
+    ): String {
+        val out = StringBuilder()
+        var i = 0
+        var quote: Char? = null
+        // 待消费的 heredoc 定界符队列（一条命令可带多个）
+        val heredocs = ArrayDeque<Pair<String, Boolean>>()
+        var arithDepth = 0
+        while (i < command.length) {
+            val c = command[i]
+            when {
+                quote == '\'' -> {
+                    out.append(c)
+                    if (c == '\'') quote = null
+                    i++
+                }
+                quote == '"' -> {
+                    out.append(c)
+                    if (c == '\\' && i + 1 < command.length &&
+                        command[i + 1] in "$`\"\\\n"
+                    ) {
+                        out.append(command[i + 1]); i += 2
+                    } else {
+                        if (c == '"') quote = null
+                        i++
+                    }
+                }
+                c == '\\' && i + 1 < command.length -> {
+                    out.append(c).append(command[i + 1]); i += 2
+                }
+                c == '\'' || c == '"' -> {
+                    quote = c; out.append(c); i++
+                }
+                c == '#' && (i == 0 || command[i - 1] in " \t\n;|&()<>") -> {
+                    // 注释到行尾，换行保留（仍是命令分隔）
+                    while (i < command.length && command[i] != '\n') i++
+                }
+                c == '$' && command.getOrNull(i + 1) == '(' &&
+                    command.getOrNull(i + 2) == '(' -> {
+                    // 算术展开 $((1<<EOF)) 里的 << 是移位不是 heredoc
+                    arithDepth++
+                    out.append("$ (("); i += 3
+                }
+                arithDepth > 0 && (c == '(' || c == ')') -> {
+                    if (c == '(') arithDepth++ else arithDepth--
+                    out.append(c); i++
+                }
+                c == '<' && arithDepth == 0 && command.getOrNull(i + 1) == '<' &&
+                    command.getOrNull(i + 2) != '<' &&
+                    command.getOrNull(i + 2) != '(' -> {
+                    // heredoc 起始：<<[-] [空格] ['"]DELIM['"]
+                    var j = i + 2
+                    var stripTabs = false
+                    if (command.getOrNull(j) == '-') { stripTabs = true; j++ }
+                    while (command.getOrNull(j) == ' ' || command.getOrNull(j) == '\t') j++
+                    val q = command.getOrNull(j)
+                    if (q == '\'' || q == '"') j++
+                    val start = j
+                    while (j < command.length &&
+                        (command[j].isLetterOrDigit() || command[j] in "_-")
+                    ) j++
+                    val delim = command.substring(start, j)
+                    if (delim.isNotEmpty() &&
+                        (delim[0].isLetter() || delim[0] == '_')
+                    ) {
+                        // 闭合引号一并消费：<<'EOF' 的尾引号不能当新开引号，
+                        // 否则正文与后续真命令全被吞进引号状态
+                        if ((q == '\'' || q == '"') && command.getOrNull(j) == q) j++
+                        heredocs.addLast(delim to stripTabs)
+                        out.append(command, i, j)
+                        i = j
+                    } else {
+                        out.append(c); i++
+                    }
+                }
+                c == '\n' -> {
+                    out.append(c); i++
+                    // 换行后逐个消费 heredoc 正文（每份到自己的定界行）
+                    while (heredocs.isNotEmpty() && i < command.length) {
+                        val (delim, stripTabs) = heredocs.first()
+                        val lineEnd = command.indexOf('\n', i)
+                            .let { if (it < 0) command.length else it }
+                        val line = command.substring(i, lineEnd)
+                        val cmp = if (stripTabs) line.trimStart('\t') else line
+                        i = if (lineEnd < command.length) lineEnd + 1 else lineEnd
+                        if (cmp.trimEnd('\r') != delim) heredocBodies?.add(line)
+                        if (cmp.trimEnd('\r') == delim) {
+                            heredocs.removeFirst()
+                            out.append('\n')
+                        }
+                        // 正文行直接丢弃（不进 out）
+                    }
+                }
+                else -> {
+                    out.append(c); i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * 把复合命令按顶层分隔符（&& || ; | & 换行）切段。
+     * 引号内、命令/进程替换内、反引号内的分隔符不切（内层由
+     * [substitutions] 单独提取）；注释与 heredoc 正文先剥。
+     * 子 shell 括号作段界：`(ls; reboot)` 两段都看得见段头。
      */
     fun shellSegments(command: String): List<String> {
+        val cmd = stripNonExecutable(command)
         val out = ArrayList<String>()
         val sb = StringBuilder()
         var quote: Char? = null
+        var substDepth = 0
+        var backtick = false
         var i = 0
         fun flush() {
             val seg = sb.toString().trim()
             if (seg.isNotEmpty()) out += seg
             sb.setLength(0)
         }
-        while (i < command.length) {
-            val c = command[i]
+        while (i < cmd.length) {
+            val c = cmd[i]
             when {
-                quote != null -> {
+                quote == '\'' -> {
                     sb.append(c)
-                    if (c == quote && (i == 0 || command[i - 1] != '\\')) quote = null
+                    if (c == '\'') quote = null
                     i++
+                }
+                quote == '"' -> {
+                    if (c == '\\' && i + 1 < cmd.length && cmd[i + 1] in "$`\"\\\n") {
+                        sb.append(c).append(cmd[i + 1]); i += 2
+                    } else {
+                        sb.append(c)
+                        if (c == '"') quote = null
+                        if (c == '$' && cmd.getOrNull(i + 1) == '(') substDepth++
+                        if (c == ')' && substDepth > 0) substDepth--
+                        i++
+                    }
+                }
+                backtick -> {
+                    sb.append(c)
+                    if (c == '\\' && i + 1 < cmd.length) {
+                        sb.append(cmd[i + 1]); i += 2
+                    } else {
+                        if (c == '`') backtick = false
+                        i++
+                    }
+                }
+                c == '\\' && i + 1 < cmd.length -> {
+                    sb.append(c).append(cmd[i + 1]); i += 2
                 }
                 c == '\'' || c == '"' -> {
-                    quote = c
-                    sb.append(c)
+                    quote = c; sb.append(c); i++
+                }
+                c == '`' -> {
+                    backtick = true; sb.append(c); i++
+                }
+                (c == '$' || c == '<' || c == '>') && cmd.getOrNull(i + 1) == '(' -> {
+                    // 命令替换/进程替换：内部不切段，内层单独提取
+                    substDepth++
+                    sb.append(c).append('('); i += 2
+                }
+                c == '(' && substDepth == 0 -> {
+                    flush(); i++
+                }
+                c == ')' -> {
+                    if (substDepth > 0) {
+                        substDepth--; sb.append(c)
+                    } else {
+                        flush()
+                    }
                     i++
                 }
-                c == '&' && command.getOrNull(i + 1) == '&' -> {
+                substDepth > 0 -> {
+                    sb.append(c); i++
+                }
+                c == '&' && cmd.getOrNull(i + 1) == '&' -> {
                     flush(); i += 2
                 }
-                c == '|' && command.getOrNull(i + 1) == '|' -> {
+                c == '|' && cmd.getOrNull(i + 1) == '|' -> {
                     flush(); i += 2
                 }
                 c == '&' && sb.toString().trimEnd().endsWith(">") -> {
@@ -257,48 +813,103 @@ object CommandRiskPolicy {
     }
 
     /**
-     * 提取命令替换的内层命令文本：$(...) 与反引号 `...`。
-     * 前缀授权与破坏性判定都要看内层，否则 `echo $(rm -rf /)` 能夹带。
-     * 单引号内的 $( 不是替换，不提取；双引号内的是。
+     * 提取替换内层命令文本：$(...)、反引号、进程替换 <(...) / >(...)。
+     * 前缀授权与破坏性判定都要看内层，否则 `echo $(rm -rf /)`、
+     * `diff <(reboot) x` 能夹带。单引号内的不提取；双引号内的 $()/
+     * 反引号提取、进程替换在双引号内不是替换不提取。
+     * 算术展开 $((...)) 不是命令，不提取（内部嵌套的 $() 仍会扫到）。
      */
     fun substitutions(command: String): List<String> {
+        val cmd = stripNonExecutable(command)
         val out = ArrayList<String>()
         var i = 0
-        var singleQuote = false
-        while (i < command.length) {
-            val c = command[i]
+        var quote: Char? = null
+        while (i < cmd.length) {
+            val c = cmd[i]
             when {
-                c == '\'' -> {
-                    singleQuote = !singleQuote
+                quote == '\'' -> {
+                    if (c == '\'') quote = null
                     i++
                 }
-                singleQuote -> i++
-                c == '$' && command.getOrNull(i + 1) == '(' -> {
+                quote == '"' && c == '\\' && i + 1 < cmd.length &&
+                    cmd[i + 1] in "$`\"\\\n" -> i += 2
+                c == '\\' && quote == null && i + 1 < cmd.length -> i += 2
+                c == '\'' && quote == null -> {
+                    quote = '\''; i++
+                }
+                c == '"' -> {
+                    quote = if (quote == '"') null else '"'
+                    i++
+                }
+                c == '$' && cmd.getOrNull(i + 1) == '(' &&
+                    cmd.getOrNull(i + 2) == '(' -> {
+                    // 算术展开：跳过外层一括号，内部继续扫嵌套替换
+                    i += 3
+                }
+                (c == '$' || (quote == null && (c == '<' || c == '>'))) &&
+                    cmd.getOrNull(i + 1) == '(' -> {
                     var depth = 1
                     var j = i + 2
+                    var innerQuote: Char? = null
                     val sb = StringBuilder()
-                    while (j < command.length && depth > 0) {
-                        val ch = command[j]
-                        if (ch == '(') depth++
-                        if (ch == ')') {
-                            depth--
-                            if (depth == 0) break
+                    while (j < cmd.length && depth > 0) {
+                        val ch = cmd[j]
+                        when {
+                            innerQuote == '\'' -> {
+                                sb.append(ch)
+                                if (ch == '\'') innerQuote = null
+                                j++
+                            }
+                            innerQuote == '"' -> {
+                                sb.append(ch)
+                                if (ch == '\\' && j + 1 < cmd.length &&
+                                    cmd[j + 1] in "$`\"\\\n"
+                                ) {
+                                    sb.append(cmd[j + 1]); j += 2
+                                } else {
+                                    if (ch == '"') innerQuote = null
+                                    j++
+                                }
+                            }
+                            ch == '\\' && j + 1 < cmd.length -> {
+                                sb.append(ch).append(cmd[j + 1]); j += 2
+                            }
+                            ch == '\'' || ch == '"' -> {
+                                innerQuote = ch; sb.append(ch); j++
+                            }
+                            ch == '(' -> {
+                                depth++; sb.append(ch); j++
+                            }
+                            ch == ')' -> {
+                                depth--
+                                if (depth > 0) sb.append(ch)
+                                j++
+                            }
+                            else -> {
+                                sb.append(ch); j++
+                            }
                         }
-                        sb.append(ch)
-                        j++
                     }
                     if (sb.isNotBlank()) out += sb.toString()
-                    i = j + 1
+                    // 内层可能再嵌替换，递归提取
+                    out += substitutions(sb.toString())
+                    i = j
                 }
                 c == '`' -> {
-                    val end = command.indexOf('`', i + 1)
-                    if (end > i) {
-                        val inner = command.substring(i + 1, end)
-                        if (inner.isNotBlank()) out += inner
-                        i = end + 1
-                    } else {
-                        i++
+                    var j = i + 1
+                    val sb = StringBuilder()
+                    while (j < cmd.length && cmd[j] != '`') {
+                        if (cmd[j] == '\\' && j + 1 < cmd.length) {
+                            sb.append(cmd[j + 1]); j += 2
+                        } else {
+                            sb.append(cmd[j]); j++
+                        }
                     }
+                    if (sb.isNotBlank()) {
+                        out += sb.toString()
+                        out += substitutions(sb.toString())
+                    }
+                    i = j + 1
                 }
                 else -> i++
             }
@@ -306,24 +917,56 @@ object CommandRiskPolicy {
         return out
     }
 
-    /** 按空白切 token（引号内空白不切），并剥掉 token 两端的引号。 */
+    /**
+     * 按空白切 token（引号内空白不切），剥引号并解转义：
+     * `r\m` 的命令头就是 rm、`"reboot"` 与 reboot 同头、
+     * 单引号内反斜杠是字面量、双引号内只解 $ ` " \ 转义。
+     */
     fun shellTokens(segment: String): List<String> {
         val out = ArrayList<String>()
         val sb = StringBuilder()
         var quote: Char? = null
+        var hasContent = false
         fun flush() {
-            val t = sb.toString().trim().trim('"', '\'')
-            if (t.isNotEmpty()) out += t
+            if (hasContent) out += sb.toString()
             sb.setLength(0)
+            hasContent = false
         }
-        for (c in segment) {
+        var i = 0
+        while (i < segment.length) {
+            val c = segment[i]
             when {
-                quote != null -> {
-                    if (c == quote) quote = null else sb.append(c)
+                quote == '\'' -> {
+                    if (c == '\'') quote = null else sb.append(c)
+                    i++
                 }
-                c == '\'' || c == '"' -> quote = c
-                c.isWhitespace() -> flush()
-                else -> sb.append(c)
+                quote == '"' -> {
+                    if (c == '\\' && i + 1 < segment.length &&
+                        segment[i + 1] in "$`\"\\\n"
+                    ) {
+                        if (segment[i + 1] != '\n') sb.append(segment[i + 1])
+                        i += 2
+                    } else {
+                        if (c == '"') quote = null else sb.append(c)
+                        i++
+                    }
+                }
+                c == '\\' && i + 1 < segment.length -> {
+                    // 引号外转义：下一字符字面量（空格/引号/# 都算内容）
+                    if (segment[i + 1] != '\n') {
+                        sb.append(segment[i + 1]); hasContent = true
+                    }
+                    i += 2
+                }
+                c == '\'' || c == '"' -> {
+                    quote = c; hasContent = true; i++
+                }
+                c.isWhitespace() -> {
+                    flush(); i++
+                }
+                else -> {
+                    sb.append(c); hasContent = true; i++
+                }
             }
         }
         flush()

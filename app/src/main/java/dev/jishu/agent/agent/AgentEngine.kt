@@ -1404,12 +1404,31 @@ class AgentEngine(
                 // 单条/前缀授权只对命令类工具：非命令工具带个 command 额外字段
                 // 不能借道拿到单条授权跨类别复用（build 空 project、ui lock 等）
                 val rawCommand = if (call.name in COMMAND_TOOLS) {
-                    commandOf(call.arguments)
+                    commandOf(call.name, call.arguments)
                 } else {
                     ""
                 }
-                val cmdPrefix = ApprovalPolicy.commandPrefix(call.name, rawCommand)
-                val legacyPrefix = ApprovalPolicy.legacyCommandPrefix(call.name, rawCommand)
+                // sys_ctl 按字段分别算粒度（cmd/verify_cmd/root 全进键，
+                // 文本拼接会被 heredoc/续行吞掉 verify，见 sysCtlGrant）
+                val sysCtlGrant = if (call.name == "sys_ctl") {
+                    runCatching {
+                        val o = org.json.JSONObject(call.arguments)
+                        ApprovalPolicy.sysCtlGrant(
+                            cmd = o.optString("cmd"),
+                            verifyCmd = o.optString("verify_cmd"),
+                            root = o.optBoolean("root", true),
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val cmdPrefix = sysCtlGrant?.first
+                    ?: ApprovalPolicy.commandPrefix(call.name, rawCommand)
+                val legacyPrefix = if (call.name == "sys_ctl") {
+                    null
+                } else {
+                    ApprovalPolicy.legacyCommandPrefix(call.name, rawCommand)
+                }
                 val pKey = cmdPrefix?.let { ApprovalPolicy.prefixKey(call.name, risk, it) }
                 val legacyPKey = legacyPrefix?.let {
                     ApprovalPolicy.prefixKey(call.name, risk, it)
@@ -1420,7 +1439,7 @@ class AgentEngine(
                  * （复合命令当时只能逐字记）升级后仍要生效，不能让用户重弹一遍；
                  * 新授权的记法由 grantKey 决定（类别/前缀优先，单条兜底）。
                  */
-                val fullCmd = rawCommand.takeIf { it.isNotBlank() }
+                val fullCmd = (sysCtlGrant?.second ?: rawCommand).takeIf { it.isNotBlank() }
                 val fKey = fullCmd?.let { ApprovalPolicy.fullKey(call.name, risk, it) }
                 // 类别授权（导航类/拉取类/只读查询/同一项目…）：整工具太宽时的中间粒度。
                 // 字段表懒抽：只读/自动放行的调用不白解析一遍参数 JSON。
@@ -1983,9 +2002,20 @@ class AgentEngine(
      * sys_ctl 永远拿不到前缀 / 逐字 key，授权只能落到工具级 —— 而工具级对命令类工具
      * 是被禁用的（见 allowToolLevelGrant），结果就是「点了也没记住，下次还问」。
      */
-    private fun commandOf(argsJson: String): String = runCatching {
+    private fun commandOf(toolName: String, argsJson: String): String = runCatching {
         val o = org.json.JSONObject(argsJson)
-        o.optString("command").ifBlank { o.optString("cmd") }
+        if (toolName == "sys_ctl") {
+            // sys_ctl 实际执行 cmd + verify_cmd 两条（root 默认 true）：
+            // 授权键必须含全部执行字段，否则批一次 cmd 前缀，
+            // verify_cmd 换任意命令都不再问（影子字段）。
+            dev.jishu.agent.core.ToolRiskPolicy.sysCtlApprovalCommand(
+                cmd = o.optString("cmd"),
+                verifyCmd = o.optString("verify_cmd"),
+                root = o.optBoolean("root", true),
+            )
+        } else {
+            o.optString("command").ifBlank { o.optString("cmd") }
+        }
     }.getOrDefault("")
 
     /**

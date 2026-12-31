@@ -26,7 +26,7 @@ object ToolRiskPolicy {
     /**
      * ui_action 分级。
      *  - 导航类（返回/主页/最近/通知/滑动/开 App）MEDIUM：有界可逆；
-     *  - 点击类（click_*/tap/long_press）HIGH：点中的可能正是提交/支付/删除控件，
+     *  - 点击类（click_* / tap / long_press）HIGH：点中的可能正是提交/支付/删除控件，
      *    审批时看不出落点后果，按最坏情况定级；
      *  - input HIGH：输入文本可能含密码/验证码/转账金额，且输入后常紧跟提交；
      *  - lock HIGH：锁屏会中断用户当前操作；
@@ -75,7 +75,7 @@ object ToolRiskPolicy {
      * 所以两个都必须只读才降级。只读判据保守：
      *  - 不含 shell 元字符（; | & > < ` $ ( ) 换行）——含了就不是单条只读命令；
      *  - 首词+次词命中白名单（settings get/list、getprop、pm list/path、
-     *    dumpsys、cmd 的只读子命令不收——cmd 面太宽，一律 HIGH）。
+     *    dumpsys 只读服务、cmd 的只读子命令不收——cmd 面太宽，一律 HIGH）。
      * 定 MEDIUM 不定 LOW：它毕竟以 root 跑命令，严格档仍应能拦下，
      * 折中档放行，或按「只读系统查询」类别记一次授权。
      */
@@ -90,7 +90,7 @@ object ToolRiskPolicy {
         val c = cmd.trim()
         if (c.isEmpty()) return false
         if (c.any { it in ";|&><`$()\n" }) return false
-        val tokens = c.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = CommandRiskPolicy.shellTokens(c)
         if (tokens.isEmpty()) return false
         val head = tokens[0].lowercase()
         val second = tokens.getOrNull(1)?.lowercase().orEmpty()
@@ -98,10 +98,71 @@ object ToolRiskPolicy {
             "getprop" -> true
             "settings" -> second == "get" || second == "list"
             "pm" -> second == "list" || second == "path"
-            // dumpsys 不进白名单：deviceidle whitelist +pkg、batterystats --reset
-            // 等子命令是写操作，整家放行等于只读标签下藏写权限
+            "dumpsys" -> isReadOnlyDumpsys(tokens.drop(1))
             else -> false
         }
+    }
+
+    /**
+     * dumpsys 只读粒度：按服务收，不整家放行。
+     * deviceidle whitelist +pkg、batterystats --reset、activity set-*
+     * 这类写子命令一律 HIGH；只收已知只读服务，且额外参数只能是
+     * 已知只读子命令词（activities/top/recents…），带 +/-/-- 写标志
+     * 或未知子命令都不降级。
+     */
+    private fun isReadOnlyDumpsys(args: List<String>): Boolean {
+        val svc = args.firstOrNull()?.lowercase() ?: return false
+        if (svc !in DUMPSYS_READONLY_SERVICES) return false
+        val extra = args.drop(1).map { it.lowercase() }
+        return extra.all {
+            it in DUMPSYS_READONLY_SUBS ||
+                it.matches(Regex("[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+")) ||
+                it.toIntOrNull() != null
+        }
+    }
+
+    private val DUMPSYS_READONLY_SERVICES = setOf(
+        "battery", "display", "wifi", "meminfo", "cpuinfo", "window",
+        "surfaceflinger", "accessibility", "power", "package", "activity",
+        "telephony.registry", "connectivity", "netstats", "procstats",
+        "usagestats", "alarm", "jobscheduler", "location", "sensorservice",
+        "audio", "media_session", "input", "input_method", "notification",
+        "device_policy", "appops", "role", "user", "diskstats", "dbinfo",
+        "gfxinfo", "framestats", "batterystats", "deviceidle",
+    )
+
+    private val DUMPSYS_READONLY_SUBS = setOf(
+        "activities", "top", "processes", "recents", "services",
+        "broadcasts", "intents", "providers", "permissions", "lru",
+        "exit-info", "lastanr", "oom", "all", "help",
+    )
+
+    /** sys_ctl 从写命令推断读回命令（工具执行与审批键共用一份口径）。 */
+    fun inferVerifyCmd(cmd: String): String {
+        val parts = cmd.trim().split(Regex("\\s+"))
+        return when {
+            parts.size >= 4 && parts[0] == "settings" && parts[1] == "put" ->
+                "settings get ${parts[2]} ${parts[3]}"
+            parts.size >= 3 && parts[0] == "setprop" ->
+                "getprop ${parts[1]}"
+            else -> ""
+        }
+    }
+
+    /**
+     * sys_ctl 审批用的复合命令：实际执行的全部字段都进授权键。
+     *
+     * 影子字段漏洞：旧键只含 cmd，verify_cmd 同样以 root 执行却不进键——
+     * 批一次「settings put」前缀，之后 verify_cmd 换成任意命令都不再问。
+     * 现在 cmd + 有效 verify_cmd（显式或推断）+ root 标记一起进键：
+     * 前缀含两段命令头、单条哈希含全文、破坏性判定看两段。
+     * expect/timeout 不执行，不进键。
+     */
+    fun sysCtlApprovalCommand(cmd: String, verifyCmd: String, root: Boolean): String {
+        val c = cmd.trim()
+        val verify = verifyCmd.trim().ifBlank { inferVerifyCmd(c) }
+        val rootMark = if (root) "JISHU_ROOT=1" else "JISHU_NOROOT=1"
+        return if (verify.isBlank()) "$rootMark $c" else "$rootMark $c\u0000$verify"
     }
 
     /**
