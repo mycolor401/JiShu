@@ -80,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -1836,10 +1837,29 @@ private fun AboutSettingsCard(
     showChangelogState: MutableState<Boolean>,
 ) {
     var showChangelog by showChangelogState
+    val ctx = LocalContext.current
+    // 真应用图标（adaptive-icon 不能走 painterResource，经 ImageView 载系统图标）
+    val appIcon = remember(ctx) { ctx.packageManager.getApplicationIcon(ctx.packageName) }
     JCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("枢", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-            Column(Modifier.padding(start = 11.dp)) {
+            AndroidView(
+                factory = { c ->
+                    android.widget.ImageView(c).apply {
+                        setImageDrawable(appIcon)
+                        contentDescription = null
+                        // AndroidView 不吃 Compose 的 Modifier.clip，圆角走 View 自身裁切
+                        val radiusPx = 12f * c.resources.displayMetrics.density
+                        outlineProvider = object : android.view.ViewOutlineProvider() {
+                            override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                            }
+                        }
+                        clipToOutline = true
+                    }
+                },
+                modifier = Modifier.size(44.dp),
+            )
+            Column(Modifier.padding(start = 12.dp)) {
                 Text("机枢 JiShu", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "端侧智能体 · v$verName" + if (verCode > 0) "($verCode)" else "",

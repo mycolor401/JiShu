@@ -164,7 +164,7 @@ fun SessionDrawer(
                                     if (needYouCount > 0) append("需要你 ").append(needYouCount)
                                     if (needYouCount > 0 && runningCount > 0) append(" · ")
                                     if (runningCount > 0) append("运行中 ").append(runningCount)
-                                    if (isEmpty()) append("一切安静")
+                                    if (isEmpty()) append("暂无待处理任务")
                                 },
                                 color = TextDim,
                                 fontSize = 12.5.sp,
