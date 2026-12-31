@@ -56,12 +56,14 @@ import androidx.compose.ui.unit.sp
 fun SessionDrawer(
     state: AppState,
     onClose: () -> Unit,
+    onSwitchSession: (Long) -> Unit,
     onOpenHub: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenManager: () -> Unit,
 ) {
-    val snap = state.hubSnapshot()
-    val badge = state.hubBadgeCount()
+    // 只读轻量计数：hubSnapshot 会订阅忙会话的高频进度状态，
+    // 流式期间整个抽屉被反复重组（切会话小卡的主因之一，见 HubState.hubCounts）
+    val (needYouCount, runningCount) = state.hubCounts()
     var q by remember { mutableStateOf("") }
     // 0 = 活跃会话（默认），1 = 已归档
     var showArchived by remember { mutableStateOf(false) }
@@ -159,9 +161,9 @@ fun SessionDrawer(
                             )
                             Text(
                                 buildString {
-                                    if (snap.needYouCount > 0) append("需要你 ").append(snap.needYouCount)
-                                    if (snap.needYouCount > 0 && snap.runningCount > 0) append(" · ")
-                                    if (snap.runningCount > 0) append("运行中 ").append(snap.runningCount)
+                                    if (needYouCount > 0) append("需要你 ").append(needYouCount)
+                                    if (needYouCount > 0 && runningCount > 0) append(" · ")
+                                    if (runningCount > 0) append("运行中 ").append(runningCount)
                                     if (isEmpty()) append("一切安静")
                                 },
                                 color = TextDim,
@@ -242,7 +244,7 @@ fun SessionDrawer(
                                         Modifier
                                             .weight(1f)
                                             .clip(ChipShape)
-                                            .clickable { onClose(); state.switchSession(s.id) }
+                                            .clickable { onSwitchSession(s.id) }
                                             .padding(vertical = 8.dp),
                                     ) {
                                         Text(

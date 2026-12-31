@@ -2,6 +2,12 @@ package dev.jishu.agent.ui
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -92,205 +98,234 @@ fun CharactersScreen(app: AppState, onBack: () -> Unit) {
     // 编辑优先于详情，是为了「详情→编辑→返回→回到详情」这条逐级返回链：
     // onEdit 不再清 detail（保留详情在栈里），编辑页返回只清 editing，
     // 于是一层一层退而不是从编辑直接跳回列表。
-    editing?.let { c ->
-        CharacterEditScreen(app, c, { app.chars.saveCharacter(it); editing = null; msg = "已保存：${it.name}" }, { editing = null })
-        return
+    // 页内切换走 AnimatedContent 推拉（与根级页面同一套手感）：
+    // 以前是 if/return 直接换组合，进详情和返回都硬切、无动画。
+    // 目标状态带上卡片本身：退出动画期间 editing/detail 已被清掉，
+    // 内容 lambda 读状态变量会画出空白页，必须读 targetState 里那份。
+    val charPage: Triple<Int, String, CharacterCard?> = when {
+        editing != null -> Triple(2, "edit", editing)
+        creating -> Triple(1, "create", null)
+        detail != null -> Triple(1, "detail", detail)
+        persona -> Triple(1, "persona", null)
+        else -> Triple(0, "list", null)
     }
-    if (creating) {
-        CharacterEditScreen(app, null, { app.chars.saveCharacter(it); creating = false; msg = "已创建：${it.name}" }, { creating = false })
-        return
-    }
-    detail?.let { c ->
-        CharacterDetailScreen(app, c, onBack = { detail = null }, onEdit = { editing = c },
-            onStart = { app.openCharacterSession(c.id) },
-            onDelete = { app.chars.deleteCharacter(c.id); detail = null; msg = "已删除角色：${c.name}" })
-        return
-    }
-    if (persona) { PersonaScreen(app) { persona = false }; return }
-
-    if (expertPicker) {
-        val have = app.chars.characters.map { it.id }.toSet()
-        val avail = remember { ExpertPresets.loadAll(ctx).filter { it.id !in have } }
-        JAlertDialog(
-            onDismissRequest = { expertPicker = false },
-            containerColor = Card,
-            shape = BubbleShape,
-            title = { Text("专家预设库", fontSize = 15.sp) },
-            text = {
-                if (avail.isEmpty()) {
-                    Text("库里的专家都已经在角色列表中了。", color = TextSub, fontSize = 13.sp)
-                } else {
-                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                        avail.forEachIndexed { i, c ->
-                            if (i > 0) JDivider(Modifier.padding(start = 40.dp))
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .background(
-                                        if (c.id in expertPicked) AccentSoft else androidx.compose.ui.graphics.Color.Transparent,
-                                        ChipShape,
-                                    )
-                                    .clickable {
-                                        expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
+    AnimatedContent(
+        targetState = charPage,
+        transitionSpec = {
+            val spec = tween<androidx.compose.ui.unit.IntOffset>(
+                durationMillis = 300, easing = FastOutSlowInEasing,
+            )
+            if (targetState.first >= initialState.first) {
+                (slideInHorizontally(spec) { it } togetherWith
+                    slideOutHorizontally(spec) { -it / 4 })
+                    .apply { targetContentZIndex = 1f }
+            } else {
+                (slideInHorizontally(spec) { -it / 4 } togetherWith
+                    slideOutHorizontally(spec) { it })
+                    .apply { targetContentZIndex = -1f }
+            }
+        },
+        label = "charPageSwitch",
+    ) { page ->
+      Box(Modifier.fillMaxSize().background(Bg)) {
+        when (page.second) {
+            "edit" -> page.third?.let { c ->
+                CharacterEditScreen(app, c, { app.chars.saveCharacter(it); editing = null; msg = "已保存：${it.name}" }, { editing = null })
+            }
+            "create" -> CharacterEditScreen(app, null, { app.chars.saveCharacter(it); creating = false; msg = "已创建：${it.name}" }, { creating = false })
+            "detail" -> page.third?.let { c ->
+                CharacterDetailScreen(app, c, onBack = { detail = null }, onEdit = { editing = c },
+                    onStart = { app.openCharacterSession(c.id) },
+                    onDelete = { app.chars.deleteCharacter(c.id); detail = null; msg = "已删除角色：${c.name}" })
+            }
+            "persona" -> PersonaScreen(app) { persona = false }
+            else -> {
+            if (expertPicker) {
+                val have = app.chars.characters.map { it.id }.toSet()
+                val avail = remember { ExpertPresets.loadAll(ctx).filter { it.id !in have } }
+                JAlertDialog(
+                    onDismissRequest = { expertPicker = false },
+                    containerColor = Card,
+                    shape = BubbleShape,
+                    title = { Text("专家预设库", fontSize = 15.sp) },
+                    text = {
+                        if (avail.isEmpty()) {
+                            Text("库里的专家都已经在角色列表中了。", color = TextSub, fontSize = 13.sp)
+                        } else {
+                            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                                avail.forEachIndexed { i, c ->
+                                    if (i > 0) JDivider(Modifier.padding(start = 40.dp))
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .background(
+                                                if (c.id in expertPicked) AccentSoft else androidx.compose.ui.graphics.Color.Transparent,
+                                                ChipShape,
+                                            )
+                                            .clickable {
+                                                expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Checkbox(
+                                            state = ToggleableState(c.id in expertPicked),
+                                            onClick = {
+                                                expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
+                                            },
+                                            colors = CheckboxDefaults.checkboxColors(
+                                                checkedBackgroundColor = Accent,
+                                                checkedForegroundColor = androidx.compose.ui.graphics.Color.White,
+                                                uncheckedBackgroundColor = TextDim,
+                                            ),
+                                        )
+                                        Column(Modifier.weight(1f).padding(start = 6.dp)) {
+                                            Text("${c.avatar} ${c.name}", color = TextMain, fontSize = 16.sp)
+                                            if (c.description.isNotBlank()) {
+                                                // 折行时点描述展开全文，不会连带勾选这一行
+                                                ExpandableDesc(
+                                                    c.description,
+                                                                                                fontSize = 12.5.sp,
+                                                    lineHeight = 17.sp,
+                                                    modifier = Modifier.padding(top = 3.dp),
+                                                )
+                                            }
+                                        }
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        JDialogTextButton(onClick = {
+                            val add = avail.filter { it.id in expertPicked }
+                            add.forEach { app.chars.saveCharacter(it) }
+                            msg = if (add.isEmpty()) "" else "已添加 ${add.size} 位专家到角色库"
+                            expertPicker = false
+                        }) { Text("添加", color = AccentDeep, fontSize = 13.sp) }
+                    },
+                    dismissButton = {
+                        JDialogTextButton(onClick = { expertPicker = false }) { Text("取消", color = TextSub, fontSize = 13.sp) }
+                    },
+                )
+            }
+
+            val list = remember(app.chars.characters, query) {
+                if (query.isBlank()) app.chars.characters
+                else app.chars.characters.filter {
+                    it.name.contains(query, true) ||
+                        it.tags.any { t -> t.contains(query, true) } ||
+                        // 技能也能搜：用户常按「我会做什么」找角色，而不是按角色名
+                        it.skills.any { s -> s.contains(query, true) }
+                }
+            }
+
+            Column(Modifier.fillMaxSize().background(Bg)) {
+                JHeader(
+                    title = "角色",
+                    subtitle = "${app.chars.characters.size} 个角色",
+                    titleSize = 24.sp,
+                    titleWeight = FontWeight.Normal,
+                    titleEllipsize = true,
+                    leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
+                    actions = {
+                        JButton("专家库", kind = JBtn.Secondary, small = true) { expertPicked = setOf(); expertPicker = true }
+                        Spacer(Modifier.width(6.dp))
+                        JButton("导入", kind = JBtn.Ghost, small = true) {
+                            importLauncher.launch(arrayOf("image/png", "application/json", "text/plain", "*/*"))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        JButton("导出", kind = JBtn.Ghost, small = true) {
+                        // 双通道：既落一份文件（可换机/发给别人），也复制到剪贴板（随手备份/贴到别处）
+                        val json = app.chars.exportCharacters()
+                        clip.setText(AnnotatedString(json))
+                        val dir = File("/sdcard/JiShu-cards").apply { mkdirs() }
+                        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.getDefault()).format(java.util.Date())
+                        val f = File(dir, "roles-$stamp.json")
+                        val saved = runCatching { f.writeText(json) }.isSuccess && f.length() > 0
+                        msg = if (saved) "已导出 ${app.chars.characters.size} 个角色到 ${f.absolutePath}，同时复制到剪贴板"
+                              else "已复制 ${app.chars.characters.size} 个角色 JSON 到剪贴板（写文件失败，请检查存储权限）"
+                        }
+                    },
+                )
+                if (msg.isNotBlank()) {
+                    JCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        JMonoHint(msg, color = TextSub)
+                    }
+                }
+                JCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    JSearchField(query, { query = it }, placeholder = "搜索名称或标签")
+                    JSwitchRow(
+                        "自动委派（专家）",
+                        if (app.chars.autoDelegate) "已开启：主 Agent 可把专业子任务派发给「可委派」角色执行" else "关闭：所有角色仅作对话，不参与自动委派",
+                        app.chars.autoDelegate,
+                        onChange = { app.chars.setAutoDelegateEnabled(it) },
+                    )
+                }
+                LazyColumn(
+                    state = app.charsList,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(list, key = { it.id }) { c ->
+                        JCard(onClick = { detail = c }) {
+                            Row(
+                                Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Checkbox(
-                                    state = ToggleableState(c.id in expertPicked),
-                                    onClick = {
-                                        expertPicked = if (c.id in expertPicked) expertPicked - c.id else expertPicked + c.id
-                                    },
-                                    colors = CheckboxDefaults.checkboxColors(
-                                        checkedBackgroundColor = Accent,
-                                        checkedForegroundColor = androidx.compose.ui.graphics.Color.White,
-                                        uncheckedBackgroundColor = TextDim,
-                                    ),
-                                )
-                                Column(Modifier.weight(1f).padding(start = 6.dp)) {
-                                    Text("${c.avatar} ${c.name}", color = TextMain, fontSize = 16.sp)
+                                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                    Text(c.avatar.ifBlank { "🙂" }, fontSize = 24.sp)
+                                }
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            c.name,
+                                            color = TextMain,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Normal,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (c.delegatable) {
+                                            Spacer(Modifier.width(6.dp))
+                                            JStatusChip("专家", JChipKind.Ok)
+                                        }
+                                    }
                                     if (c.description.isNotBlank()) {
-                                        // 折行时点描述展开全文，不会连带勾选这一行
                                         ExpandableDesc(
                                             c.description,
-                                                                                        fontSize = 12.5.sp,
+                                                                                fontSize = 12.5.sp,
                                             lineHeight = 17.sp,
                                             modifier = Modifier.padding(top = 3.dp),
                                         )
                                     }
                                 }
+                                JChevron()
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                JDialogTextButton(onClick = {
-                    val add = avail.filter { it.id in expertPicked }
-                    add.forEach { app.chars.saveCharacter(it) }
-                    msg = if (add.isEmpty()) "" else "已添加 ${add.size} 位专家到角色库"
-                    expertPicker = false
-                }) { Text("添加", color = AccentDeep, fontSize = 13.sp) }
-            },
-            dismissButton = {
-                JDialogTextButton(onClick = { expertPicker = false }) { Text("取消", color = TextSub, fontSize = 13.sp) }
-            },
-        )
-    }
-
-    val list = remember(app.chars.characters, query) {
-        if (query.isBlank()) app.chars.characters
-        else app.chars.characters.filter {
-            it.name.contains(query, true) ||
-                it.tags.any { t -> t.contains(query, true) } ||
-                // 技能也能搜：用户常按「我会做什么」找角色，而不是按角色名
-                it.skills.any { s -> s.contains(query, true) }
-        }
-    }
-
-    Column(Modifier.fillMaxSize().background(Bg)) {
-        JHeader(
-            title = "角色",
-            subtitle = "${app.chars.characters.size} 个角色",
-            titleSize = 24.sp,
-            titleWeight = FontWeight.Normal,
-            titleEllipsize = true,
-            leading = { JIconButton(Icons.Outlined.ArrowBack, "返回") { onBack() } },
-            actions = {
-                JButton("专家库", kind = JBtn.Secondary, small = true) { expertPicked = setOf(); expertPicker = true }
-                Spacer(Modifier.width(6.dp))
-                JButton("导入", kind = JBtn.Ghost, small = true) {
-                    importLauncher.launch(arrayOf("image/png", "application/json", "text/plain", "*/*"))
-                }
-                Spacer(Modifier.width(6.dp))
-                JButton("导出", kind = JBtn.Ghost, small = true) {
-                // 双通道：既落一份文件（可换机/发给别人），也复制到剪贴板（随手备份/贴到别处）
-                val json = app.chars.exportCharacters()
-                clip.setText(AnnotatedString(json))
-                val dir = File("/sdcard/JiShu-cards").apply { mkdirs() }
-                val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.getDefault()).format(java.util.Date())
-                val f = File(dir, "roles-$stamp.json")
-                val saved = runCatching { f.writeText(json) }.isSuccess && f.length() > 0
-                msg = if (saved) "已导出 ${app.chars.characters.size} 个角色到 ${f.absolutePath}，同时复制到剪贴板"
-                      else "已复制 ${app.chars.characters.size} 个角色 JSON 到剪贴板（写文件失败，请检查存储权限）"
-                }
-            },
-        )
-        if (msg.isNotBlank()) {
-            JCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                JMonoHint(msg, color = TextSub)
-            }
-        }
-        JCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-            JSearchField(query, { query = it }, placeholder = "搜索名称或标签")
-            JSwitchRow(
-                "自动委派（专家）",
-                if (app.chars.autoDelegate) "已开启：主 Agent 可把专业子任务派发给「可委派」角色执行" else "关闭：所有角色仅作对话，不参与自动委派",
-                app.chars.autoDelegate,
-                onChange = { app.chars.setAutoDelegateEnabled(it) },
-            )
-        }
-        LazyColumn(
-            state = app.charsList,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(list, key = { it.id }) { c ->
-                JCard(onClick = { detail = c }) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                            Text(c.avatar.ifBlank { "🙂" }, fontSize = 24.sp)
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            JButton("+ 新建角色", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { creating = true })
+                            JButton("我的人设", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { persona = true })
                         }
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    c.name,
-                                    color = TextMain,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                if (c.delegatable) {
-                                    Spacer(Modifier.width(6.dp))
-                                    JStatusChip("专家", JChipKind.Ok)
-                                }
-                            }
-                            if (c.description.isNotBlank()) {
-                                ExpandableDesc(
-                                    c.description,
-                                                                        fontSize = 12.5.sp,
-                                    lineHeight = 17.sp,
-                                    modifier = Modifier.padding(top = 3.dp),
-                                )
-                            }
+                        Spacer(Modifier.height(10.dp))
+                        JCard {
+                            JHint(
+                                "我的人设：" +
+                                    if (app.chars.persona.isBlank()) "未设置" else app.chars.persona
+                            )
                         }
-                        JChevron()
                     }
                 }
             }
-            item {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    JButton("+ 新建角色", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { creating = true })
-                    JButton("我的人设", modifier = Modifier.weight(1f), kind = JBtn.Ghost, onClick = { persona = true })
-                }
-                Spacer(Modifier.height(10.dp))
-                JCard {
-                    JHint(
-                        "我的人设：" +
-                            if (app.chars.persona.isBlank()) "未设置" else app.chars.persona
-                    )
-                }
             }
         }
+      }
     }
 }
-
 /** 角色详情页：头像/名称/作者版本/标签/简介/开始对话/我的人设开关/开场白列表/导出PNG */
 @Composable
 fun CharacterDetailScreen(

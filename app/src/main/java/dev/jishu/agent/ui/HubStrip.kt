@@ -19,10 +19,9 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun HubStrip(state: AppState) {
-    val snap = state.hubSnapshot()
     val cur = state.session.sessionId
-    val needYou = snap.needsYou.count { it.sessionId == 0L || it.sessionId != cur }
-    val running = snap.running.count { it.sessionId == 0L || it.sessionId != cur }
+    // 轻量计数，不组装卡片、不订阅忙会话的高频进度状态（见 HubState.hubCounts）
+    val (needYou, running) = state.hubCounts(excludeSid = cur)
     if (needYou <= 0 && running <= 0) return
     val text = buildString {
         if (needYou > 0) append("● 需要你 ").append(needYou)

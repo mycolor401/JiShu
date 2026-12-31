@@ -660,6 +660,42 @@ class ChatState(
     }
 
     /**
+     * 停止全部会话的回合（退出 App 前用）。
+     *
+     * stop() 只停当前正在看的会话；后台会话还在跑时直接 finish，
+     * 它们会被 onDestroy 的 scope.cancel 掐掉且没有任何收尾记录。
+     * 这里逐个取消登记在册的回合协程并复位各自的 TurnState，
+     * 再收全局资源（前台服务/胶囊/审批/提问）。
+     */
+    fun stopAll() {
+        // 当前会话先走 stop()：半截正文落盘 + 「已手动停止」记录与单停一致
+        if (turn.busy || job?.isActive == true) stop()
+        engine.continueStep(false)
+        AskBus.abort()
+        val jobs = runningJobs.entries.toList()
+        runningJobs.clear()
+        jobs.forEach { (sid, j) ->
+            j.cancel()
+            clearReturnState(sid)
+            turnFor(sid).let { t ->
+                t.finishRound()
+                t.runningToolArgs = ""
+                t.turnLimitHit = false
+            }
+        }
+        // 无条件收全局资源：jobs 为空但 turn.busy 的边角（弹窗正是靠它弹的）
+        // 也不能把前台服务/胶囊残留到桌面上
+        RunnerService.stop(ctx)
+        dev.jishu.agent.core.CapsuleBus.end()
+        // 全部会话的审批（含通知）与待发队列一起清，不只当前会话
+        approvalState.pending().forEach { s ->
+            dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, s.token)
+        }
+        approvalState.clear()
+        pending.clearAllPending()
+    }
+
+    /**
      * 纠错中断：安全掐断当前回合，让随后的新消息能立刻发出去。
      *
      * 和 stop() 的区别：不把 job 置 null、不在这里复位状态。那些交给 launchTurn 里
