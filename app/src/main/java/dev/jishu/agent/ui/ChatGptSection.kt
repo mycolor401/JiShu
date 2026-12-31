@@ -129,9 +129,18 @@ fun ChatGptCard(app: AppState, onProfilesChanged: () -> Unit) {
 
     JCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            VendorIcon(glyph = "O", colorArgb = 0xFF0D0D0D, size = 34.dp)
-            Spacer(Modifier.width(10.dp))
-            JCardTitle("用你的 ChatGPT 套餐")
+            VendorIcon(glyph = "O", colorArgb = 0xFF0D0D0D, size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "ChatGPT 订阅", color = TextMain, fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "官方登录 · 套餐额度", color = TextDim, fontSize = 12.5.sp,
+                    lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
         JHint(
             "登录 ChatGPT 后，机枢的请求走官方接口并使用你的套餐额度（Plus / Pro 等），" +

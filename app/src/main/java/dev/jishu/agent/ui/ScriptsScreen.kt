@@ -495,14 +495,6 @@ private fun ScriptEditorScreen(
                 JHint("缩进用 2 个空格，# 开头是注释；动作与条件写法见脚本库底部的「脚本语法」。")
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                JButton("取消", small = true, kind = JBtn.Ghost) { tryBack() }
-                JButton(
-                    "保存脚本", small = true,
-                    enabled = name.isNotBlank() && body.isNotBlank(),
-                ) { save() }
-            }
-            Spacer(Modifier.height(4.dp))
         }
     }
 

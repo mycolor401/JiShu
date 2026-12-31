@@ -1109,29 +1109,21 @@ private fun ModelSettingsSection(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 JButton("‹ 全部厂商", kind = JBtn.Ghost, small = true) { vendorKey = null }
             }
-            JCard {
+            // ChatGPT/OpenRouter 的登录卡本身就是头卡（图标/标题/说明只出现一次），
+            // 不再叠一张通用厂商头卡
+            if (key != "chatgpt" && preset?.label != "OpenRouter") JCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    when {
-                        key == "chatgpt" -> ProfileVendorIcon("ChatGPT", "", true, 44.dp)
-                        preset != null -> VendorIcon(preset, 44.dp)
-                        else -> ProfileVendorIcon("自定义", "", false, 44.dp)
-                    }
+                    if (preset != null) VendorIcon(preset, 44.dp)
+                    else ProfileVendorIcon("自定义", "", false, 44.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            when (key) {
-                                "chatgpt" -> "ChatGPT 订阅"
-                                "custom" -> "自定义端点"
-                                else -> preset?.label ?: key
-                            },
+                            if (key == "custom") "自定义端点" else preset?.label ?: key,
                             color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            when (key) {
-                                "chatgpt" -> "官方登录 · 套餐额度"
-                                "custom" -> "手填任意 OpenAI / Anthropic 兼容地址"
-                                else -> preset?.tags?.joinToString(" · ") ?: ""
-                            },
+                            if (key == "custom") "手填任意 OpenAI / Anthropic 兼容地址"
+                            else preset?.tags?.joinToString(" · ") ?: "",
                             color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
@@ -1154,12 +1146,11 @@ private fun ModelSettingsSection(
                 }
             }
             if (preset?.label == "OpenRouter") {
-                OpenRouterCard(app) {
+                OpenRouterCard(app, preset) {
                     app.settingsHost.reloadModels()
                     activeId = p.activeProfileId
                 }
             }
-            JGroupLabel("档案")
             JCard {
                 JCardTitle("我的档案") {
                     if (key != "chatgpt") {

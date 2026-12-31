@@ -1,10 +1,13 @@
 package dev.jishu.agent.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -14,7 +17,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.jishu.agent.core.Endpoints
 import dev.jishu.agent.core.ModelProfile
 import dev.jishu.agent.core.OpenRouterAuth
 import kotlinx.coroutines.Job
@@ -29,7 +35,7 @@ import kotlinx.coroutines.launch
  * 登录成功直接建/更新一条 OpenRouter 档案并切为当前，模型清单顺手拉回来填好。
  */
 @Composable
-fun OpenRouterCard(app: AppState, onProfilesChanged: () -> Unit) {
+fun OpenRouterCard(app: AppState, preset: Endpoints.VendorPreset?, onProfilesChanged: () -> Unit) {
     val p = app.prefs
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -113,13 +119,29 @@ fun OpenRouterCard(app: AppState, onProfilesChanged: () -> Unit) {
 
     JCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            VendorIcon(glyph = "OR", colorArgb = 0xFF3F3F46, size = 34.dp)
-            Spacer(Modifier.width(10.dp))
-            JCardTitle("登录 OpenRouter")
+            VendorIcon(glyph = "OR", colorArgb = 0xFF3F3F46, size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "OpenRouter", color = TextMain, fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    preset?.tags?.joinToString(" · ") ?: "聚合 · API Key · 可登录授权",
+                    color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (preset != null && preset.signupUrl.isNotBlank()) {
+                JButton(preset.signupLabel, kind = JBtn.Secondary, small = true) {
+                    openExternalUrl(ctx, preset.signupUrl)
+                }
+            }
         }
         JHint(
-            "用 OpenRouter 官方授权登录，机枢会为你新建一把专属 API Key 并自动建好模型档案，" +
-                "不用去控制台抄 Key。登录在系统浏览器里完成，机枢拿不到你的密码；" +
+            "点下面按钮用官方授权登录，机枢会为你新建一把专属 API Key 并自动建好模型档案，" +
+                "不用去控制台抄 Key；也可以在下面「+ 添加」手填已有 Key。" +
+                "登录在系统浏览器里完成，机枢拿不到你的密码；" +
                 "这把 Key 在 OpenRouter 控制台可见（名为「机枢」），不用了随时能删。"
         )
         JHint(
