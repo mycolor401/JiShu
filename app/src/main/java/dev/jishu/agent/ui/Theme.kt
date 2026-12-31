@@ -610,13 +610,18 @@ fun JButton(
         // 弹窗按钮行内等宽填充（见 LocalDialogButtonFill）；行外保持自然宽
         modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         cornerRadius = if (small) LocalJiShuColors.current.buttonRadius * 0.75f else LocalJiShuColors.current.buttonRadius,
-        // 全仓主按钮收紧（真机反馈过高过宽）：大档 132→104dp 宽、
-        // 内边距 24/13→18/9、高钉 44dp（触控下限）；small 72→64dp。
-        // 长文案（Continue with ChatGPT）按文字自然宽，不再被最小宽撑大。
-        minWidth = if (small) 64.dp else 104.dp,
-        minHeight = if (small) ButtonDefaults.MinHeightSmall else 44.dp,
-        insideMargin = if (small) ButtonDefaults.InsideMarginSmall
-        else androidx.compose.foundation.layout.PaddingValues(horizontal = 18.dp, vertical = 9.dp),
+        // 全仓主按钮收紧（真机两轮反馈过大）：大档最小宽 132→104→80dp、
+        // 高 44→40dp、内边距 18/9→16/7、字号 14.5→14；small 不再用 COUI
+        // Small 默认档（官方 52×28dp、边距 12/4），显式钉 56×30dp 与之
+        // 基本同高、只收宽，避免默认档随库版本漂移。长文案按文字自然宽。
+        // 虚拟屏「开启/关闭/选应用」走的就是本组件（无旁路），上轮 104×44
+        // 已生效但仍显大，故再收一档；全仓调用一处口径。
+        minWidth = if (small) 56.dp else 80.dp,
+        minHeight = if (small) 30.dp else 40.dp,
+        insideMargin = androidx.compose.foundation.layout.PaddingValues(
+            horizontal = if (small) 12.dp else 16.dp,
+            vertical = if (small) 4.dp else 7.dp,
+        ),
         colors = ButtonDefaults.buttonColors(
             color = container,
             // 禁用底也不能用 CardAlt：落在 CardAlt 卡上同样隐形，只靠文字变淡区分
@@ -627,7 +632,7 @@ fun JButton(
     ) {
         Text(
             text,
-            fontSize = if (small) 13.sp else 14.5.sp,
+            fontSize = if (small) 12.5.sp else 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (enabled) content else TextDim,
             // 按钮文字永不竖排：宽度不够时省略，而不是一字一行

@@ -1,5 +1,12 @@
 package dev.jishu.agent.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,12 +64,68 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
     var creating by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<Script?>(null) }
-    var seedBody by remember { mutableStateOf("") }
+    // 每次进编辑递增：AnimatedContent contentKey 带上它，退出动画未完就重进
+    // 同一脚本/新建时不会复活旧组合把已放弃的草稿带回来
+    var editSession by remember { mutableStateOf(0) }
 
     // 依赖版本号重读文件：脚本可能是模型刚存的，也可能是这里刚改的
     val list = remember(app.script.scriptsVersion) { app.scripts.list() }
 
-    Column(Modifier.fillMaxSize()) {
+    // 编辑/新建是整页（主流编辑器样式），不再弹窗：页内推拉动画与角色页同一套，
+    // 目标状态带脚本本身，退出动画期间 editing 已清也不会画空白页。
+    val page: Triple<Int, String, Script?> = when {
+        editing != null -> Triple(1, "edit:$editSession", editing)
+        creating -> Triple(1, "create:$editSession", null)
+        else -> Triple(0, "list", null)
+    }
+    BackHandler(enabled = editing != null || creating) {
+        // 编辑页内部有未保存确认时它自己的 BackHandler 后组合优先命中；
+        // 这里只兜底无改动直退
+        editing = null; creating = false
+    }
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            val spec = tween<androidx.compose.ui.unit.IntOffset>(
+                durationMillis = 300, easing = FastOutSlowInEasing,
+            )
+            if (targetState.first >= initialState.first) {
+                (slideInHorizontally(spec) { it } togetherWith
+                    slideOutHorizontally(spec) { -it / 4 })
+                    .apply { targetContentZIndex = 1f }
+            } else {
+                (slideInHorizontally(spec) { -it / 4 } togetherWith
+                    slideOutHorizontally(spec) { it })
+                    .apply { targetContentZIndex = -1f }
+            }
+        },
+        contentKey = { it.second },
+        label = "scriptPageSwitch",
+    ) { pg ->
+      Box(Modifier.fillMaxSize().background(Bg)) {
+        when {
+            pg.second != "list" -> ScriptEditorScreen(
+                initial = pg.third,
+                // 退出动画中的旧页不再接返回/保存/取消，免得保存后又弹放弃确认
+                active = pg == page,
+                existingNames = list.filter { it.id != pg.third?.id }.map { it.name },
+                initialBody = pg.third?.body ?: TEMPLATE,
+                onBack = { creating = false; editing = null },
+                onSave = { name, desc, body ->
+                    val saved = app.scripts.save(
+                        name = name,
+                        body = body,
+                        description = desc,
+                        id = pg.third?.id,
+                        descriptionAuthoritative = true,
+                    )
+                    app.script.refreshScripts()
+                    creating = false
+                    editing = null
+                    expanded = saved.id
+                },
+            )
+            else -> Column(Modifier.fillMaxSize()) {
         JHeader(
             title = "脚本库",
             subtitle = if (app.script.runningScript != null) {
@@ -75,10 +140,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
             titleColor = TextMain,
             leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { onBack() } },
             actions = {
-                JButton("新建", small = true, kind = JBtn.Secondary) {
-                    seedBody = TEMPLATE
-                    creating = true
-                }
+                JButton("新建", small = true, kind = JBtn.Secondary) { editSession++; creating = true }
             },
         )
 
@@ -115,7 +177,7 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                     onToggle = { expanded = if (expanded == s.id) null else s.id },
                     onRun = { app.runScript(s) },
                     onStop = { app.stopScript() },
-                    onEdit = { editing = s },
+                    onEdit = { editSession++; editing = s },
                     onDelete = { deleting = s },
                 )
             }
@@ -150,27 +212,9 @@ fun ScriptsScreen(app: AppState, onBack: () -> Unit) {
                 }
             }
         }
-    }
-
-    val target = editing
-    if (creating || target != null) {
-        ScriptEditorDialog(
-            initial = target,
-            initialBody = if (target == null) seedBody else target.body,
-            onDismiss = { creating = false; editing = null },
-            onSave = { name, desc, body ->
-                val saved = app.scripts.save(
-                    name = name,
-                    body = body,
-                    description = desc,
-                    id = target?.id,
-                )
-                app.script.refreshScripts()
-                creating = false
-                editing = null
-                expanded = saved.id
-            },
-        )
+            }
+        }
+      }
     }
 
     deleting?.let { s ->
@@ -346,19 +390,28 @@ private fun RunLogCard(app: AppState) {
     }
 }
 
-/* ---------------- 编辑器 ---------------- */
+/* ---------------- 编辑器（整页） ---------------- */
 
 @Composable
-private fun ScriptEditorDialog(
+private fun ScriptEditorScreen(
     initial: Script?,
+    active: Boolean,
+    existingNames: List<String>,
     initialBody: String,
-    onDismiss: () -> Unit,
+    onBack: () -> Unit,
     onSave: (String, String, String) -> Unit,
 ) {
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var desc by remember { mutableStateOf(initial?.description ?: "") }
-    var body by remember { mutableStateOf(initialBody) }
-    var error by remember { mutableStateOf("") }
+    var name by remember(initial?.id) { mutableStateOf(initial?.name ?: "") }
+    var desc by remember(initial?.id) { mutableStateOf(initial?.description ?: "") }
+    var body by remember(initial?.id) { mutableStateOf(initialBody) }
+    var error by remember(initial?.id) { mutableStateOf("") }
+    var showDiscard by remember { mutableStateOf(false) }
+
+    val dirty = name.trim() != (initial?.name ?: "") ||
+        desc.trim() != (initial?.description ?: "") || body != initialBody
+    fun tryBack() { if (!active) return; if (dirty) showDiscard = true else onBack() }
+    // 有改动时系统返回先确认（后组合优先于列表层兜底 BackHandler）
+    BackHandler(enabled = dirty && active) { showDiscard = true }
 
     // 边写边检查语法：存之前就知道第几行有问题，比跑起来才发现好
     val syntax = remember(body) {
@@ -366,41 +419,65 @@ private fun ScriptEditorDialog(
             ?.let { e -> if (e is ScriptParseError) e.message ?: "语法错误" else "语法错误：${e.message}" }
             ?: ""
     }
+    fun save() {
+        if (!active) return
+        when {
+            // 同名会静默覆盖已有脚本（save 按名字找 existing），先拦下来
+            existingNames.any { it.equals(name.trim(), ignoreCase = true) } ->
+                error = "已有同名脚本「${name.trim()}」，换个名字再保存"
+            syntax.isNotBlank() -> error = "先修好语法再保存：$syntax"
+            else -> onSave(name.trim(), desc.trim(), body)
+        }
+    }
 
-    JAlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Card,
-        shape = CardShape,
-        title = {
-            Text(
-                if (initial == null) "新建脚本" else "编辑脚本",
-                color = TextMain,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Normal,
-            )
-        },
-        text = {
-            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize()) {
+        JHeader(
+            title = if (initial == null) "新建脚本" else "编辑脚本",
+            subtitle = if (initial == null) "把点击流程存下来，一点就重放" else initial.name,
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = { JIconButton(Icons.Filled.ArrowBack, "返回") { tryBack() } },
+            actions = {
+                JButton("保存", small = true, enabled = name.isNotBlank() && body.isNotBlank()) { save() }
+            },
+        )
+
+        Column(
+            Modifier.weight(1f).fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            JCard {
+                JCardTitle("基本信息")
+                Text("脚本名字", color = TextSub, fontSize = 13.sp)
                 JInput(
                     value = name,
                     onChange = { name = it },
                     modifier = Modifier.fillMaxWidth(),
-                    placeholder = "脚本名字，如「微信发消息」",
+                    placeholder = "如「微信发消息」",
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     singleLine = true,
                 )
+                Text("一句话说明", color = TextSub, fontSize = 13.sp)
                 JInput(
                     value = desc,
                     onChange = { desc = it },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    placeholder = "一句话说明（可留空）",
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "可留空",
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     singleLine = true,
                 )
+            }
+
+            JCard {
+                JCardTitle("脚本内容")
                 JInput(
                     value = body,
                     onChange = { body = it; error = "" },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 220.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 320.dp),
                     editor = true,
                     placeholder = "click_text(\"发送\")",
                     textStyle = TextStyle(
@@ -411,29 +488,44 @@ private fun ScriptEditorDialog(
                     ),
                 )
                 when {
-                    error.isNotBlank() -> JMonoHint(error, color = Warn, modifier = Modifier.padding(top = 7.dp))
-                    syntax.isNotBlank() -> JMonoHint(syntax, color = Warn, modifier = Modifier.padding(top = 7.dp))
-                    body.isNotBlank() -> Box(Modifier.padding(top = 7.dp)) {
-                        JStatusChip("语法检查通过", JChipKind.Ok)
-                    }
+                    error.isNotBlank() -> JMonoHint(error, color = Warn)
+                    syntax.isNotBlank() -> JMonoHint(syntax, color = Warn)
+                    body.isNotBlank() -> JStatusChip("语法检查通过", JChipKind.Ok)
                 }
+                JHint("缩进用 2 个空格，# 开头是注释；动作与条件写法见脚本库底部的「脚本语法」。")
             }
-        },
-        confirmButton = {
-            JButton("保存", small = true, enabled = name.isNotBlank() && body.isNotBlank()) {
-                if (syntax.isNotBlank()) {
-                    error = "先修好语法再保存：$syntax"
-                } else {
-                    onSave(name.trim(), desc.trim(), body)
-                }
-            }
-        },
-        dismissButton = {
-            JDialogTextButton(onClick = onDismiss) { Text("取消", color = TextDim, fontSize = 13.sp) }
-        },
-    )
-}
 
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JButton("取消", small = true, kind = JBtn.Ghost) { tryBack() }
+                JButton(
+                    "保存脚本", small = true,
+                    enabled = name.isNotBlank() && body.isNotBlank(),
+                ) { save() }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+    }
+
+    if (showDiscard && active) {
+        JAlertDialog(
+            onDismissRequest = { showDiscard = false },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("放弃修改？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
+            text = { Text("还没保存，返回会丢掉这次改动。", color = TextSub, fontSize = 13.sp) },
+            confirmButton = {
+                JButton("放弃", kind = JBtn.Danger, small = true) {
+                    showDiscard = false; onBack()
+                }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { showDiscard = false }) {
+                    Text("继续编辑", color = TextDim, fontSize = 13.sp)
+                }
+            },
+        )
+    }
+}
 
 private val TEMPLATE = """
 # 打开设置看电池电量示例
