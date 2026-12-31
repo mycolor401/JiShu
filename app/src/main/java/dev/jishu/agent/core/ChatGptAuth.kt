@@ -798,6 +798,6 @@ object ChatGptAuth {
         }
     }
 
-    private const val LOGIN_TIMEOUT_MS = 300_000L
+    private const val LOGIN_TIMEOUT_MS: Long = 300_000L
     private const val REFRESH_SKEW_MS = 60_000L
 }

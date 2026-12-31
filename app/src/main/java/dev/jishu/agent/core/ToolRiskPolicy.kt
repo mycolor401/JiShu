@@ -26,7 +26,7 @@ object ToolRiskPolicy {
     /**
      * ui_action 分级。
      *  - 导航类（返回/主页/最近/通知/滑动/开 App）MEDIUM：有界可逆；
-     *  - 点击类（click_* / tap / long_press）HIGH：点中的可能正是提交/支付/删除控件，
+     *  - 点击类（click_…、tap、long_press）HIGH：点中的可能正是提交/支付/删除控件，
      *    审批时看不出落点后果，按最坏情况定级；
      *  - input HIGH：输入文本可能含密码/验证码/转账金额，且输入后常紧跟提交；
      *  - lock HIGH：锁屏会中断用户当前操作；

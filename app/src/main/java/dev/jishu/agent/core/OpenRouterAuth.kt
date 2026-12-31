@@ -33,7 +33,7 @@ object OpenRouterAuth {
     const val AUTH_URL = "https://openrouter.ai/auth"
     const val KEYS_URL = "$BASE_URL/auth/keys"
     const val CALLBACK_PATH = "/auth/callback"
-    private const val LOGIN_TIMEOUT_MS = 300_000L
+    private const val LOGIN_TIMEOUT_MS: Long = 300_000L
 
     /** 登录失败时给用户看的一句话。message 必须能直接显示，不含 Key/code。 */
     class AuthException(message: String) : Exception(message)
