@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -228,6 +230,15 @@ fun JiShuTheme(
                 CompositionLocalProvider(
                     LocalRippleConfiguration provides SoftRippleConfiguration,
                     LocalCOUIMaterialEffectEnabled provides false,
+                    // 全仓选区水滴/高亮统一主题色（唯一口径）：cursorBrush 只管
+                    // 光标竖杠，水滴走 LocalTextSelectionColors，不在根部提供就
+                    // 回落系统默认蓝——绿杠+蓝水滴（真机反馈，编辑页/输入框都中）。
+                    // 放 COUITheme 内层，COUI TextField/InputField 也读到这一份；
+                    // 深色气泡的白色高亮由 CopyMenu 局部覆盖，不受影响。
+                    LocalTextSelectionColors provides TextSelectionColors(
+                        handleColor = colors.accent,
+                        backgroundColor = colors.accent.copy(alpha = 0.28f),
+                    ),
                 ) {
                     Surface(color = colors.bg, modifier = Modifier.fillMaxSize()) { content() }
                 }
@@ -710,15 +721,18 @@ fun JIconButton(
  * JField 与各页直用处都收编到这里，保签名、调用点零改动。
  * minHeight 压到 54dp（COUI 默认 62）贴近原 M3 高度，防表单跳高；
  * label 走框外小字（与 JField 原形态一致），placeholder 作框内提示。
- * 垂直对齐：单行靠 minHeight+COUI 内容居中；多行 minHeight=0 让框高
- * 贴合内容（上下 insideMargin 对称），否则两行 placeholder 顶在
- * 54dp 框上半部、下方留空（真机实证）。
- * editor=true 是编辑器型大框（固定 height / heightIn(min=大)）：COUI
- * TextField 内容天生垂直居中且无对齐参数，340dp 框里一行字悬在正中
- * （真机实证）。改外框自绘描边、内层 BasicTextField 顶对齐，
- * 内容超框高时内层自己滚动（COUI None 模式内层真机空白，已弃）。
- * editor 时 modifier 的高度约束作用于
- * 编辑框本体（label 在框外，不占框高）。
+ * 垂直对齐：单行靠 minHeight+COUI 内容居中。
+ * 多行与 editor=true（编辑器型大框，固定 height / heightIn(min=大)）
+ * 都不走 COUI：COUI TextField 内容天生垂直居中且无对齐参数，340dp
+ * 框里一行字悬在正中（真机实证）；多行时框高只按 value 行数算，
+ * placeholder 折行比 value 多就溢出框外（快捷指令两行 placeholder
+ * 第二行掉到框下，真机实证）。改外框自绘描边、内层 BasicTextField
+ * 顶对齐：多行框高随行数长（到 maxLines 后内层滚动），placeholder
+ * 参与撑高（有字时透明占位，框高不跳）；editor 内容超框高时内层
+ * 自己滚动（COUI None 模式内层真机空白，已弃）。editor 时 modifier
+ * 的高度约束作用于编辑框本体（label 在框外，不占框高）。
+ * maxLines/minLines > 1 即多行，哪怕调用点忘了 singleLine=false
+ * （批注框就是只传了 minLines=2/maxLines=4）。
  */
 @Composable
 fun JInput(
@@ -740,15 +754,25 @@ fun JInput(
     isError: Boolean = false,
     editor: Boolean = false,
 ) {
-    // 无 label 时 modifier 直达 TextField：height/weight 等尺寸约束不能被 Column 包装吞掉
+    val effectiveSingleLine = singleLine && maxLines <= 1 && minLines <= 1
+    // 行高兜底：调用点只给 fontSize 时补 1.4 倍行高，
+    // 否则多行文字行距过紧、框高与内容对不齐
+    val style = textStyle.copy(
+        color = if (textStyle.color == Color.Unspecified) TextMain else textStyle.color,
+        lineHeight = if (textStyle.lineHeight == androidx.compose.ui.unit.TextUnit.Unspecified &&
+            textStyle.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified
+        ) (textStyle.fontSize.value * 1.4f).sp else textStyle.lineHeight,
+    )
+    // 无 label 时 modifier 直达输入框：height/weight 等尺寸约束不能被 Column 包装吞掉
     // （提示词编辑 height(340dp)、脚本 heightIn(min=220dp)、终端 Row weight 都靠它）。
-    if (label.isEmpty() && editor) {
+    // 密码多行无调用点，仍走 COUI 保眼睛切换；其余多行/editor 自绘（见上）。
+    if (label.isEmpty() && (editor || (!effectiveSingleLine && !password))) {
         var focused by remember { mutableStateOf(false) }
         val shape = RoundedCornerShape(LocalJiShuColors.current.fieldRadius)
         Box(
-            modifier
-                .clip(shape)
-                .border(
+            modifier.then(
+                if (mode == TextFieldMode.None) Modifier
+                else Modifier.clip(shape).border(
                     0.5.dp,
                     when {
                         isError -> Danger
@@ -756,33 +780,43 @@ fun JInput(
                         else -> Line
                     },
                     shape,
-                ),
+                )
+            ),
             contentAlignment = Alignment.TopStart,
         ) {
             // 内层不用 COUI TextField None 模式：真机实证它在固定高框里
-            // 内容不显示（提示词层编辑打开空白，批3后回归）。编辑器是
-            // 长文本场景，foundation BasicTextField 顶对齐+内滚动行为确定。
+            // 内容不显示（提示词层编辑打开空白，批3后回归）。长文本场景
+            // foundation BasicTextField 顶对齐+内滚动行为确定。
             BasicTextField(
                 value = value,
                 onValueChange = onChange,
-                modifier = Modifier
-                    .matchParentSize()
+                modifier = (if (editor) Modifier.matchParentSize() else Modifier.fillMaxWidth())
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .onFocusChanged { focused = it.isFocused },
                 enabled = enabled,
-                textStyle = textStyle.copy(
-                    color = if (textStyle.color == Color.Unspecified) TextMain else textStyle.color,
-                    lineHeight = if (textStyle.lineHeight == androidx.compose.ui.unit.TextUnit.Unspecified &&
-                        textStyle.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified
-                    ) (textStyle.fontSize.value * 1.4f).sp else textStyle.lineHeight,
-                ),
+                // 自绘框没有 COUI 的禁用态压暗，手动给一档
+                textStyle = if (enabled) style else style.copy(color = TextDim),
                 keyboardOptions = keyboardOptions,
                 visualTransformation = visualTransformation,
+                singleLine = false,
+                maxLines = if (editor) Int.MAX_VALUE else maxLines,
+                minLines = if (editor) 1 else minLines,
                 cursorBrush = SolidColor(Accent),
                 decorationBox = { inner ->
                     Box {
-                        if (value.isEmpty() && placeholder.isNotEmpty()) {
-                            Text(placeholder, color = TextDim, fontSize = textStyle.fontSize)
+                        if (placeholder.isNotEmpty() && (!editor || value.isEmpty())) {
+                            // 多行时 placeholder 始终参与布局撑高：空值时显形，
+                            // 有字时透明占位——框高按 placeholder 行数起步、
+                            // 随内容长，placeholder 不再溢出框外，输入时不跳高。
+                            Text(
+                                placeholder,
+                                style = style.copy(
+                                    color = if (value.isEmpty()) TextDim else Color.Transparent,
+                                ),
+                                maxLines = if (editor) Int.MAX_VALUE else maxLines,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics { },
+                            )
                         }
                         inner()
                     }
@@ -803,22 +837,15 @@ fun JInput(
                 errorColor = Danger,
             ),
             cornerRadius = LocalJiShuColors.current.fieldRadius,
-            minHeight = if (mode == TextFieldMode.None || !singleLine) 0.dp else 54.dp,
+            minHeight = if (mode == TextFieldMode.None || !effectiveSingleLine) 0.dp else 54.dp,
             label = placeholder,
             enabled = enabled,
             isError = isError,
             // 密码框用 COUI 自带眼睛切换（批2 新增，原 M3 版无可见切换）
             showPasswordToggle = password,
-            // 行高兜底：调用点只给 fontSize 时补 1.4 倍行高，
-            // 否则多行文字行距过紧、框高与内容对不齐
-            textStyle = textStyle.copy(
-                color = if (textStyle.color == Color.Unspecified) TextMain else textStyle.color,
-                lineHeight = if (textStyle.lineHeight == androidx.compose.ui.unit.TextUnit.Unspecified &&
-                    textStyle.fontSize != androidx.compose.ui.unit.TextUnit.Unspecified
-                ) (textStyle.fontSize.value * 1.4f).sp else textStyle.lineHeight,
-            ),
+            textStyle = style,
             keyboardOptions = keyboardOptions,
-            singleLine = singleLine,
+            singleLine = effectiveSingleLine,
             maxLines = maxLines,
             minLines = minLines,
             visualTransformation = if (password) VisualTransformation.None else visualTransformation,

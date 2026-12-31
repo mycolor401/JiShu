@@ -30,8 +30,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Add
@@ -45,7 +43,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -475,47 +472,39 @@ private fun BasicTextFieldLike(
     onChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 光标竖杠与选区水滴必须同色：cursorBrush 只管竖杠，水滴走 LocalTextSelectionColors，
-    // 不提供就回落系统默认蓝（绿杠+蓝水滴）。两者共用同一个 accent。
-    val accent = Accent
-    CompositionLocalProvider(
-        LocalTextSelectionColors provides TextSelectionColors(
-            handleColor = accent,
-            backgroundColor = accent.copy(alpha = 0.28f),
-        ),
-    ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            modifier = modifier,
-            textStyle = TextStyle(fontSize = 15.sp, color = TextMain),
-            cursorBrush = SolidColor(accent),
-            maxLines = 5,
-            decorationBox = { inner ->
-                /*
-                 * 这里绝对不能用 Modifier.fillMaxSize()。
-                 *
-                 * 1303 踩过的坑：给它 fillMaxSize 后，Box 会吃下父级给的**最大高度**
-                 * （输入区在 Column 里是非权重子项，拿到的是整屏剩余高度），
-                 * 输入框当场被撑成整屏大白块。decorationBox 只该按内容高度走。
-                 * 垂直居中本来就成立：外层 heightIn(min=44) 把最小高度约束传下来，
-                 * Box 会 respect 这个最小约束并按 CenterStart 居中内容。
-                 */
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) {
-                        Text(
-                            "让机枢做事，或贴一张图和文件",
-                            color = TextDim,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    inner()
+    // 光标竖杠 Accent 与选区水滴同色：水滴走 JiShuTheme 根部统一提供的
+    // LocalTextSelectionColors（全仓一份），这里只管竖杠。
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        modifier = modifier,
+        textStyle = TextStyle(fontSize = 15.sp, color = TextMain),
+        cursorBrush = SolidColor(Accent),
+        maxLines = 5,
+        decorationBox = { inner ->
+            /*
+             * 这里绝对不能用 Modifier.fillMaxSize()。
+             *
+             * 1303 踩过的坑：给它 fillMaxSize 后，Box 会吃下父级给的**最大高度**
+             * （输入区在 Column 里是非权重子项，拿到的是整屏剩余高度），
+             * 输入框当场被撑成整屏大白块。decorationBox 只该按内容高度走。
+             * 垂直居中本来就成立：外层 heightIn(min=44) 把最小高度约束传下来，
+             * Box 会 respect 这个最小约束并按 CenterStart 居中内容。
+             */
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text(
+                        "让机枢做事，或贴一张图和文件",
+                        color = TextDim,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-            },
-        )
-    }
+                inner()
+            }
+        },
+    )
 }
 
 /** 输入框上方的快捷指令条：点一下把预设文本填进输入框，不发送。 */
