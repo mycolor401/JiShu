@@ -69,6 +69,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -605,6 +609,14 @@ internal fun MessageRow(
                     val userLong = m.text.length > 600
                     // 长按命中判定：这段文字登记到当前 CopyLongPressBox 的文本表里
                     val bubbleHit = rememberTextHitTarget()
+                    val bubbleStyle = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = (23 * cfg.lineHeightScale).sp,
+                        letterSpacing = 0.2.sp,
+                    )
+                    // 气泡总宽上限 300，扣左右内边距 28 后文字上限 272；
+                    // 定宽到最长行，右侧不再多出一截留白
+                    val bubbleTextWidth = rememberBubbleTextWidth(m.text, bubbleStyle, 272.dp)
                     Column(
                         Modifier
                             .widthIn(max = 300.dp)
@@ -614,12 +626,10 @@ internal fun MessageRow(
                         Text(
                             m.text,
                             color = TextMain,
-                            fontSize = 15.sp,
-                            lineHeight = (23 * cfg.lineHeightScale).sp,
-                            letterSpacing = 0.2.sp,
+                            style = bubbleStyle,
                             maxLines = if (userLong && !userExpanded) 12 else Int.MAX_VALUE,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.textHitTarget(bubbleHit),
+                            modifier = Modifier.width(bubbleTextWidth).textHitTarget(bubbleHit),
                             onTextLayout = { bubbleHit?.layout = it },
                         )
                         if (userLong) {
@@ -800,6 +810,38 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
 }
 
 /**
+ * 气泡文字的实际最长行宽。
+ *
+ * Compose 的 Text 换行后布局宽 = 约束上限（不是最长行宽），气泡按它
+ * wrap-content 就会撑到 max 宽：两行消息第一行没写满时，右侧留白明显
+ * 比左侧内边距大（真机截图红圈）。先用 TextMeasurer 按同一字号量出
+ * 最长一行的真实宽度，再把 Text 定宽到它，气泡就贴着文字、左右内
+ * 边距对称。长文（>600 字折叠态）本来就满宽，不量、直接给上限，
+ * 免得每条长消息都做一次全量测量。
+ */
+@Composable
+private fun rememberBubbleTextWidth(text: String, style: TextStyle, maxWidth: Dp): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(text, style, maxWidth, density) {
+        if (text.length > 600) return@remember maxWidth
+        val maxPx = with(density) { maxWidth.roundToPx() }
+        val r = measurer.measure(
+            AnnotatedString(text),
+            style,
+            constraints = Constraints(maxWidth = maxPx),
+        )
+        var widest = 0f
+        for (i in 0 until r.lineCount) {
+            val w = r.getLineRight(i) - r.getLineLeft(i)
+            if (w > widest) widest = w
+        }
+        // +1px 防取整后比最长行窄一丝导致重新换行多出一行
+        with(density) { (widest + 1f).toDp() }.coerceAtMost(maxWidth)
+    }
+}
+
+/**
  * 排队待发的插话气泡（图三那种形态）。
  *
  * 它长得和普通用户气泡一样（右对齐、主题色底），因为**它就是一条用户消息**，
@@ -817,14 +859,19 @@ internal fun PendingBubble(
     onRecall: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        Text(
-            p.text,
-            color = Color.White,
+        val pendingStyle = TextStyle(
             fontSize = 15.sp,
             lineHeight = 23.sp,
             letterSpacing = 0.2.sp,
+        )
+        // 同用户气泡：定宽到最长行+左右内边距 30，右侧留白与左侧对称
+        val pendingTextWidth = rememberBubbleTextWidth(p.text, pendingStyle, 260.dp)
+        Text(
+            p.text,
+            color = Color.White,
+            style = pendingStyle,
             modifier = Modifier
-                .widthIn(max = 290.dp)
+                .width(pendingTextWidth + 30.dp)
                 // 半透明一点：它是「已发出但还没生效」的中间态，
                 // 和已生效的用户气泡能一眼分开，又不至于像禁用态那样读不清
                 .background(AccentStrong.copy(alpha = 0.85f), BubbleShape)

@@ -1039,12 +1039,24 @@ fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
+            // 值长了自动降档字号而不是省略：电量「88% · 18.9℃」曾被截成
+            // 「88% · 18.9…」，温度尾巴看不见（真机截图）。半宽卡内宽约
+            // 150dp，16sp 下 11 字符约 100dp，余量充足；再长继续降。
             Text(
                 value,
                 color = TextMain,
-                fontSize = 22.sp,
+                fontSize = when {
+                    value.length <= 6 -> 22.sp
+                    value.length <= 9 -> 18.sp
+                    value.length <= 13 -> 16.sp
+                    else -> 13.sp
+                },
                 fontWeight = FontWeight.Bold,
+                // 行高钉死 26sp：降字号只缩字形不缩行盒，同排两卡标签不错位
+                lineHeight = 26.sp,
                 maxLines = 1,
+                softWrap = false,
+                // 超长值兜底省略，不硬裁切
                 overflow = TextOverflow.Ellipsis,
             )
             Text(

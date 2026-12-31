@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -379,11 +378,17 @@ private fun TableBox(lines: List<String>) {
         Modifier
             .fillMaxWidth()
             .background(CardAlt, ChipShape)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .padding(horizontal = 11.dp, vertical = 4.dp),
     ) {
         rows.forEachIndexed { i, cells ->
-            // 每列 weight 均分屏宽：列等宽即对齐，长内容 softWrap 换行，不用左右滑
-            Row(Modifier.fillMaxWidth()) {
+            // 每列 weight 均分屏宽：列等宽即对齐，长内容 softWrap 换行，不用左右滑。
+            // 行间加分隔线 + 上下留白：原来只有表头下有一条线，多行单元格各自
+            // 换行时看不出哪几行属于同一条记录（真机截图图三图四）。
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp),
+            ) {
                 (0 until cols).forEach { c ->
                     val cellHit = rememberTextHitTarget()
                     Text(
@@ -402,10 +407,14 @@ private fun TableBox(lines: List<String>) {
                     )
                 }
             }
-            if (i == 0 && rows.size > 1) {
-                Spacer(Modifier.height(5.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                Spacer(Modifier.height(4.dp))
+            if (i < rows.size - 1) {
+                // 表头下用实线、数据行间用淡一档的线：分界清楚但不抢内容
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(if (i == 0) Line else Line.copy(alpha = 0.55f)),
+                )
             }
         }
     }
