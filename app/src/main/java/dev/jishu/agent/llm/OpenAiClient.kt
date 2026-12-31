@@ -282,8 +282,8 @@ class OpenAiClient(private val prefs: Prefs) {
         // 队列总量以一轮回答长度为界（Finished 本就含全文），不会无界膨胀。
         // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
         val prof = profile ?: prefs.activeProfile
-        val fallback = if (!allowFailover) null
-            else dev.jishu.agent.core.Failover.resolve(prefs.profiles, prof)
+        val fallback = (if (!allowFailover) null
+            else dev.jishu.agent.core.Failover.resolve(prefs.profiles, prof))
             ?: return streamSingle(prof, messages, tools, onDegrade)
                 .buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
         // 有备用档案：主档案还没吐内容就因端点不可用失败时，切备用重发一次。
