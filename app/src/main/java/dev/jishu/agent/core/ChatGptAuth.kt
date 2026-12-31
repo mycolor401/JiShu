@@ -1,10 +1,11 @@
 package dev.jishu.agent.core
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -436,15 +437,21 @@ object ChatGptAuth {
 
         // loopback 监听：随机空闲端口，只绑 127.0.0.1，路径固定 /auth/callback（官方要求）
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        // 用户在界面点取消时立刻关监听，别让 accept 挂满超时。
+        // 公开 API 里没有「取消一开始就回调」的 Job 钩子（invokeOnCompletion 的
+        // onCancelling 参数是内部 API，公开版要等 job 彻底完成才触发，而 accept
+        // 正阻塞着、job 完不成），所以起一个子协程守着：父协程被取消时它跟着
+        // 取消，finally 关掉 ServerSocket 让 accept 抛 SocketException。
+        // 正常结束时在下面 finally 里主动 cancel 它，否则 withContext 会等它。
+        val cancelWatcher = launch {
+            try {
+                awaitCancellation()
+            } finally {
+                runCatching { server.close() }
+            }
+        }
         try {
             server.soTimeout = LOGIN_TIMEOUT_MS
-            // 用户在界面点取消时立刻关监听，别让 accept 挂满超时。
-            // Job 没有 invokeOnCancellation（那是 CancellableContinuation 的成员），
-            // 用 invokeOnCompletion(onCancelling = true)：取消一开始就触发，
-            // 默认 onCancelling = false 会等阻塞的 accept 返回、job 彻底完成才触发
-            currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
-                if (cause != null) runCatching { server.close() }
-            }
             val redirectUri = "http://127.0.0.1:${server.localPort}$CALLBACK_PATH"
             val url = buildAuthorizeUrl(
                 clientId = existing?.clientId ?: DYNAMIC_CLIENT_ID,
@@ -524,13 +531,14 @@ object ChatGptAuth {
         } catch (e: AuthException) {
             throw e
         } catch (e: Exception) {
-            // 取消时监听被上面的 invokeOnCompletion 关掉，accept 抛 SocketException 而非
+            // 取消时监听被上面的 cancelWatcher 关掉，accept 抛 SocketException 而非
             // CancellationException——按协程是否还活着判断，别把用户主动取消报成登录失败
             if (e is kotlinx.coroutines.CancellationException ||
                 !currentCoroutineContext().isActive
             ) throw kotlinx.coroutines.CancellationException("sign-in cancelled")
             throw AuthException("登录失败：${e.message ?: e.javaClass.simpleName}")
         } finally {
+            cancelWatcher.cancel()
             runCatching { server.close() }
         }
     }
