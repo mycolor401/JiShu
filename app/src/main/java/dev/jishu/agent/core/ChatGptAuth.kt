@@ -1,6 +1,7 @@
 package dev.jishu.agent.core
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -437,9 +438,12 @@ object ChatGptAuth {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         try {
             server.soTimeout = LOGIN_TIMEOUT_MS
-            // 用户在界面点取消时立刻关监听，别让 accept 挂满超时
-            currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCancellation {
-                runCatching { server.close() }
+            // 用户在界面点取消时立刻关监听，别让 accept 挂满超时。
+            // Job 没有 invokeOnCancellation（那是 CancellableContinuation 的成员），
+            // 用 invokeOnCompletion(onCancelling = true)：取消一开始就触发，
+            // 默认 onCancelling = false 会等阻塞的 accept 返回、job 彻底完成才触发
+            currentCoroutineContext()[Job]?.invokeOnCompletion(onCancelling = true) { cause ->
+                if (cause != null) runCatching { server.close() }
             }
             val redirectUri = "http://127.0.0.1:${server.localPort}$CALLBACK_PATH"
             val url = buildAuthorizeUrl(
@@ -520,7 +524,7 @@ object ChatGptAuth {
         } catch (e: AuthException) {
             throw e
         } catch (e: Exception) {
-            // 取消时监听被 invokeOnCancellation 关掉，accept 抛 SocketException 而非
+            // 取消时监听被上面的 invokeOnCompletion 关掉，accept 抛 SocketException 而非
             // CancellationException——按协程是否还活着判断，别把用户主动取消报成登录失败
             if (e is kotlinx.coroutines.CancellationException ||
                 !currentCoroutineContext().isActive
