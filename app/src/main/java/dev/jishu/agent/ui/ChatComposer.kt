@@ -268,7 +268,7 @@ internal fun Composer(
                             .padding(start = 6.dp, top = 2.dp)
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(ControlSoft, CircleShape)
+                            .background(ControlFaint, CircleShape)
                             .clickable { onAdd() },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -285,7 +285,7 @@ internal fun Composer(
                                 .padding(start = 6.dp, top = 2.dp)
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(ControlSoft, CircleShape)
+                                .background(ControlFaint, CircleShape)
                                 .clickable { onVoice() },
                             contentAlignment = Alignment.Center,
                         ) {

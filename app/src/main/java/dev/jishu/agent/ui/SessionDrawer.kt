@@ -126,7 +126,7 @@ fun SessionDrawer(
                         letterSpacing = 0.3.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    JIconButton(Icons.Outlined.Edit, "新对话", bg = ControlSoft) {
+                    JIconButton(Icons.Outlined.Edit, "新对话", bg = ControlFaint) {
                         onClose(); state.newSession()
                     }
                 }

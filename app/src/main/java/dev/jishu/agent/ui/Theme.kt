@@ -95,6 +95,11 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
 @get:Composable val Bg: Color get() = LocalJiShuColors.current.bg
 @get:Composable val Card: Color get() = LocalJiShuColors.current.card
 @get:Composable val CardAlt: Color get() = LocalJiShuColors.current.cardAlt
+/** 圆钮浅档（输入框 +/麦克风、抽屉/面板/文件行圆钮）：只落在白卡上，
+ *  不需要 ControlSoft 那档显形深度——36~40dp 大圆面用 ControlSoft 显脏显黑
+ *  （真机反馈），浅一档与白卡协调、轮廓仍看得见。落在 CardAlt 上的控件
+ *  继续用 ControlSoft，别混用。 */
+@get:Composable val ControlFaint: Color get() = LocalJiShuColors.current.controlFaint
 /** 次级控件底（Secondary/Ghost 按钮、未选胶囊、中性徽标）：比 CardAlt 再深一档，
  *  在白卡和 CardAlt 卡上都显形——原来直接用 CardAlt，落在 CardAlt 卡（如对话页
  *  APK 文件卡、嵌套 JCard）上按钮底与卡同色隐形，72dp 最小宽全变成右侧留白。 */
@@ -1356,6 +1361,7 @@ data class JiShuColors(
     val bg: Color = Color(0xFFEEF0F3),
     val card: Color = Color(0xFFFFFFFF),
     val cardAlt: Color = Color(0xFFF5F7F9),
+    val controlFaint: Color = Color(0xFFF1F2F5),
     val controlSoft: Color = Color(0xFFEAEBEE),
     val controlStrong: Color = Color(0xFFD9DBDE),
     val accent: Color = Color(0xFF00A870),
@@ -1394,6 +1400,7 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     val cardAlt = if (dark) Color(0xFF232830) else Color(0xFFF7F8FB)
     // 次级控件底：cardAlt 向文字色掺一档，与 card/cardAlt 两层表面都拉开，
     // 按钮/胶囊/徽标落在任何一层上都显形（同色隐形=右侧假留白，真机实证）。
+    val controlFaint = androidx.compose.ui.graphics.lerp(cardAlt, if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B), if (dark) 0.04f else 0.025f)
     val controlSoft = androidx.compose.ui.graphics.lerp(cardAlt, if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B), if (dark) 0.08f else 0.06f)
     val controlStrong = androidx.compose.ui.graphics.lerp(cardAlt, if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B), if (dark) 0.16f else 0.13f)
     val textMain = if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B)
@@ -1427,7 +1434,7 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     fun r(base: Float) = (base * radiusScale).coerceIn(4f, 40f).dp
     return JiShuColors(
         dark = dark, bg = bg, card = card, cardAlt = cardAlt,
-        controlSoft = controlSoft, controlStrong = controlStrong,
+        controlFaint = controlFaint, controlSoft = controlSoft, controlStrong = controlStrong,
         accent = accent, accentSoft = accentSoft, accentDeep = accentDeep, accentStrong = accentStrong,
         textMain = textMain, textSub = textSub, textDim = textDim, line = line,
         warn = warn, warnSoft = warnSoft, danger = danger, dangerSoft = dangerSoft,
