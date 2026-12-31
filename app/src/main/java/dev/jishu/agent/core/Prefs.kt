@@ -275,6 +275,30 @@ class Prefs(private val ctx: Context) {
         get() = sp.getString("thinking_level", "off") ?: "off"
         set(v) = sp.edit().putString("thinking_level", v).apply()
 
+    /* ---------------- Sign in with ChatGPT ---------------- */
+
+    /** 本机 host id（urn:uuid:…），首次登录前生成并恒定，见 ChatGptAuth.hostId。 */
+    var chatGptHostId: String
+        get() = sp.getString("chatgpt_host_id", "") ?: ""
+        set(v) = sp.edit().putString("chatgpt_host_id", v).apply()
+
+    /**
+     * 全部 ChatGPT 账号记录的密文（SecretStore 加密的 JSON 数组，含 token）。
+     * 只允许 ChatGptAuth 读写；备份导出绝不包含这个键。
+     */
+    var chatGptAccountsSealed: String
+        get() = sp.getString("chatgpt_accounts", "") ?: ""
+        set(v) {
+            // commit 同步落盘：refresh token 每次刷新都轮换，apply 的异步写若赶上进程被杀，
+            // 盘上留的是已作废的旧 token，下次刷新直接 invalid_grant 把会话弄死。
+            sp.edit().putString("chatgpt_accounts", v).commit()
+        }
+
+    /** 首次登录成功后的「正在使用 ChatGPT 套餐」说明只弹一次（官方 UI 指南）。 */
+    var chatGptWelcomeShown: Boolean
+        get() = sp.getBoolean("chatgpt_welcome_shown", false)
+        set(v) = sp.edit().putBoolean("chatgpt_welcome_shown", v).apply()
+
     /**
      * 历史上因为思考参数被 400 拒绝过的档案指纹（见 [Thinking.profileKey]）。
      *

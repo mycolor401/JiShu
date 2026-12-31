@@ -164,17 +164,19 @@ class ModelState(
      * **发请求用的仍是 `prof.model` 原值**，这里只影响文案。
      */
     fun currentModelName(): String {
-        val p = if (sessionModelId.isNotBlank()) {
+        val eff = effectiveProfile()
+        // 订阅档案在输入框 chip 上明示走套餐额度（官方 UI 指南：Using ChatGPT plan）
+        val suffix = if (eff.isChatGpt) " · ChatGPT套餐" else ""
+        if (sessionModelId.isNotBlank()) {
             val (pid, m) = decodeSessionBinding(sessionModelId)
             prefs.profiles.firstOrNull { it.id == pid }?.let { prof ->
                 // 绑了清单里的子模型就用它，否则用档案默认模型
                 return dev.jishu.agent.core.ModelName.short(
                     if (m.isNotBlank() && m != prof.model) m else prof.model
-                )
+                ) + suffix
             }
-            null
-        } else null
-        return dev.jishu.agent.core.ModelName.short((p ?: prefs.activeProfile).model)
+        }
+        return dev.jishu.agent.core.ModelName.short(prefs.activeProfile.model) + suffix
     }
 
     /** 设置思考等级：off / low / medium / high */
