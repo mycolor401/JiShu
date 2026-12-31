@@ -4,9 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import dev.jishu.agent.core.ApprovalPolicy
+import dev.jishu.agent.core.ApprovalFact
 import dev.jishu.agent.core.ApprovalRequest
+import dev.jishu.agent.core.ApprovalTiming
 import dev.jishu.agent.core.AskBus
+import dev.jishu.agent.core.CapsuleBus
 import dev.jishu.agent.core.Risk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -16,9 +18,10 @@ import kotlinx.coroutines.launch
 /**
  * 审批与追问领域（AppState 拆分第 7 块）。
  *
- * 这块的难点在于**每条审批都有自己的倒计时**：收到请求时起、用户点按钮或超时时停。
- * 所以倒计时 Job 跟着请求一起放进 [Entry]，由这里成对管理，
- * 外部只能通过 show / take / clear 操作，避免「Job 在 A 处取消、字段在 B 处重置」。
+ * 超时口径（ApprovalTiming 唯一来源）：**只有队首、且应用在后台时才倒计时**。
+ * 前台看着弹窗时暂停——用户正审着长命令不能被自动拒绝；排队中的不计时，
+ * 轮到队首才开始（旧实现每条入队就各自倒计时，没轮到就可能先过期）。
+ * 全队列共用一个计时协程，零浪费：队列空时协程不存在。
  *
  * 超时后的动作（engine.resolveApproval + notice）留在 AppState：
  * 那是业务副作用，不属于状态机。
@@ -29,7 +32,13 @@ import kotlinx.coroutines.launch
  * 弹窗却再也不会出现，只能干等 10 分钟硬超时（看着就是「任务突然没动静了」）。
  * 改成队列之后：弹窗先显示队首，答完自动弹下一条，谁也不会被顶掉。
  */
-class ApprovalState(private val scope: CoroutineScope) {
+class ApprovalState(
+    private val scope: CoroutineScope,
+    /** 应用是否在前台；可注入便于单测，生产读 CapsuleBus 的前后台标记。 */
+    private val foreground: () -> Boolean = { CapsuleBus.isForeground() },
+    /** 计时节拍（毫秒）；单测可调小加速，生产 1 秒。 */
+    private val tickMs: Long = 1000L,
+) {
 
     /**
      * 一条待审批：请求本体 + 自己的剩余秒数 + 自己的超时回调。
@@ -39,20 +48,12 @@ class ApprovalState(private val scope: CoroutineScope) {
      */
     class Entry(
         val req: ApprovalRequest,
-        remainSec: Int,
+        timeoutSec: Int,
         internal val onTimeout: (ApprovalRequest) -> Unit,
     ) {
-        var remain by mutableStateOf(remainSec)
+        /** 剩余秒数（Compose 状态）：只有成为队首且在后台时才递减。 */
+        var remain by mutableStateOf(timeoutSec.coerceAtLeast(0))
             internal set
-        internal var timer: Job? = null
-
-        /**
-         * 到期时间戳（非 Compose 状态）。
-         *
-         * 中枢列表只需要「现在还剩几秒」，用它按当前时间反算，
-         * 读取时不订阅 [remain] 那个每秒变化的 State——否则中枢整页每秒重组一次。
-         */
-        val expiresAt: Long = System.currentTimeMillis() + remainSec.coerceAtLeast(0) * 1000L
     }
 
     /**
@@ -68,9 +69,32 @@ class ApprovalState(private val scope: CoroutineScope) {
         val sessionId: Long,
         val remainSec: Int,
         val canAlways: Boolean,
+        /** 完整参数文本（与弹窗同口径，中枢卡展开看全文用） */
+        val fullArgs: String = "",
+        val fullArgsTotal: Int = 0,
+        val facts: List<ApprovalFact> = emptyList(),
+        /** 「总是允许」实际放开的范围；null = 只能逐次确认 */
+        val grantLabel: String? = null,
+        /** 是否队首（正在弹窗展示的那条）；排队中的不计时 */
+        val isHead: Boolean = false,
+        /** 队首且前台查看中：倒计时暂停，不会超时 */
+        val paused: Boolean = false,
     )
 
     private val queue = mutableStateListOf<Entry>()
+
+    /**
+     * 子引擎审批的裁决回填（token → 发起引擎的 resolveApproval）。
+     * 主引擎审批不登记，ChatState 回落到主引擎。答完/超时/清队列时摘除。
+     */
+    private val resolvers = HashMap<Long, (Long, dev.jishu.agent.core.ApprovalDecision) -> Unit>()
+
+    /**
+     * 队首需要在后台通知用户时回调（转后台瞬间 / 排队晋升队首且在后台）。
+     * ChatState 注册：按通知开关决定是否真发。排队中的不通知，
+     * 文案秒数与队首实际剩余一致。
+     */
+    var onHeadNeedsNotify: ((ApprovalRequest, Int) -> Unit)? = null
 
     /**
      * 队列并发保护锁。
@@ -85,8 +109,16 @@ class ApprovalState(private val scope: CoroutineScope) {
     /** 队首待审批；非 null 时界面必须弹窗，否则对应引擎会一直挂起 */
     val approval: ApprovalRequest? get() = synchronized(lock) { queue.firstOrNull()?.req }
 
-    /** 队首还剩多少秒自动拒绝 */
+    /** 队首还剩多少秒（后台未处理）自动拒绝 */
     val approvalRemainSec: Int get() = synchronized(lock) { queue.firstOrNull()?.remain ?: 0 }
+
+    /**
+     * 队首倒计时是否暂停中（前台查看中）。
+     * Compose 状态：计时协程每节拍刷新，弹窗据此把倒计时换成
+     * 「前台查看中，不会自动拒绝」，不显示误导秒数。
+     */
+    var approvalPaused by mutableStateOf(false)
+        private set
 
     /** 排队中的审批总数（弹窗可显示「还有 N 条」） */
     val pendingCount: Int get() = synchronized(lock) { queue.size }
@@ -111,34 +143,93 @@ class ApprovalState(private val scope: CoroutineScope) {
     private var askTimer: Job? = null
 
     /**
-     * 入队一条审批并起它自己的倒计时。
-     * [onTimeout] 在倒计时归零且请求仍在队列里时回调（当前实现是自动拒绝并提示）。
+     * 入队一条审批。倒计时不在入队时起：只有队首在后台才走秒，
+     * 由全队列共用的计时协程驱动（见 [ensureTicker]）。
+     * [onTimeout] 在队首后台倒计时归零时回调（当前实现是超时未处理并提示）。
      */
-    fun show(req: ApprovalRequest, timeoutSec: Int, onTimeout: (ApprovalRequest) -> Unit) {
-        val e = Entry(req, timeoutSec, onTimeout)
+    fun show(
+        req: ApprovalRequest,
+        timeoutSec: Int,
+        resolver: ((Long, dev.jishu.agent.core.ApprovalDecision) -> Unit)? = null,
+        onTimeout: (ApprovalRequest) -> Unit,
+    ) {
         synchronized(lock) {
             // 同一个 token 重复上报（并发重发/工具重放）不重复入队，否则会弹两次同样的框
             if (queue.any { it.req.token == req.token }) return
-            queue.add(e)
+            if (resolver != null) resolvers[req.token] = resolver
+            queue.add(Entry(req, timeoutSec, onTimeout))
+            // 队首的暂停状态立刻定下来，弹窗第一帧就别显示误导倒计时
+            if (queue.size == 1) approvalPaused = foreground()
         }
-        e.timer = scope.launch {
-            while (e.remain > 0) {
-                delay(1000)
-                // 已被答掉 / 被 clear() 清掉：这个协程使命结束
-                if (synchronized(lock) { queue.none { it === e } }) return@launch
-                e.remain -= 1
+        ensureTicker()
+    }
+
+    private var ticker: Job? = null
+
+    /**
+     * 全队列唯一的计时协程：队列非空时存在，空了自停。
+     * 每节拍只处理队首：前台暂停（刷新 [approvalPaused] 供弹窗显示），
+     * 后台走一秒；归零则摘下队首并回调 onTimeout，下一条自动成为队首
+     * 并从满格开始计（排队时间不扣它的额度）。
+     */
+    private fun ensureTicker() {
+        synchronized(lock) {
+            if (ticker?.isActive == true) return
+            ticker = scope.launch {
+                var wasForeground = foreground()
+                var lastNotifiedToken = -1L
+                while (true) {
+                    delay(tickMs)
+                    var expired: Entry? = null
+                    var notifyHead: Pair<ApprovalRequest, Int>? = null
+                    synchronized(lock) {
+                        val head = queue.firstOrNull()
+                        if (head == null) {
+                            approvalPaused = false
+                            lastNotifiedToken = -1L
+                            // 锁内先摘登记再退出：否则 show() 可能看到「协程还活着」
+                            // 而不再启动新计时，队列却已经非空——队首永远不超时
+                            ticker = null
+                            return@launch
+                        }
+                        val fg = foreground()
+                        approvalPaused = fg
+                        if (!fg && (wasForeground || head.req.token != lastNotifiedToken)) {
+                            // 前台到达没通知、切后台倒计时在走：补发队首通知；
+                            // 排队晋升队首且在后台同样补发（排队期间不通知）
+                            notifyHead = head.req to head.remain
+                            lastNotifiedToken = head.req.token
+                        }
+                        wasForeground = fg
+                        if (ApprovalTiming.shouldTick(isHead = true, foreground = fg)) {
+                            if (head.remain > 0) head.remain -= 1
+                            if (head.remain <= 0) {
+                                queue.remove(head)
+                                expired = head
+                            }
+                        }
+                    }
+                    // 回调在锁外：onTimeout/通知都是业务副作用，不能在队列锁里跑
+                    notifyHead?.let { (req, remain) -> onHeadNeedsNotify?.invoke(req, remain) }
+                    expired?.let { it.onTimeout(it.req) }
+                }
             }
-            // 只有「到期时自己还在队里」才回调：已被答掉/被清掉的不重复处理
-            if (synchronized(lock) { queue.remove(e) }) onTimeout(req)
         }
     }
 
-    /** 关闭全部弹窗并停掉所有倒计时（仅全局动作，例如退出时兜底） */
+    /** 取走某条审批的裁决回填（子引擎用）；没有返回 null（主引擎审批）。 */
+    fun consumeResolver(
+        token: Long,
+    ): ((Long, dev.jishu.agent.core.ApprovalDecision) -> Unit)? =
+        synchronized(lock) { resolvers.remove(token) }
+
+    /** 关闭全部弹窗（仅全局动作，例如退出时兜底）。计时协程发现队列空会自停。 */
     fun clear() {
         synchronized(lock) {
-            queue.forEach { it.timer?.cancel() }
             queue.clear()
+            resolvers.clear()
         }
+        approvalPaused = false
     }
 
     /**
@@ -149,65 +240,56 @@ class ApprovalState(private val scope: CoroutineScope) {
      */
     fun clearForSession(sessionId: Long) {
         synchronized(lock) {
-            val hit = queue.filter { it.req.sessionId == sessionId || it.req.sessionId == 0L }
-            hit.forEach { it.timer?.cancel() }
+            val hit = queue.filter { it.req.sessionId == sessionId }
+            hit.forEach { resolvers.remove(it.req.token) }
             queue.removeAll(hit)
         }
     }
 
-    /** 取下队首那条审批并复位它的倒计时（回答审批时调用） */
-    fun take(): ApprovalRequest? {
-        synchronized(lock) {
-            val e = queue.firstOrNull() ?: return null
-            e.timer?.cancel()
-            queue.remove(e)
-            return e.req
-        }
+    /** 取下队首那条审批（回答审批时调用）；下一条成为队首并开始自己的计时 */
+    fun take(): ApprovalRequest? = synchronized(lock) {
+        if (queue.isEmpty()) null else queue.removeAt(0).req
     }
 
     /**
      * 按 token 取走指定的一条审批（中枢卡片直接处理「非队首」那条时用）。
-     *
-     * 只取消它自己的计时器、只移除它自己——队首和其它排队中的条目原样保留。
+     * 只移除它自己——队首和其它排队中的条目原样保留。
      * 找不到返回 null（可能刚被超时或另一处答掉了）。
      */
-    fun take(token: Long): ApprovalRequest? {
-        synchronized(lock) {
-            val e = queue.firstOrNull { it.req.token == token } ?: return null
-            e.timer?.cancel()
-            queue.remove(e)
-            return e.req
-        }
+    fun take(token: Long): ApprovalRequest? = synchronized(lock) {
+        val e = queue.firstOrNull { it.req.token == token } ?: return null
+        queue.remove(e)
+        e.req
     }
 
-    /** 当前队列快照：按入队顺序返回，剩余秒数按 [now] 反算。 */
+    /** 当前队列快照：按入队顺序返回，队首标记与暂停状态一并给出。 */
     fun pending(now: Long = System.currentTimeMillis()): List<Snap> = synchronized(lock) {
-        queue.map { e ->
-        val rem = ((e.expiresAt - now + 999L) / 1000L).toInt().coerceAtLeast(0)
-        Snap(
-            token = e.req.token,
-            toolName = e.req.toolName,
-            risk = e.req.risk,
-            argsPreview = e.req.argsPreview,
-            sessionId = e.req.sessionId,
-            remainSec = rem,
-            canAlways = canAlways(e.req),
-        )
+        val fg = foreground()
+        queue.mapIndexed { index, e ->
+            Snap(
+                token = e.req.token,
+                toolName = e.req.toolName,
+                risk = e.req.risk,
+                argsPreview = e.req.argsPreview,
+                sessionId = e.req.sessionId,
+                remainSec = e.remain,
+                canAlways = canAlways(e.req),
+                fullArgs = e.req.fullArgs,
+                fullArgsTotal = e.req.fullArgsTotal,
+                facts = e.req.facts,
+                grantLabel = e.req.grantLabel,
+                isHead = index == 0,
+                paused = index == 0 && fg,
+            )
         }
     }
 
     companion object {
-        /**
-         * 这条审批是否有「总是允许」粒度。
-         *
-         * 与 ApprovalDialog 同一套判据：命令前缀 → 逐字命令 → 工具级（高危 shell 不给工具级）。
-         * 抽到一处，弹窗和中枢卡片的按钮才不会一条显示一条不显示。
-         */
-        fun canAlways(req: ApprovalRequest): Boolean {
-            val prefix = req.cmdPrefix?.takeIf { it.isNotBlank() }
-            val exact = req.cmdExact?.takeIf { it.isNotBlank() }
-            return prefix != null || exact != null || ApprovalPolicy.allowToolLevelGrant(req.toolName, req.risk)
-        }
+        /** 这条审批是否有「总是允许」粒度（引擎下发的 grantLabel 为准）。 */
+        fun canAlways(req: ApprovalRequest): Boolean =
+            // 引擎算好的授权范围是唯一判据：有范围才有「总是允许/本会话」按钮，
+            // 弹窗与中枢卡同口径，不再各算一遍粒度
+            !req.grantLabel.isNullOrBlank()
     }
 
     /**

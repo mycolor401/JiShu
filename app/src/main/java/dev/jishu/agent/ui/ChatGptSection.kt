@@ -120,7 +120,11 @@ fun ChatGptCard(app: AppState, onProfilesChanged: () -> Unit) {
     }
 
     JCard {
-        JCardTitle("用你的 ChatGPT 套餐")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            VendorIcon(glyph = "O", colorArgb = 0xFF0D0D0D, size = 34.dp)
+            Spacer(Modifier.width(10.dp))
+            JCardTitle("用你的 ChatGPT 套餐")
+        }
         JHint(
             "登录 ChatGPT 后，机枢的请求走官方接口并使用你的套餐额度（Plus / Pro 等），" +
                 "不需要另外买 API 额度，也不用填 API Key。登录在系统浏览器里完成，机枢拿不到你的密码；" +

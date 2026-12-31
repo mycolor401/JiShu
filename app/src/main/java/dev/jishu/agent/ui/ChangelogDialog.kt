@@ -237,11 +237,10 @@ fun ChangelogDialog(
 }
 
 /** 打开外部链接。失败静默——没装浏览器/被拦截时不该崩，也不值得弹错误。 */
-internal fun openUrl(ctx: android.content.Context, url: String) {
+internal fun openUrl(ctx: android.content.Context, url: String): Boolean =
     runCatching {
         ctx.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    }
-}
+    }.isSuccess

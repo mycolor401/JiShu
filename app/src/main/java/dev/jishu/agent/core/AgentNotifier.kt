@@ -62,8 +62,6 @@ object AgentNotifier {
         ctx: Context,
         token: Long,
         toolLabel: String,
-        risk: Risk,
-        argsPreview: String,
         sessionId: Long,
         sessionTitle: String,
         remainSec: Int,
@@ -73,7 +71,7 @@ object AgentNotifier {
             tag = NotifyPolicy.approvalTag(token),
             channel = NotifyPolicy.CHANNEL_NEEDS_YOU,
             title = NotifyPolicy.approvalTitle(toolLabel),
-            body = NotifyPolicy.approvalBody(sessionTitle, argsPreview, remainSec),
+            body = NotifyPolicy.approvalBody(sessionTitle, remainSec),
             sessionId = sessionId,
         )
     }

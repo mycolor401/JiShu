@@ -789,7 +789,7 @@ private fun ModelSettingsSection(
         JHint("点一行切换，点「编辑」改参数。可存多套：日常用便宜的，看图切视觉。")
 
         Spacer(Modifier.height(2.dp))
-        // 扁平模型列表：去掉彩色卡片与字母圆头像，名字 16sp + 纯文字标记 + 灰色模型名
+        // 模型列表：品牌简标（按端点反查预设，自定义给中性色块）+ 名字 + 标记 + 灰色模型名
         profiles.forEach { prof ->
             val selected = prof.id == activeId
             Column(Modifier.fillMaxWidth()) {
@@ -806,6 +806,8 @@ private fun ModelSettingsSection(
                         .padding(horizontal = 4.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    ProfileVendorIcon(prof.name, prof.baseUrl, prof.isChatGpt)
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -886,6 +888,11 @@ private fun ModelSettingsSection(
     }
     JGroupLabel("ChatGPT 订阅")
     ChatGptCard(app) {
+        app.settingsHost.reloadModels()
+        activeId = p.activeProfileId
+    }
+    JGroupLabel("OpenRouter 登录")
+    OpenRouterCard(app) {
         app.settingsHost.reloadModels()
         activeId = p.activeProfileId
     }
@@ -1585,11 +1592,12 @@ private fun AutoSettingsSection(
             JHint("没有永久授权。审批弹窗里点「总是允许」的操作会记在这里。")
         } else {
             /*
-             * 列表会长：逐字命令按原文哈希建 key，每授权一条新命令就多一行。
-             * 只在卡片里平铺会越堆越长、把整页设置顶得很长（实测截过 17 行还在涨）。
-             * 所以：只渲染前 20 条 + 每行可单独删除 —— 长列表能自己收着。
+             * 列表会长：默认只渲染前 20 条收着，但必须能展开全部逐条删——
+             * 旧版 20 条之后只剩「清除全部」，想撤销某一条旧授权无从下手。
              */
-            val shown = allowList.sorted().take(20)
+            var showAllGrants by remember { mutableStateOf(false) }
+            val sortedGrants = allowList.sorted()
+            val shown = if (showAllGrants) sortedGrants else sortedGrants.take(20)
             val rest = allowList.size - shown.size
             JStatusChip("共 ${allowList.size} 条", JChipKind.Neutral)
             shown.forEach { k ->
@@ -1612,14 +1620,20 @@ private fun AutoSettingsSection(
                 }
             }
             if (rest > 0) {
-                JHint("… 还有 $rest 条（用下面「清除全部」更省事）")
+                JButton("展开全部（还有 $rest 条）", kind = JBtn.Secondary, small = true) {
+                    showAllGrants = true
+                }
+            } else if (showAllGrants && allowList.size > 20) {
+                JButton("收起", kind = JBtn.Secondary, small = true) {
+                    showAllGrants = false
+                }
             }
             JDivider()
             JButton("清除全部永久授权", kind = JBtn.Danger, small = true) {
                 app.clearAlwaysAllow(); allowList = p.alwaysAllow
             }
         }
-        JHint("「逐字命令」只在命令一字不差时才自动通过，改一个字符就会重新弹窗确认。逐字命令最多存 40 条，超出会自动淘汰最早的。")
+        JHint("授权按范围记：命令前缀/类别改参数不再问；只有真破坏性命令按单条记（空白差异不算新命令）。单条记录最多存 40 条，超出会自动淘汰最早的。标「已失效」的旧版整工具授权可以删掉。")
     }
     }
 }
@@ -2192,10 +2206,18 @@ private fun ModelEditorPage(
     var priceOut by remember {
         mutableStateOf(if (initial.priceOut > 0) trimNum(initial.priceOut) else "")
     }
+    // 温度：null/留空 = 不发，吃端点默认。0 是合法值（最确定性），回显不能走 trimNum
+    // （它把 <=0 当空），单独格式化。键盘同单价，不用 number=true 免得打不出小数点。
+    var tempStr by remember {
+        mutableStateOf(initial.temperature?.let { fmtTemp(it) } ?: "")
+    }
     // 自定义额度接口（积分/套餐站）：URL+取值路径+单位，三要素齐全才生效
     var balUrl by remember { mutableStateOf(initial.balanceUrl) }
     var balPath by remember { mutableStateOf(initial.balancePath) }
     var balUnit by remember { mutableStateOf(initial.balanceUnit) }
+    // 备用档案 id，空 = 不做故障转移。候选排除自己（切到自己等于没切）
+    var fallbackId by remember { mutableStateOf(initial.fallbackProfileId) }
+    val fallbackCandidates = remember { app.prefs.profiles.filter { it.id != initial.id } }
     val scope = rememberCoroutineScope()
     // 从端点拉回来的模型清单：点一下填进「模型名」，保存时整份写进档案的 models。
     // 它同时是「持久化来源」，所以绝不能像原先那样点选后清空——那会导致保存时拿不到清单：
@@ -2217,8 +2239,10 @@ private fun ModelEditorPage(
         maxOut != (if (initial.maxOutput > 0) initial.maxOutput.toString() else "") ||
         priceIn != (if (initial.priceIn > 0) trimNum(initial.priceIn) else "") ||
         priceOut != (if (initial.priceOut > 0) trimNum(initial.priceOut) else "") ||
+        tempStr != (initial.temperature?.let { fmtTemp(it) } ?: "") ||
         balUrl != initial.balanceUrl || balPath != initial.balancePath ||
-        balUnit != initial.balanceUnit || fetched.isNotEmpty()
+        balUnit != initial.balanceUnit || fallbackId != initial.fallbackProfileId ||
+        fetched.isNotEmpty()
     EditorPageScaffold(
         app = app,
         title = if (isNew) "添加模型" else "编辑模型",
@@ -2252,9 +2276,14 @@ private fun ModelEditorPage(
                         // 天价模型（如某些推理模型）真实单价可能很高，拦下来会让成本算错。
                         priceIn = parsePrice(priceIn),
                         priceOut = parsePrice(priceOut),
+                        // 留空/非法 = null = 不发温度；填了收敛到 0..2
+                        temperature = dev.jishu.agent.core.sanitizeTemperature(
+                            tempStr.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull(),
+                        ),
                         balanceUrl = balUrl.trim(),
                         balancePath = balPath.trim(),
                         balanceUnit = balUnit.trim(),
+                        fallbackProfileId = fallbackId,
                         // pool = 拉取到的清单，没拉过则回落到档案原有清单 → 两者都不会把已存的冲成空。
                         // 拉取过就以拉取结果为准（用户可能换了端点，旧清单已失效）。
                         models = pool,
@@ -2294,19 +2323,21 @@ private fun ModelEditorPage(
                     ) { showPresets = !showPresets }
                 }
                 if (showPresets) {
-                    // 用 FlowRow 而不是 Row：预设有 9 个，一行放不下，
-                    // 横向滚动在弹窗里又容易和纵向滚动打架。
-                    androidx.compose.foundation.layout.FlowRow(
+                    /*
+                     * 预设列表：品牌简标（自绘色块+首字，不用厂商 logo 素材）+
+                     * 名称 + 属性标签 + 注册/开通入口。整行点选填地址，
+                     * 入口是独立点击区（≥48dp），点它只开浏览器、不选中预设。
+                     */
+                    Column(
                         Modifier.fillMaxWidth().padding(top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Endpoints.PRESETS.forEach { v ->
-                            val picked = baseUrl.trim() == v.baseUrl
+                            val picked = baseUrl.trim().trimEnd('/') == v.baseUrl
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = ChipShape,
                                 color = if (picked) AccentSoft else CardAlt,
-                                modifier = Modifier.clip(RoundedCornerShape(999.dp)).clickable {
+                                modifier = Modifier.fillMaxWidth().clip(ChipShape).clickable {
                                     baseUrl = v.baseUrl
                                     apiType = v.apiType
                                     // 只在用户还没填模型名时补推荐值：
@@ -2317,18 +2348,67 @@ private fun ModelEditorPage(
                                     fetchErr = ""
                                 },
                             ) {
-                                Text(
-                                    v.label,
-                                    color = if (picked) TextMain else TextSub,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (picked) FontWeight.Medium else FontWeight.Normal,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .padding(start = 10.dp, end = 0.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    VendorIcon(v)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            v.label,
+                                            color = TextMain,
+                                            fontSize = 15.sp,
+                                            fontWeight = if (picked) {
+                                                FontWeight.SemiBold
+                                            } else {
+                                                FontWeight.Normal
+                                            },
+                                            lineHeight = 20.sp,
+                                        )
+                                        if (v.tags.isNotEmpty()) {
+                                            androidx.compose.foundation.layout.FlowRow(
+                                                Modifier.fillMaxWidth().padding(top = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                v.tags.forEach { tag ->
+                                                    JStatusChip(tag, JChipKind.Neutral)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (v.signupUrl.isNotBlank()) {
+                                        // 入口文案全显不省略；热区靠 padding 撑到 ≥48dp 高
+                                        Text(
+                                            v.signupLabel,
+                                            color = AccentDeep,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .clip(scaledShape(8.dp))
+                                                .clickable { openExternalUrl(app.ctx, v.signupUrl) }
+                                                .padding(horizontal = 10.dp, vertical = 16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                     Spacer(Modifier.height(4.dp))
-                    JHint("点一下填好地址与协议。模型名拿不准的留空，用下面的「获取可用模型」自己拉。")
+                    JHint("点一行填好地址与协议；右侧入口打开厂商官方注册/控制台页。模型名拿不准的留空，用下面的「获取可用模型」自己拉。")
+                }
+                // 选中预设的专属说明常显（不随预设区折叠）：订阅 Key 的条款边界、
+                // Key 形态这类填错就鉴权失败/扣错费的信息，编辑已有档案时也要看得到。
+                // 匹配容忍尾斜杠，免得地址多打一个 / 说明就消失。
+                Endpoints.PRESETS.firstOrNull {
+                    it.baseUrl == baseUrl.trim().trimEnd('/') && it.note.isNotBlank()
+                }?.let {
+                    Spacer(Modifier.height(4.dp))
+                    JHint(it.note)
                 }
                 Spacer(Modifier.height(10.dp))
 
@@ -2378,7 +2458,7 @@ private fun ModelEditorPage(
                 JField("API Key", apiKey, { apiKey = it }, "sk-…", password = true)
                 Spacer(Modifier.height(10.dp))
                 }
-                JField("模型名", model, { model = it }, "deepseek-chat / gpt-4o / qwen-vl-max")
+                JField("模型名", model, { model = it }, "deepseek-flash / gpt-4o / qwen-vl-max")
                 Spacer(Modifier.height(8.dp))
                 // 拿当前填的地址 + key 直接问端点要清单：能拉就点选，省得背模型名
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2490,6 +2570,26 @@ private fun ModelEditorPage(
                     }
                 )
                 Spacer(Modifier.height(10.dp))
+                JField("温度", tempStr, { tempStr = it }, "留空 = 端点默认")
+                JHint(
+                    run {
+                        val v = dev.jishu.agent.core.sanitizeTemperature(
+                            tempStr.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull(),
+                        )
+                        when {
+                            tempStr.isBlank() ->
+                                "留空就不发温度字段，用端点自己的默认值。填 0 最稳定克制，越高越发散有创意，" +
+                                    "范围 0 到 2。写代码、做工具调用建议低一点，闲聊创作可以高一点。"
+                            v == null ->
+                                "这个温度值看不懂，保存时会当作留空（不发温度）。请填 0 到 2 之间的小数，如 0.3、0.7、1。"
+                            else ->
+                                "当前生效：${fmtTemp(v)}。Anthropic 协议上限是 1，超过会自动夹到 1；" +
+                                    "推理类模型可能不接受温度字段，被拒时会自动摘掉重试。" +
+                                    "ChatGPT 订阅档案不支持温度，填了也不会发。"
+                        }
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
                 // 单价：留空 = 不显示成本。刻意不预填任何厂商价格——
                 // 模型调价频繁，写死的价格必然过期，而过期的价格比没有价格更误导。
                 JField("输入单价（元/百万 token）", priceIn, { priceIn = it }, "留空 = 不估算成本")
@@ -2510,6 +2610,62 @@ private fun ModelEditorPage(
                     }
                 )
                 Spacer(Modifier.height(10.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            JCard {
+                JCardTitle("备用档案（故障转移）")
+                JHint(
+                    "选一个备用档案后，这个档案连接失败、被限流（429）或服务端报错（5xx）" +
+                        "且还没开始回复时，会自动切到备用档案重发一次，长任务不用人工切模型重来。" +
+                        "已经开始回复后中途断线不会切换（避免内容重复），参数填错、Key 无效这类问题也不会切换。" +
+                        "切换后这次请求的内容会发往备用档案的端点并按它的价格计费。" +
+                        "只切一层：备用档案再失败就直接报错，不会继续往下找。"
+                )
+                Spacer(Modifier.height(6.dp))
+                // 引用指向已删除档案时明说（候选为空时也要说，不然用户以为保险还在）
+                if (fallbackId.isNotBlank() &&
+                    fallbackCandidates.none { it.id == fallbackId }
+                ) {
+                    JHint("原来选的备用档案已经不存在了，故障转移现在不会生效，请重新选一个或选「不使用」。")
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (fallbackCandidates.isEmpty()) {
+                    JHint("现在只有这一条档案，没有可作备用的。先添加另一条模型档案，再回来这里选。")
+                } else {
+                    androidx.compose.foundation.layout.FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        // 「不使用」与各档案同形态胶囊，选中态一目了然
+                        val dupNames = fallbackCandidates.groupingBy { it.name }
+                            .eachCount().filterValues { it > 1 }.keys
+                        val options = listOf("" to "不使用") +
+                            fallbackCandidates.map {
+                                // 同名档案带上模型名区分，免得选错备用
+                                it.id to if (it.name in dupNames) {
+                                    "${it.name}（${it.model.ifBlank { "未填模型" }}）"
+                                } else it.name
+                            }
+                        options.forEach { (id, label) ->
+                            val picked = fallbackId == id
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (picked) AccentSoft else CardAlt,
+                                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                    .clickable { fallbackId = id },
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (picked) TextMain else TextSub,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (picked) FontWeight.Medium else FontWeight.Normal,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
             if (!initial.isChatGpt) {
             Spacer(Modifier.height(8.dp))
@@ -2748,6 +2904,10 @@ private fun trimNum(v: Double): String {
     val s = if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
     return s
 }
+
+/** 温度回显：0 → "0"（合法值不能变空），0.70 → "0.7"，1.0 → "1"。 */
+private fun fmtTemp(v: Double): String =
+    if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
 
 /** 解析单价：接受空、小数、整数；非法/负数一律当 0（= 不显示成本）。 */
 private fun parsePrice(raw: String): Double {

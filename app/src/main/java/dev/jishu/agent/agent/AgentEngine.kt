@@ -6,6 +6,8 @@ import dev.jishu.agent.core.AgentEvent
 import dev.jishu.agent.core.ApprovalPolicy
 import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.ApprovalRequest
+import dev.jishu.agent.core.ApprovalText
+import dev.jishu.agent.core.ToolRiskPolicy
 import dev.jishu.agent.core.Supervisor
 import dev.jishu.agent.core.ExpertJudge
 import dev.jishu.agent.core.ChatMessage
@@ -266,6 +268,17 @@ class AgentEngine(
                         when (ev) {
                             is AgentEvent.AssistantDone -> { sb.clear(); sb.append(ev.message.content) }
                             is AgentEvent.Error -> sb.append("\n[子任务出错] ${ev.message}")
+                            // 子角色的审批不在主事件流上：转发主队列等用户裁决，
+                            // 无 UI handler 时立即 TIMEOUT，绝不干等挂死
+                            is AgentEvent.ApprovalNeeded -> {
+                                val req = ev.request
+                                if (!dev.jishu.agent.core.ApprovalBus.forward(
+                                        req, ::resolveApproval
+                                    )
+                                ) {
+                                    resolveApproval(req.token, ApprovalDecision.TIMEOUT)
+                                }
+                            }
                             else -> {}
                         }
                     }
@@ -274,6 +287,7 @@ class AgentEngine(
             } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 "(子角色执行超时，已中断)"
             } finally {
+                dev.jishu.agent.core.ApprovalBus.cancelSession(session)
                 inSubAgent.decrementAndGet()
                 currentCharacterId = prevChar
                 safe("subagent.tmpSession.delete", Unit) { repo.deleteSession(session) }
@@ -290,11 +304,24 @@ class AgentEngine(
         stepGate.getAndSet(null)?.complete(go)
     }
 
-    /** 审批等待上限，与 UI 倒计时互补的硬兜底。 */
-    private val APPROVAL_TIMEOUT_MS = 600_000L
+    /*
+     * 审批超时只有一份口径（ApprovalTiming.TIMEOUT_SEC）：队首 + 后台才倒计时，
+     * 前台看着弹窗不自动拒绝。引擎侧故意不再设独立硬超时——旧实现引擎 600s、
+     * UI 300s 两套数，排队中的审批也会被 UI 先拒、引擎还挂着等。
+     * 现在引擎只等 UI 裁决（允许/拒绝/TIMEOUT）；用户按停止靠协程取消，
+     * pending 清理走 finally，不泄漏。
+     */
 
     /** 第三层监督暂停的审批请求标记：UI 据此把审批弹窗切换成「继续跑/停止」语义。 */
     private val SUPERVISE_PAUSE = "__supervise_pause__"
+
+    /** 有类别授权粒度的工具（其余工具不用为 scope 抽参数字段）。 */
+    private val SCOPED_GRANT_TOOLS = setOf(
+        "ui_action", "git_remote", "vdisplay", "build_apk", "sys_ctl", "build_env", "app", "bg",
+    )
+
+    /** 能用参数执行任意 shell 的工具（单条/前缀授权只对它们开放）。 */
+    private val COMMAND_TOOLS = setOf("sh", "bg", "sys_ctl")
 
     /**
      * 「本会话放行」白名单：**按会话各存一份**。
@@ -310,7 +337,11 @@ class AgentEngine(
     private fun allowedFor(sessionId: Long): ConcurrentHashMap<String, Boolean> =
         allowedBySession.getOrPut(sessionId) { ConcurrentHashMap() }
 
-    private var tokenSeq = 0L
+    /*
+     * 审批 token 全局唯一（companion 原子计数）：团队子引擎与主引擎各一份
+     * 计数时 token 会撞，主队列按 token 去重会把子任务审批误吞。
+     */
+    private fun nextApprovalToken(): Long = approvalTokenSeq.incrementAndGet()
 
     /** UI 侧回填审批结果 */
     fun resolveApproval(token: Long, decision: ApprovalDecision) {
@@ -928,6 +959,9 @@ class AgentEngine(
         /** 归档摘要的字符上限：约 4k token，足够容纳需求与操作脉络，又不至于反噬上下文预算 */
         const val MAX_DIGEST_CHARS = 12_000
 
+        /** 全局审批 token 计数（主引擎/团队子引擎共用，防 token 撞车）。 */
+        val approvalTokenSeq = java.util.concurrent.atomic.AtomicLong(0)
+
         /**
          * 上一轮摘要至少保留的额度。
          *
@@ -1367,20 +1401,39 @@ class AgentEngine(
                 // 放开任意 shell 命令（ACS 同类做法）。
                 // 注意 call.arguments 是 JSON 字符串（{"command":"npm install"}），
                 // 要先取出 command 字段再算前缀，不能把整段 JSON 当命令传进去。
-                val rawCommand = commandOf(call.arguments)
+                // 单条/前缀授权只对命令类工具：非命令工具带个 command 额外字段
+                // 不能借道拿到单条授权跨类别复用（build 空 project、ui lock 等）
+                val rawCommand = if (call.name in COMMAND_TOOLS) {
+                    commandOf(call.arguments)
+                } else {
+                    ""
+                }
                 val cmdPrefix = ApprovalPolicy.commandPrefix(call.name, rawCommand)
+                val legacyPrefix = ApprovalPolicy.legacyCommandPrefix(call.name, rawCommand)
                 val pKey = cmdPrefix?.let { ApprovalPolicy.prefixKey(call.name, risk, it) }
+                val legacyPKey = legacyPrefix?.let {
+                    ApprovalPolicy.prefixKey(call.name, risk, it)
+                }
                 /*
-                 * 复合命令 / 危险命令取不到前缀（cmdPrefix == null），这时按**命令原文**
-                 * 给一个授权粒度（fullKey）：用户点一次「总是允许这条命令」，
-                 * 只放开这一条原文，改一个字符就重新问。
-                 *
-                 * 为什么需要：1432 把「无前缀 → 工具级 sh#HIGH」这条漏洞堵掉之后，
-                 * 取不到前缀的高危 shell 就彻底没有授权入口了 —— 模型反复跑同一条
-                 * 复合命令时用户只能一次次点「允许这一次」（实测几十次）。
+                 * 单条命令授权只给真破坏性命令（取不到前缀的那批）。
+                 * fullCmd 始终传给 needApproval 做匹配：旧版逐字授权记录
+                 * （复合命令当时只能逐字记）升级后仍要生效，不能让用户重弹一遍；
+                 * 新授权的记法由 grantKey 决定（类别/前缀优先，单条兜底）。
                  */
-                val fullCmd = if (cmdPrefix == null && rawCommand.isNotBlank()) rawCommand else null
+                val fullCmd = rawCommand.takeIf { it.isNotBlank() }
                 val fKey = fullCmd?.let { ApprovalPolicy.fullKey(call.name, risk, it) }
+                // 类别授权（导航类/拉取类/只读查询/同一项目…）：整工具太宽时的中间粒度。
+                // 字段表懒抽：只读/自动放行的调用不白解析一遍参数 JSON。
+                val fields by lazy { fieldsOf(call.arguments) }
+                val scope = if (call.name in SCOPED_GRANT_TOOLS) {
+                    ToolRiskPolicy.grantScope(
+                        call.name, risk, fields["action"].orEmpty(),
+                        target = fields["project"].orEmpty(),
+                    )
+                } else {
+                    null
+                }
+                val sKey = scope?.let { ApprovalPolicy.scopeKey(call.name, risk, it) }
 
                 val needApproval = ApprovalPolicy.needApproval(
                     toolName = call.name,
@@ -1390,6 +1443,8 @@ class AgentEngine(
                     sessionAllowed = allowed,
                     commandPrefix = cmdPrefix,
                     fullCommand = fullCmd,
+                    scope = scope,
+                    legacyCommandPrefix = legacyPrefix,
                 )
                 // 决策依据落一条：只有结论（弹了/没弹）无法复盘「为什么这个高危工具被静默放行」，
                 // 必须带上 reason token（白名单命中 / 档位放行 / 本身只读）。
@@ -1401,10 +1456,20 @@ class AgentEngine(
                         autoApproveLevel = prefs.autoApproveLevel,
                         alwaysAllowed = prefs.alwaysAllow.contains(key),
                         sessionAllowed = allowed[key] == true,
-                        prefixAllowed = pKey != null && prefs.alwaysAllow.contains(pKey),
-                        prefixSessionAllowed = pKey != null && allowed[pKey] == true,
-                        fullAllowed = fKey != null && prefs.alwaysAllow.contains(fKey),
-                        fullSessionAllowed = fKey != null && allowed[fKey] == true,
+                        prefixAllowed = (pKey != null && prefs.alwaysAllow.contains(pKey)) ||
+                            (legacyPKey != null && prefs.alwaysAllow.contains(legacyPKey)),
+                        prefixSessionAllowed = (pKey != null && allowed[pKey] == true) ||
+                            (legacyPKey != null && allowed[legacyPKey] == true),
+                        fullAllowed = (fKey != null && prefs.alwaysAllow.contains(fKey)) ||
+                            (fullCmd != null && prefs.alwaysAllow.contains(
+                                ApprovalPolicy.legacyFullKey(call.name, risk, fullCmd)
+                            )),
+                        fullSessionAllowed = (fKey != null && allowed[fKey] == true) ||
+                            (fullCmd != null && allowed[
+                                ApprovalPolicy.legacyFullKey(call.name, risk, fullCmd)
+                            ] == true),
+                        scopeAllowed = sKey != null && prefs.alwaysAllow.contains(sKey),
+                        scopeSessionAllowed = sKey != null && allowed[sKey] == true,
                     ).format(),
                 )
 
@@ -1412,42 +1477,86 @@ class AgentEngine(
                     // 覆盖已有文件是「盲签」代价最高的一类，这里算好 diff 一起交给审批框。
                     // 新建文件没有对照物，writeDiffFor 会返回空串，UI 自然不显示 diff 区。
                     val diff = writeDiffFor(call.name, call.arguments, rt)
-                    val token = ++tokenSeq
+                    // 全文 + 结构化摘要：长命令后半截必须看得见才能批。
+                    // 全文只进审批 UI 内存，不落日志、不进通知。
+                    val (fullArgs, fullTotal) = ApprovalText.capFull(
+                        ApprovalText.fullText(fields, call.arguments)
+                    )
+                    // git/build 的实际工作目录在会话绑定里、参数里可能没有，补进摘要
+                    val factsFields = if (fields["workdir"].isNullOrBlank() &&
+                        fields["dir"].isNullOrBlank() && fields["project"].isNullOrBlank() &&
+                        (call.name == "git_remote" || call.name == "build_apk")
+                    ) {
+                        val wd = safeOrNull("approval.workdir") {
+                            repo.sessionBranchWorkdir(sessionId)?.second
+                        }
+                        if (wd.isNullOrBlank()) fields else fields + ("workdir" to wd)
+                    } else {
+                        fields
+                    }
+                    val facts = ApprovalText.facts(
+                        toolName = call.name,
+                        fields = factsFields,
+                        root = rootOf(call.name, fields),
+                        sessionTitle = safeOrNull("approval.sessionTitle") {
+                            repo.sessionTitle(sessionId)
+                        }.orEmpty(),
+                        execNote = execNoteOf(call.name),
+                    )
+                    // 授权记在哪个 key 上，弹窗/中枢卡与引擎共用这一份结论，
+                    // 范围说明随请求一起下发，界面不再自己猜粒度。
+                    val grantKey = sKey ?: pKey ?: fKey ?: key.takeIf {
+                        ApprovalPolicy.allowToolLevelGrant(call.name, risk)
+                    }
+                    val grantLabel = when {
+                        sKey != null -> ToolRiskPolicy.scopeLabel(call.name, scope.orEmpty())
+                        pKey != null -> "命令前缀「$cmdPrefix」（同类命令改参数/路径不再问）"
+                        fKey != null -> "这一条真破坏性命令（规范化后相同才自动通过）"
+                        grantKey != null -> "整个工具「${call.name}」（${risk}）"
+                        else -> null
+                    }
+                    val token = nextApprovalToken()
                     val def = CompletableDeferred<ApprovalDecision>()
                     pending[token] = def
-                    emit(
-                        AgentEvent.ApprovalNeeded(
-                            ApprovalRequest(
-                                token, call.name, risk, preview, diff, sessionId,
-                                cmdPrefix = cmdPrefix,
-                                cmdExact = fullCmd,
+                    val decision = try {
+                        emit(
+                            AgentEvent.ApprovalNeeded(
+                                ApprovalRequest(
+                                    token, call.name, risk, preview, diff, sessionId,
+                                    cmdPrefix = cmdPrefix,
+                                    cmdExact = if (cmdPrefix == null && sKey == null) fullCmd else null,
+                                    fullArgs = fullArgs,
+                                    fullArgsTotal = fullTotal,
+                                    facts = facts,
+                                    grantLabel = grantLabel,
+                                )
                             )
                         )
-                    )
-                    // 兜底：即使 UI 层没能显示弹窗（例如界面被销毁），也不能让整个
-                    // agent 循环无限期挂在这里。超时按拒绝处理，模型会换一条路走。
-                    val decision = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { def.await() }
-                        ?: ApprovalDecision.DENY
-                    pending.remove(token)
-                    if (decision == ApprovalDecision.DENY) {
-                        val denied = ToolResult(call.id, call.name, false, "用户拒绝执行该操作。请换一种方式或询问用户。")
+                        // 只等 UI 裁决：超时由 UI 队列按 ApprovalTiming 口径产生
+                        // TIMEOUT（队首+后台才计时），引擎不再另设一套秒数。
+                        def.await()
+                    } finally {
+                        // 答完/超时/用户停止（协程取消）都摘登记，不泄漏 deferred
+                        pending.remove(token)
+                    }
+                    if (decision == ApprovalDecision.DENY || decision == ApprovalDecision.TIMEOUT) {
+                        // 超时 ≠ 明确拒绝：文案必须区分，模型不能误判用户态度
+                        val msg = if (decision == ApprovalDecision.TIMEOUT) {
+                            "审批超时未处理（用户暂时没看到或没来得及确认），该操作未执行。" +
+                                "这不代表用户拒绝；可稍后重试，或先询问用户。"
+                        } else {
+                            "用户拒绝执行该操作。请换一种方式或询问用户。"
+                        }
+                        val denied = ToolResult(call.id, call.name, false, msg)
                         repo.appendMessage(sessionId, denied.toToolMessage())
                         emit(AgentEvent.ToolFinished(denied))
                         continue
                     }
                     /*
-                     * 授权记在哪个 key 上（粒度从窄到宽）：
-                     *  1) 有命令前缀 → prefixKey（只放开这一条命令前缀，如 `npm install`）；
-                     *  2) 取不到前缀但有原文 → fullKey（**逐字相同**才命中，复合命令的粒度）；
-                     *  3) 都不是（非 sh 工具）→ 工具级 key（build_apk / ui_action 这些没有
-                     *     「用参数传命令」的逃逸面，工具级授权是合理的）。
-                     *
-                     * 高危 shell 永远拿不到工具级 key（见 allowToolLevelGrant）：
-                     * 那是 1432 修掉的旧漏洞，不能让无前缀调用再滑回去。
+                     * 授权粒度从窄到宽：命令前缀 → 类别 scope → 逐字命令 → 工具级。
+                     * grantKey 已在弹窗前算好（与界面标注的范围同一份结论）；
+                     * 高危 shell 与已收窄工具永远拿不到工具级 key（见 allowToolLevelGrant）。
                      */
-                    val grantKey = pKey ?: fKey ?: key.takeIf {
-                        ApprovalPolicy.allowToolLevelGrant(call.name, risk)
-                    }
                     if (grantKey != null) {
                         if (decision == ApprovalDecision.ALLOW_SESSION) allowed[grantKey] = true
                         if (decision == ApprovalDecision.ALLOW_ALWAYS) {
@@ -1624,7 +1733,7 @@ class AgentEngine(
                     // 第三层：高危跑偏要停下时，弹窗交用户拍板（复用审批弹窗机制）——
                     // 「继续跑」= 忽略这次暂停让主模型接着试（ALLOW_ONCE）；
                     // 「停止」= 确认停下（DENY）。关窗/超时默认停止，避免无人值守继续烧 token。
-                    val token = ++tokenSeq
+                    val token = nextApprovalToken()
                     val def = CompletableDeferred<ApprovalDecision>()
                     pending[token] = def
                     emit(AgentEvent.ApprovalNeeded(
@@ -1634,13 +1743,28 @@ class AgentEngine(
                             risk = Risk.HIGH,
                             argsPreview = pauseMsg,
                             sessionId = sessionId,
+                            fullArgs = ApprovalText.capFull(pauseMsg).first,
+                            fullArgsTotal = pauseMsg.length,
                         )
                     ))
-                    val decision = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) { def.await() } ?: ApprovalDecision.DENY
-                    pending.remove(token)
+                    val decision = try {
+                        def.await()
+                    } finally {
+                        pending.remove(token)
+                    }
                     EngineLog.log("run", "supervise pause decision=$decision iter=$iterations")
-                    if (decision == ApprovalDecision.DENY) {
-                        emit(AgentEvent.Notice("【机枢监督】已按你的意思停下。可补充说明后点「继续」。"))
+                    // TIMEOUT（后台无人处理）与 DENY（用户选停止）都停下，
+                    // 但提示文案要分清，不能把超时说成「按你的意思」
+                    if (decision == ApprovalDecision.DENY || decision == ApprovalDecision.TIMEOUT) {
+                        emit(
+                            AgentEvent.Notice(
+                                if (decision == ApprovalDecision.TIMEOUT) {
+                                    "【机枢监督】暂停确认超时未处理，已先停下。可补充说明后点「继续」。"
+                                } else {
+                                    "【机枢监督】已按你的意思停下。可补充说明后点「继续」。"
+                                }
+                            )
+                        )
                         break
                     }
                     // 用户选「继续跑」：注入一条提示让模型换路子，然后放行继续
@@ -1863,6 +1987,51 @@ class AgentEngine(
         val o = org.json.JSONObject(argsJson)
         o.optString("command").ifBlank { o.optString("cmd") }
     }.getOrDefault("")
+
+    /**
+     * 把工具参数 JSON 抽成顶层字段表（值字符串化），供审批全文/摘要/类别判定用。
+     * 解析失败返回空表，调用方退回原文展示。嵌套结构保留其 JSON 文本，不丢字段。
+     */
+    private fun fieldsOf(argsJson: String): Map<String, String> = runCatching {
+        val o = JSONObject(argsJson)
+        val out = LinkedHashMap<String, String>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = o.opt(k)
+            if (v == null || v === JSONObject.NULL) continue
+            // 坐标/尺寸这类整数别显示成 100.0
+            out[k] = if (v is Double && v % 1.0 == 0.0) v.toLong().toString() else v.toString()
+        }
+        out
+    }.getOrDefault(emptyMap())
+
+    /**
+     * 本次调用是否以 root 执行；拿不准返回 null（摘要省略该行，不编造）。
+     * 口径与各工具 run() 的默认值一致：sh/bg 跟随设置、sys_ctl 默认 true。
+     */
+    private fun rootOf(toolName: String, fields: Map<String, String>): Boolean? {
+        val explicit = fields["root"]?.trim()?.lowercase()
+        return when (toolName) {
+            "sh" -> explicit?.toBooleanStrictOrNull() ?: prefs.useRootByDefault
+            // bg 只有 start 真执行命令；list/log/kill 显示 root 是误导
+            "bg" -> if (fields["action"]?.trim()?.lowercase() == "start") {
+                explicit?.toBooleanStrictOrNull() ?: prefs.useRootByDefault
+            } else {
+                null
+            }
+            "sys_ctl" -> explicit?.toBooleanStrictOrNull() ?: true
+            else -> null
+        }
+    }
+
+    /** 非 root 工具的执行方式说明（摘要用）；不确定就不说。 */
+    private fun execNoteOf(toolName: String): String = when (toolName) {
+        "ui_action" -> "无障碍服务（跨应用操作界面）"
+        "git_remote", "build_apk" -> "proot 容器内（非 root）"
+        "vdisplay" -> "虚拟屏（root 常驻进程管理）"
+        else -> ""
+    }
 
     private fun previewOf(argsJson: String): String {
         val compact = argsJson.replace(Regex("\\s+"), " ").trim()

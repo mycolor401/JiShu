@@ -58,8 +58,15 @@ object ChatGptAuth {
     const val SCOPES = "openid profile email offline_access resource.invoke $PLAN_SCOPE"
     const val CALLBACK_PATH = "/auth/callback"
 
-    /** 登录/刷新失败时给用户看的一句话。message 必须能直接显示，不含 token。 */
-    class AuthException(message: String) : Exception(message)
+    /**
+     * 登录/刷新失败时给用户看的一句话。message 必须能直接显示，不含 token。
+     * [networkFailure] 区分「刷新通道网络故障」与「凭据失效」：
+     * 前者可切备用档案，后者切了也解决不了账号问题。
+     */
+    class AuthException(
+        message: String,
+        val networkFailure: Boolean = false,
+    ) : Exception(message)
 
     /**
      * 一个已注册的 ChatGPT 账号。client_id 与已验证的 sub 绑定，两个账号邮箱相同也分开存。
@@ -465,7 +472,9 @@ object ChatGptAuth {
                 promptConsent = promptConsent,
             )
             openBrowser(url)
-            val callback = awaitCallback(server)
+            val callback = awaitCallback(server, validate = { cb ->
+                stateMatches(state, cb["state"])
+            })
             // state 先验，error 后处理：state 不对的回调一律当伪造丢弃
             if (!stateMatches(state, callback["state"])) {
                 throw AuthException("登录校验失败：回调状态不匹配，请重试")
@@ -543,43 +552,82 @@ object ChatGptAuth {
         }
     }
 
-    /** 等 loopback 回调。非回调路径（如 favicon）回 404 继续等，直到超时。 */
-    private fun awaitCallback(server: ServerSocket): Map<String, String> {
-        val deadline = System.currentTimeMillis() + LOGIN_TIMEOUT_MS
-        while (System.currentTimeMillis() < deadline) {
-            val socket: Socket = server.accept()
-            socket.use { s ->
-                s.soTimeout = 10_000
-                val reader = s.getInputStream().bufferedReader(Charsets.US_ASCII)
-                val requestLine = reader.readLine() ?: return@use
-                // 读完请求头，避免浏览器因连接重置显示错误页
-                while (true) {
-                    val line = reader.readLine() ?: break
-                    if (line.isEmpty()) break
-                }
-                val target = requestLine.split(' ').getOrNull(1) ?: ""
-                val path = target.substringBefore('?')
-                if (path != CALLBACK_PATH) {
-                    respondHtml(s, 404, "Not found")
-                    return@use
-                }
-                respondHtml(
-                    s, 200,
-                    "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">" +
-                        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-                        "<title>机枢</title></head><body style=\"font-family:sans-serif;" +
-                        "text-align:center;padding:48px 24px\"><h2>登录已返回机枢</h2>" +
-                        "<p>可以关闭这个页面，回到机枢继续。</p></body></html>",
-                )
-                return parseQuery(target.substringAfter('?', ""))
+    /**
+     * 等 loopback 回调。非回调路径（如 favicon）回 404 继续等，直到超时。
+     * internal 是给 OpenRouterAuth 复用的：两家官方 OAuth 都是浏览器 + loopback，
+     * 监听/回页逻辑只写一份，路径与超时由调用方传。
+     */
+    internal fun awaitCallback(
+        server: ServerSocket,
+        callbackPath: String = CALLBACK_PATH,
+        timeoutMs: Long = LOGIN_TIMEOUT_MS,
+        validate: (Map<String, String>) -> Boolean = { true },
+    ): Map<String, String> {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining <= 0) break
+            // 每次 accept 只等剩余时间：固定 soTimeout 会被杂请求反复续命，
+            // 实际超时能拖到两倍，界面一直转圈
+            server.soTimeout = remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val socket: Socket = try {
+                server.accept()
+            } catch (e: java.net.SocketTimeoutException) {
+                break
             }
+            // 单条连接的读超时/被 reset 只关它自己继续等：浏览器预连接、
+            // 端口探测这类杂连接不该杀掉整个登录。server 被取消关闭时
+            // accept 已抛错退出，不会走到这里。
+            val params = try {
+                socket.use { s ->
+                    s.soTimeout = 10_000
+                    val reader = s.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    val requestLine = reader.readLine() ?: return@use null
+                    // 读完请求头，避免浏览器因连接重置显示错误页
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val target = requestLine.split(' ').getOrNull(1) ?: ""
+                    val path = target.substringBefore('?')
+                    if (path != callbackPath) {
+                        respondHtml(s, 404, "Not found")
+                        return@use null
+                    }
+                    val parsed = parseQuery(target.substringAfter('?', ""))
+                    if (!validate(parsed)) {
+                        // 伪造/过期回调（state 对不上）：回 400 丢弃，继续等真回调，
+                        // 不能让它终结登录，也不能先回「登录已返回」的成功页
+                        respondHtml(s, 400, "Invalid callback")
+                        return@use null
+                    }
+                    respondHtml(
+                        s, 200,
+                        "<!doctype html><html lang=\"zh\"><head><meta charset=\"utf-8\">" +
+                            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+                            "<title>机枢</title></head><body style=\"font-family:sans-serif;" +
+                            "text-align:center;padding:48px 24px\"><h2>登录已返回机枢</h2>" +
+                            "<p>可以关闭这个页面，回到机枢继续。</p></body></html>",
+                    )
+                    parsed
+                }
+            } catch (e: java.io.IOException) {
+                if (server.isClosed) throw e
+                null
+            }
+            if (params != null) return params
         }
         throw AuthException("等待浏览器授权超时，请重新点登录")
     }
 
     private fun respondHtml(socket: Socket, status: Int, html: String) {
         val body = html.toByteArray(Charsets.UTF_8)
-        val head = "HTTP/1.1 $status ${if (status == 200) "OK" else "Not Found"}\r\n" +
+        val reason = when (status) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            else -> "Not Found"
+        }
+        val head = "HTTP/1.1 $status $reason\r\n" +
             "Content-Type: text/html; charset=utf-8\r\n" +
             "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
         runCatching {
@@ -668,7 +716,7 @@ object ChatGptAuth {
                 )
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                throw AuthException("刷新 ChatGPT 登录失败（网络），请稍后重试")
+                throw AuthException("刷新 ChatGPT 登录失败（网络），请稍后重试", networkFailure = true)
             }
             if (status !in 200..299) {
                 val code = runCatching { JSONObject(text).optString("error") }.getOrDefault("")
@@ -681,7 +729,11 @@ object ChatGptAuth {
                     )
                     throw AuthException("ChatGPT 登录已失效（可能已在 ChatGPT 设置中断开），请到 设置 → 我的模型 重新登录")
                 }
-                throw AuthException("刷新 ChatGPT 登录失败（${code.ifBlank { "HTTP $status" }}），请稍后重试")
+                throw AuthException(
+                    "刷新 ChatGPT 登录失败（${code.ifBlank { "HTTP $status" }}），请稍后重试",
+                    // 429/5xx 是临时故障不是凭据问题，凭据保留且可切备用
+                    networkFailure = status == 429 || status in 500..599,
+                )
             }
             val token = parseTokenResponse(status, text, "刷新登录")
             val updated = account.copy(

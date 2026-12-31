@@ -2,6 +2,7 @@ package dev.jishu.agent.tools
 
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
+import dev.jishu.agent.core.ToolRiskPolicy
 import dev.jishu.agent.core.ToolSpec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,8 +35,12 @@ class SysCtlTool : Tool {
             ),
             required = listOf("cmd"),
         ),
+        // spec 风险是兜底上限；实际分级按命令走 riskFor（只读查询 MEDIUM、写命令 HIGH）
         risk = Risk.HIGH,
     )
+
+    override fun riskFor(args: JSONObject): Risk =
+        ToolRiskPolicy.sysCtlRisk(args.optString("cmd"), args.optString("verify_cmd"))
 
     /** 写命令失败或读回不含期望值都算失败，不再一律记成功。 */
     override fun successOf(output: String): Boolean = dev.jishu.agent.core.sysCtlOutputOk(output)

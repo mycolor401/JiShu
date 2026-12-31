@@ -91,6 +91,7 @@ private val MODEL_WINDOWS: List<Pair<String, Int>> = listOf(
     "deepseek-v4" to 1_000_000,
     "deepseek-v3.1" to 128_000,
     "deepseek-v3.2" to 128_000,
+    "deepseek-flash" to 1_000_000,
     "deepseek-chat" to 128_000,
     "deepseek-v3" to 64_000,
     "deepseek" to 128_000,

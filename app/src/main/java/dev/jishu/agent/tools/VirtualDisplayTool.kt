@@ -2,6 +2,7 @@ package dev.jishu.agent.tools
 
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
+import dev.jishu.agent.core.ToolRiskPolicy
 import dev.jishu.agent.core.ToolSpec
 import dev.jishu.agent.gui.VirtualDisplayControl
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +41,17 @@ launch 起应用（isolate=true 时同时禁通知+拒绝抢音频焦点）、is
             ),
             listOf("action"),
         ),
+        // spec 风险是兜底上限；实际分级按 action 走 riskFor（list LOW、resize MEDIUM…）
         risk = Risk.HIGH,
     )
+
+    override fun riskFor(args: JSONObject): Risk =
+        ToolRiskPolicy.vdisplayRisk(
+            args.optString("action"),
+            // launch 的 isolate 默认 true（与 run 里 optBoolean 默认一致），
+            // 分级必须按实际会发生的隔离行为算，不能按模型没写的参数算
+            args.optBoolean("isolate", true),
+        )
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
         when (val a = args.optString("action").trim()) {

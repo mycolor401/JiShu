@@ -924,6 +924,13 @@ class AppState(val ctx: Context) {
          *     所以不再挑 leftThisTurn / autoReturnToChat，只要来了提问就切到 tab 0。
          *  2) 交给 approvalState.applyAsk 成对管理倒计时（它顺手清空草稿）。
          */
+        // 子引擎（团队/委派）审批转发主队列，裁决回填发起引擎
+        dev.jishu.agent.core.ApprovalBus.handler = { req, resolver ->
+            scope.launch(Dispatchers.Main) { chat.showExternalApproval(req, resolver) }
+        }
+        dev.jishu.agent.core.ApprovalBus.cancelSessionHandler = { sid ->
+            scope.launch(Dispatchers.Main) { chat.clearApprovalForSession(sid) }
+        }
         AskBus.listener = { q ->
             scope.launch(Dispatchers.Main) {
                 if (q != null) {

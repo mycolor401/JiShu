@@ -194,9 +194,43 @@ class Prefs(private val ctx: Context) {
      * 表现为「设置页改了模型，对话页还在用旧的」，要杀进程才恢复。
      * 与同文件里 LOCK 的理由完全一致：跨实例共享的东西就必须全局。
      */
+    @Volatile
+    private var deepSeekMigrated = false
+
+    /**
+     * DeepSeek 旧模型名一次性迁移：deepseek-chat / deepseek-reasoner 已退役，
+     * 已有档案里存着它们升级后照样报错。只动官方地址 + 精确旧名的档案，
+     * 中转站同名模型不受影响。跑完置位，用户以后手填什么都不再改。
+     */
+    private fun ensureDeepSeekModelMigrated() {
+        if (deepSeekMigrated) return
+        deepSeekMigrated = true
+        if (sp.getBoolean("deepseek_flash_migrated", false)) return
+        val raw = sp.getString("profiles", "") ?: ""
+        if (raw.isNotBlank() && raw != "[]") {
+            val retired = setOf("deepseek-chat", "deepseek-reasoner")
+            val list = ModelProfile.listFromJson(raw)
+            val fixed = list.map { prof ->
+                if (!prof.baseUrl.contains("api.deepseek.com")) prof
+                else prof.copy(
+                    model = if (prof.model in retired) "deepseek-flash" else prof.model,
+                    models = prof.models.map {
+                        if (it in retired) "deepseek-flash" else it
+                    }.distinct(),
+                )
+            }
+            if (fixed != list) {
+                sp.edit().putString("profiles", ModelProfile.listToJson(fixed)).apply()
+                profilesCache = null
+            }
+        }
+        sp.edit().putBoolean("deepseek_flash_migrated", true).apply()
+    }
+
     var profiles: List<ModelProfile>
         get() {
             migrateIfNeeded()
+            ensureDeepSeekModelMigrated()
             profilesCache?.let { return it }
             val list = ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
             profilesCache = list
@@ -237,7 +271,11 @@ class Prefs(private val ctx: Context) {
     }
 
     fun deleteProfile(id: String) {
-        val list = profiles.filterNot { it.id == id }
+        // 指向被删档案的备用引用一并清掉，否则编辑页会显示一个不存在的备用名、
+        // 故障转移时又静默不切，用户以为配了保险其实没有
+        val list = profiles.filterNot { it.id == id }.map {
+            if (it.fallbackProfileId == id) it.copy(fallbackProfileId = "") else it
+        }
         profiles = list
         if (activeProfileId == id) activeProfileId = list.firstOrNull()?.id ?: ""
     }
@@ -357,6 +395,24 @@ class Prefs(private val ctx: Context) {
         val cur = reasoningEchoUnsupportedProfiles
         if (key in cur) return
         sp.edit().putStringSet("reasoning_echo_unsupported", cur + key).apply()
+    }
+
+    /**
+     * 不接受 temperature 字段的档案指纹（推理类模型常见）。
+     *
+     * 键里带上温度值（profileKey|温度）：用户改了温度值就重新试探一次，
+     * 不会因为旧值被拒就把新值也永久吞掉。与思考黑名单同一套
+     * 「一次 400 换永久安静」——工具循环每轮都先撞一遍 400 的代价
+     * 是每轮多一个往返加一条重试提示。
+     */
+    val temperatureUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("temperature_unsupported", emptySet()) ?: emptySet()
+
+    fun markTemperatureUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = temperatureUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("temperature_unsupported", cur + key).apply()
     }
 
     /* ---------------- MCP 服务器 ---------------- */
@@ -1058,7 +1114,7 @@ class Prefs(private val ctx: Context) {
             },
             baseUrl = oldBase.ifBlank { "https://api.deepseek.com/v1" },
             apiKey = oldKey,
-            model = oldModel.ifBlank { "deepseek-chat" },
+            model = oldModel.ifBlank { "deepseek-flash" },
             vision = false,
         )
         // 搬完必须删掉三个老字段：否则 api_key 明文会一直留在 jishu.xml 里，

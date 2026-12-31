@@ -32,29 +32,43 @@ class CommandRiskPolicyTest {
     }
 
     @Test
-    fun destructiveCommands_areHigh() {
+    fun trulyDestructiveCommands_areHigh() {
+        // 真破坏性那一小撮：删根/家目录/系统分区、写块设备、格式化、刷机、重启
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /*"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf ~"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /sdcard"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf /system"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("mkfs.ext4 /dev/block/sda"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("dd if=/dev/zero of=/dev/block/sda"))
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm uninstall com.example"))
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm clear com.example"))
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("settings put system screen_brightness 0"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("reboot"))
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("am force-stop com.foo"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("shutdown"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("fastboot flash boot boot.img"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("setprop persist.sys.foo 1"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm uninstall com.android.settings"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("locksettings set-pin 1234"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo x && rm -rf /"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cp evil.so /system/lib64/"))
     }
 
     @Test
-    fun leastPrivilegeHighPatterns_areUpgraded() {
-        // LeastPrivilege 那批不可逆模式也要抬到 HIGH（它自带的正则）
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("setprop persist.sys.foo 1"))
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chmod -R 777 /data/app"))
+    fun ordinaryHighRisk_downgradedToMedium() {
+        // 普通高危降 MEDIUM：可前缀记住，折中档放行（旧口径这些全是 HIGH 逐字记）
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("pm uninstall com.example"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("pm clear com.example"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("settings put system screen_brightness 0"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("am force-stop com.foo"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("chmod -R 777 /data/app"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("setprop debug.foo 1"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("pm install -r /sdcard/a.apk"))
+        // 参数里出现危险词不算命令本身危险
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("grep -rn reboot ."))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("echo flash done"))
     }
 
     @Test
     fun destructiveMatchIsCaseInsensitive() {
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("PM UNINSTALL com.x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("PM UNINSTALL com.android.x"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("REBOOT"))
     }
 
@@ -63,5 +77,37 @@ class CommandRiskPolicyTest {
         // 普通 rm 不该每条都弹窗：只有 `rm -rf /` 那种才 HIGH
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("rm /tmp/x.log"))
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("rm -rf /sdcard/tmp/foo"))
+    }
+
+    @Test
+    fun destructiveBypassSamples_areHigh() {
+        // 引号目标 / 长选项 / -- 分隔
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf \"/\""))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf \"\$HOME\""))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm --recursive --force /"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm -rf -- /system"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("rm /system/bin/sh"))
+        // 写系统路径的单件操作
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("ln -sf /tmp/x /system/bin/x"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("touch /system/etc/evil"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("mkdir /vendor/evil"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x > /system/etc/hosts"))
+        // 包装头
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("su -c reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("busybox reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sudo reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cmd power reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("setprop sys.powerctl reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo \$(rm -rf /)"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("ls & rm -rf /"))
+        // 系统/OEM 应用禁用清数据
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm disable com.android.settings"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm clear com.android.systemui"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm uninstall android"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pm uninstall com.miui.securitycenter"))
+        // 普通对应物仍 MEDIUM
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("rm -rf /sdcard/tmp/foo"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("touch /sdcard/evil"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("pm clear com.example.app"))
     }
 }

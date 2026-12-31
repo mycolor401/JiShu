@@ -5,6 +5,7 @@ import dev.jishu.agent.core.ProotEnv
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ShellOutcome
 import dev.jishu.agent.core.ToolRuntime
+import dev.jishu.agent.core.ToolRiskPolicy
 import dev.jishu.agent.core.ToolSpec
 import dev.jishu.agent.store.SessionRepo
 import org.json.JSONObject
@@ -16,7 +17,7 @@ import org.json.JSONObject
  * - 整个能力默认关闭，设置里显式开启且填了 token 才能用；
  * - token 只从 GitHubStore（600 文件）读，经 http.extraheader 注入 git（不落 remote 配置），
  *   工具返回前一律把 token 从输出里抹掉，绝不进日志/会话历史；
- * - push / 开 PR 都是 Risk.HIGH，必须走人工审批。
+ * - push / 开 PR 是 Risk.HIGH 必须人工审批；clone/pull 为 MEDIUM（严格档仍弹窗）。
  */
 class GitTool(
     private val nativeLibDir: String,
@@ -39,8 +40,12 @@ class GitTool(
             ),
             required = listOf("action"),
         ),
+        // spec 风险是兜底上限；实际分级按 action 走 riskFor（clone/pull MEDIUM、push/pr HIGH）
         risk = Risk.HIGH,
     )
+
+    override fun riskFor(args: JSONObject): Risk =
+        ToolRiskPolicy.gitRemoteRisk(args.optString("action"))
 
     // 只放行安全字符，杜绝把模型给的仓库名/分支名/目录拼成额外命令
     private val repoRe = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")

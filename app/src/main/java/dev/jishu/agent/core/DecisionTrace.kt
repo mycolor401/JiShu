@@ -63,6 +63,10 @@ object DecisionTrace {
         fullAllowed: Boolean = false,
         /** 整条命令白名单（本会话）命中 */
         fullSessionAllowed: Boolean = false,
+        /** 类别白名单（永久）命中：只放行同类别，如导航类/拉取类 */
+        scopeAllowed: Boolean = false,
+        /** 类别白名单（本会话）命中 */
+        scopeSessionAllowed: Boolean = false,
     ): Decision {
         /*
          * 工具级白名单要过 [ApprovalPolicy.allowToolLevelGrant] 这道门：
@@ -81,16 +85,21 @@ object DecisionTrace {
             // HIGH 永不因档位放行，只有显式白名单能豁免
             toolLevelOk && alwaysAllowed -> "allow" to "ALWAYS_WHITELIST"
             toolLevelOk && sessionAllowed -> "allow" to "SESSION_ALLOWED"
-            // 历史遗留的 sh#HIGH 这类「工具级授权但不被认可」的条目：单独给个理由 token，
-            // 这样事后看日志能一眼看出「不是没配白名单，而是这个白名单对高危 shell 无效」
-            !toolLevelOk && (alwaysAllowed || sessionAllowed) ->
-                "ask" to if (risk == Risk.HIGH) "HIGH_TOOL_GRANT_BLOCKED" else "HIGH_NOT_WHITELISTED"
             // 命令前缀白名单：比整工具放行窄一档，只有同前缀才命中
             prefixAllowed -> "allow" to "PREFIX_WHITELIST"
             prefixSessionAllowed -> "allow" to "PREFIX_SESSION_ALLOWED"
-            // 整条命令白名单：比前缀更窄，逐字相同才命中
+            // 类别白名单：同工具+同风险+同类别才命中
+            scopeAllowed -> "allow" to "SCOPE_WHITELIST"
+            scopeSessionAllowed -> "allow" to "SCOPE_SESSION_ALLOWED"
+            // 整条命令白名单：规范化后相同才命中（真破坏性命令的单条粒度）
             fullAllowed -> "allow" to "FULL_CMD_WHITELIST"
             fullSessionAllowed -> "allow" to "FULL_CMD_SESSION_ALLOWED"
+            // 历史遗留的 sh#HIGH / ui_action#HIGH 这类「工具级授权但不被认可」的条目：
+            // 单独给个理由 token，事后看日志能一眼看出不是没配白名单、是那条已失效。
+            // 必须排在前缀/类别/单条命中之后：旧裸 key 与新粒度授权可以并存，
+            // 新粒度命中时真实行为是放行，日志不能写成 ask。
+            !toolLevelOk && (alwaysAllowed || sessionAllowed) ->
+                "ask" to if (risk == Risk.HIGH) "HIGH_TOOL_GRANT_BLOCKED" else "HIGH_NOT_WHITELISTED"
             risk == Risk.HIGH -> "ask" to "HIGH_NOT_WHITELISTED"
             else -> "ask" to "MEDIUM_NOT_WHITELISTED"
         }

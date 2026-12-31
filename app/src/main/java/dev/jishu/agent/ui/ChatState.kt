@@ -114,8 +114,11 @@ class ChatState(
     private val git: GitState,
     private val host: ChatHost,
 ) {
-    /** 审批无人应答时的等待上限（秒）。超时自动拒绝，任务不会永久卡住。 */
-    private val APPROVAL_TIMEOUT_SEC = 300
+    /*
+     * 审批超时秒数唯一来源 ApprovalTiming.TIMEOUT_SEC：只有队首在后台才倒计时，
+     * 前台查看不自动拒绝，排队不计时。引擎只等这里的裁决，不再另设秒数。
+     */
+    private val APPROVAL_TIMEOUT_SEC = dev.jishu.agent.core.ApprovalTiming.TIMEOUT_SEC
 
     // ---- ChatHost / PendingState / GitState / TtsState 私有委托：保持搬入函数体原写法 ----
     private val turn: TurnState get() = host.turn
@@ -1172,37 +1175,61 @@ class ChatState(
         engine.continueStep(true)
     }
 
-    /** 收到审批请求：显示弹窗并开始倒计时；超时按拒绝处理，避免任务永久挂起。 */
-    private fun showApproval(req: ApprovalRequest) {
-        // 倒计时 Job 与字段一起交给 ApprovalState 管理；超时后的业务动作留在这里。
-        approvalState.show(req, APPROVAL_TIMEOUT_SEC) { expired ->
-            engine.resolveApproval(expired.token, ApprovalDecision.DENY)
-            shell.notice = "审批超时，已自动拒绝「" + expired.toolName + "」"
+    /** 子引擎（团队/委派）审批转发入口：进同一主队列，裁决回填发起引擎。 */
+    fun showExternalApproval(
+        req: ApprovalRequest,
+        resolver: (Long, ApprovalDecision) -> Unit,
+    ) = showApproval(req, resolver)
+
+    /** 子任务结束/取消：清掉它在主队列里的待审批，别堵住队首。 */
+    fun clearApprovalForSession(sid: Long) {
+        approvalState.pending().forEach { snap ->
+            if (snap.sessionId == sid) {
+                dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, snap.token)
+            }
+        }
+        approvalState.clearForSession(sid)
+    }
+
+    /** 收到审批请求：入队显示弹窗；超时口径见 ApprovalTiming（队首+后台才计时）。 */
+    private fun showApproval(
+        req: ApprovalRequest,
+        resolver: ((Long, ApprovalDecision) -> Unit)? = null,
+    ) {
+        // 队首转后台/晋升队首时补发通知（排队不通知，秒数与实际剩余一致）
+        approvalState.onHeadNeedsNotify = { headReq, remain -> maybeNotifyApproval(headReq, remain) }
+        approvalState.show(req, APPROVAL_TIMEOUT_SEC, resolver) { expired ->
+            // TIMEOUT 与 DENY 区分：超时是没处理，不是用户明确拒绝。
+            // 子引擎审批经 resolver 回填发起引擎，主引擎走 engine。
+            val res = approvalState.consumeResolver(expired.token)
+            if (res != null) res(expired.token, ApprovalDecision.TIMEOUT)
+            else engine.resolveApproval(expired.token, ApprovalDecision.TIMEOUT)
+            shell.notice = "审批超时未处理，已跳过「" + expired.toolName + "」（不是你拒绝的）"
             dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, expired.token)
         }
-        // 后台通知：仅「通知优先」开启且确实不在前台时推（前台有根级弹窗，不重复打扰）
+    }
+
+    /** 后台队首通知：仅通知优先开启时推；前台有根级弹窗不重复打扰。 */
+    private fun maybeNotifyApproval(req: ApprovalRequest, remainSec: Int) {
         val sid = if (req.sessionId > 0L) req.sessionId else session.sessionId
-        // 临时会话不推通知：审批参数会留在通知栏，且点通知无法回到已删除的会话
-        if (!isEphemeralId(sid) && prefs.notifyFirst && dev.jishu.agent.core.NotifyPolicy.shouldNotify(
-                dev.jishu.agent.core.CapsuleBus.isForeground(), prefs.notifyNeedsYou)) {
-            dev.jishu.agent.core.AgentNotifier.notifyApproval(
-                ctx = ctx,
-                token = req.token,
-                toolLabel = toolLabel(req.toolName),
-                risk = req.risk,
-                argsPreview = req.argsPreview,
-                sessionId = sid,
-                sessionTitle = titleOf(sid),
-                remainSec = APPROVAL_TIMEOUT_SEC,
-            )
-        }
+        // 临时会话不推通知：点通知无法回到已删除的会话
+        if (isEphemeralId(sid) || !prefs.notifyFirst) return
+        if (!dev.jishu.agent.core.NotifyPolicy.shouldNotify(false, prefs.notifyNeedsYou)) return
+        dev.jishu.agent.core.AgentNotifier.notifyApproval(
+            ctx = ctx,
+            token = req.token,
+            toolLabel = toolLabel(req.toolName),
+            sessionId = sid,
+            sessionTitle = titleOf(sid),
+            remainSec = remainSec,
+        )
     }
 
     /** 关闭弹窗并停掉倒计时（只清当前会话的；其它会话的审批别动）。 */
     private fun clearApproval() {
         val sid = session.sessionId
         approvalState.pending().forEach { s ->
-            if (s.sessionId == sid || s.sessionId == 0L) {
+            if (s.sessionId == sid) {
                 dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, s.token)
             }
         }
@@ -1212,18 +1239,14 @@ class ChatState(
     fun answerApproval(decision: ApprovalDecision, token: Long? = null) {
         val a = (if (token != null) approvalState.take(token) else approvalState.take()) ?: return
         dev.jishu.agent.core.AgentNotifier.cancelApproval(ctx, a.token)
-        engine.resolveApproval(a.token, decision)
+        val res = approvalState.consumeResolver(a.token)
+        if (res != null) res(a.token, decision) else engine.resolveApproval(a.token, decision)
         if (decision == ApprovalDecision.ALLOW_ALWAYS) {
-            val p = a.cmdPrefix?.takeIf { it.isNotBlank() }
-            val exact = a.cmdExact?.takeIf { it.isNotBlank() }
-            shell.notice = when {
-                p != null -> "已永久允许命令「$p」（${a.risk}）；可在设置里清除"
-                // 逐字授权：说清它只认这一条原文，改一个字就会重新问
-                exact != null -> "已永久允许这条命令（逐字相同才自动通过，${a.risk}）；可在设置里清除"
-                // 引擎侧不会给高危 shell 落工具级白名单（见 ApprovalPolicy.allowToolLevelGrant）
-                !dev.jishu.agent.core.ApprovalPolicy.allowToolLevelGrant(a.toolName, a.risk) ->
-                    "这条命令没有可授权的粒度，只放行这一次（${a.risk}）"
-                else -> "已永久允许「${a.toolName}」（${a.risk}）；可在设置里清除"
+            // 范围说明与弹窗/中枢卡同口径（引擎下发的 grantLabel）
+            shell.notice = if (!a.grantLabel.isNullOrBlank()) {
+                "已永久允许：${a.grantLabel}；可在设置「已授权」里撤销"
+            } else {
+                "这条没有可记住的授权范围，只放行这一次"
             }
         }
     }

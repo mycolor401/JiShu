@@ -39,12 +39,23 @@ internal fun stableId(prefix: String, vararg parts: String): String =
 internal fun sanitizePrice(v: Double): Double =
     if (v.isNaN() || v.isInfinite() || v <= 0.0) 0.0 else v
 
+/**
+ * 温度收敛：**null = 不发这个字段**，吃端点默认。
+ *
+ * 不能像单价那样用 0 当哨兵——0 是合法温度（最确定性输出）。
+ * 合法区间按 OpenAI 口径 0..2 收敛；Anthropic 只认 0..1，
+ * 发送时再按协议夹（见 OpenAiClient），档案里存用户填的原值不丢信息。
+ * NaN/Infinity 当没填：手改备份塞进来的脏值不该让每次请求都 400。
+ */
+internal fun sanitizeTemperature(v: Double?): Double? =
+    v?.takeIf { !it.isNaN() && !it.isInfinite() }?.coerceIn(0.0, 2.0)
+
 data class ModelProfile(
     val id: String = newId(),
     val name: String = "新模型",
     val baseUrl: String = "https://api.deepseek.com/v1",
     val apiKey: String = "",
-    val model: String = "deepseek-chat",
+    val model: String = "deepseek-flash",
     /** 是否支持图片输入（视觉模型）。不支持的模型收到图片会报 400，UI 上要提示。 */
     val vision: Boolean = false,
     /** API 协议：openai=Chat Completions（默认，兼容绝大多数）；anthropic=Anthropic Messages；responses=OpenAI Responses。 */
@@ -108,6 +119,23 @@ data class ModelProfile(
     val authType: String = "apikey",
     /** authType=chatgpt 时指向的账号记录 id（ChatGptAuth.Account.id）。token 本身绝不进档案。 */
     val chatGptAccountId: String = "",
+    /**
+     * 采样温度。**null = 留空不发**，吃端点默认。
+     *
+     * 以前 Chat 协议硬编码 0.3、另外两条协议不发——同一个档案换协议
+     * 输出风格就变，用户还调不了。现在统一由档案决定：填了三条协议都发
+     * （Anthropic 按其 0..1 上限夹），留空谁都不发。ChatGPT 订阅通道
+     * 不支持该字段，填了也抑制（同 max_output_tokens 的处理）。
+     */
+    val temperature: Double? = null,
+    /**
+     * 备用档案 id。**空 = 不做故障转移**。
+     *
+     * 本档案建连失败/429/5xx 且还没吐出内容时，自动切到备用档案重发一次
+     * （判定规则见 core/Failover.kt，只切一层）。长任务跑一半主端点挂掉时
+     * 不用人工切模型重来。备用档案被删时引用会被清掉（Prefs.deleteProfile）。
+     */
+    val fallbackProfileId: String = "",
 ) {
     /** 是否走 ChatGPT 订阅登录通道。 */
     val isChatGpt: Boolean get() = authType == "chatgpt"
@@ -162,6 +190,14 @@ data class ModelProfile(
         // 换机后账号记录不存在，留着悬空 id 只会让档案指向一个不存在的账号。
         // authType 保留，导入后界面提示重新登录即可。
         put("chatGptAccountId", if (sealKey) chatGptAccountId else "")
+        // null 不写键：旧版本读到这份 JSON 时 optDouble 拿默认值，不受影响；
+        // 写成 JSONObject.NULL 反而要各处判空。备份导出同样带温度（非敏感参数）。
+        // 再收敛一次：JSONObject.put(double) 对 NaN/Infinity 抛异常，
+        // 不能假设所有 copy() 调用方都过了 sanitize
+        sanitizeTemperature(temperature)?.let { put("temperature", it) }
+        // 备用引用进备份：档案 id 在备份里保持不变，导入后引用仍然有效；
+        // 万一指向不存在的档案，Failover.resolve 静默不转移，不报错。
+        put("fallbackProfileId", fallbackProfileId)
     }
 
     companion object {
@@ -199,6 +235,14 @@ data class ModelProfile(
             // 缺字段（旧档案）= apikey；未知值也回落 apikey，不让手改的备份把档案带进死胡同
             authType = o.optString("authType").takeIf { it == "chatgpt" } ?: "apikey",
             chatGptAccountId = o.optString("chatGptAccountId"),
+            // 缺键（旧档案）= null = 不发温度，吃端点默认；脏值由 sanitize 收敛
+            temperature = sanitizeTemperature(
+                if (o.has("temperature") && !o.isNull("temperature")) {
+                    o.optDouble("temperature", Double.NaN)
+                } else null,
+            ),
+            // 缺键（旧档案）= 空 = 不做故障转移
+            fallbackProfileId = o.optString("fallbackProfileId"),
         )
 
         fun listFromJson(raw: String): List<ModelProfile> = runCatching {

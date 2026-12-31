@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -115,7 +116,16 @@ sealed class StreamEvent {
         val badChunks: Int = 0,
         val truncated: Boolean = false,
     ) : StreamEvent()
-    data class Failure(val message: String) : StreamEvent()
+    /**
+     * @param httpCode 建连阶段的 HTTP 状态码，0 = 不是 HTTP 失败（网络层/流中途/鉴权等）
+     * @param connectFailure 是否建连失败（IOException 重试耗尽）
+     * 两者供备用档案故障转移判定（见 core/Failover），界面只看 [message]。
+     */
+    data class Failure(
+        val message: String,
+        val httpCode: Int = 0,
+        val connectFailure: Boolean = false,
+    ) : StreamEvent()
     /** 正在自动重试，提示用（不终止本轮） */
     data class Retry(val hint: String) : StreamEvent()
 }
@@ -257,23 +267,127 @@ class OpenAiClient(private val prefs: Prefs) {
         profile: ModelProfile? = null,
         /** 400 降级真的发生时回调，用于让上层立刻压缩（原因见 executeWithRetry 的同名参数） */
         onDegrade: (String) -> Unit = {},
+        /**
+         * 是否允许切备用档案。标题/记忆/翻译这类辅助调用传 false：
+         * 它们有短超时预算，主段重试耗尽后备用段刚起就被腰斩，
+         * 还会把会话素材静默发给备用厂商。
+         */
+        allowFailover: Boolean = true,
     ): Flow<StreamEvent> {
-        // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
-        val prof = profile ?: prefs.activeProfile
-        // 多协议分流：默认 OpenAI Chat Completions；Anthropic Messages 请求/响应格式不同，走独立路径。
         // 出口统一加无限缓冲：三协议内部都是 callbackFlow + trySend，默认缓冲只有 64，
         // 突发增量或主线程卡顿时 trySend 会静默丢弃——Delta 丢了正文缺字，
         // Finished 丢了 tool_calls 被静默截断。buffer 必须排在 flowOn 之前：
         // 这样抽水协程跑在 IO 线程上，主线程再卡也能把增量搬进无限队列；
         // 排在 flowOn 之后抽水协程跟收集者在主线程，主线程卡住照样丢。
         // 队列总量以一轮回答长度为界（Finished 本就含全文），不会无界膨胀。
+        // 档案在流开始时就固定下来：请求过程中用户去设置页切模型，不应该让半途的流换端点
+        val prof = profile ?: prefs.activeProfile
+        val fallback = if (!allowFailover) null
+            else dev.jishu.agent.core.Failover.resolve(prefs.profiles, prof)
+            ?: return streamSingle(prof, messages, tools, onDegrade)
+                .buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        // 有备用档案：主档案还没吐内容就因端点不可用失败时，切备用重发一次。
+        // 判定口径见 core/Failover（建连失败/429/5xx 才切，吐过内容绝不切）。
+        return flow {
+            var emittedContent = false
+            var failure: StreamEvent.Failure? = null
+            try {
+                // 内层也要无限缓冲：隔着 flow{} 后 buffer 融合断开，
+                // 不加则 callbackFlow 退回默认 64，突发增量可能被 trySend 静默丢弃
+                streamSingle(prof, messages, tools, onDegrade)
+                    .buffer(Channel.UNLIMITED)
+                    .collect { ev ->
+                        when (ev) {
+                            is StreamEvent.Delta, is StreamEvent.Reasoning,
+                            is StreamEvent.Finished ->
+                                emittedContent = true
+                            // Usage 不算「已回复」：Anthropic 在 message_start 就发 Usage，
+                            // 算进去会让流内 overloaded 错误永远切不了备用。
+                            // 代价是主档案的 prompt token 与备用段双记——主端点确实
+                            // 消费了输入，账面上不算错。
+                            is StreamEvent.Usage, is StreamEvent.Retry -> Unit
+                            is StreamEvent.Failure -> {
+                                // 哨兵只在真的要转移时抛：不转移的 Failure 后面往往
+                                // 还跟 Finished(truncated, toolCalls)，吞掉它会丢
+                                // 部分工具调用与截断恢复信息。照常 emit 继续收，
+                                // 语义与无备用路径完全一致。
+                                if (dev.jishu.agent.core.Failover.eligible(
+                                        ev.httpCode, ev.connectFailure, emittedContent,
+                                    )
+                                ) {
+                                    failure = ev
+                                    throw FailoverSignal
+                                }
+                            }
+                        }
+                        emit(ev)
+                    }
+            } catch (e: FailoverSignal) {
+                // 预期内的控制流，下面统一处理 failure
+            }
+            val f = failure
+            if (f != null) {
+                dev.jishu.agent.core.EngineLog.log(
+                    "http",
+                    "failover: ${prof.name} -> ${fallback.name} " +
+                        "(code=${f.httpCode} connect=${f.connectFailure})",
+                )
+                emit(
+                    StreamEvent.Retry(
+                        "主档案「${prof.name}」暂时不可用，已切换备用档案「${fallback.name}」重试",
+                    ),
+                )
+                // 备用段不传 onDegrade：降级水位是按主档案记的，
+                // 备用端点的窗口问题不能污染主档案的压缩判定。
+                streamSingle(fallback, messages, tools) {}
+                    .buffer(Channel.UNLIMITED)
+                    .collect { ev ->
+                        // 备用也失败时把两段原因都说清，免得用户拿备用档案的
+                        // 报错去查主档案
+                        if (ev is StreamEvent.Failure) {
+                            emit(
+                                ev.copy(
+                                    message = "备用档案「${fallback.name}」也失败：${ev.message}" +
+                                        "（主档案「${prof.name}」先失败：${f.message}）",
+                                ),
+                            )
+                        } else {
+                            emit(ev)
+                        }
+                    }
+            }
+        }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+    }
+
+    /** 故障转移跳出主档案 collect 的哨兵，不携带信息、不出本文件。 */
+    private object FailoverSignal : Exception() {
+        override fun fillInStackTrace(): Throwable = this
+    }
+
+    /** 温度黑名单键：档案指纹 + 温度值，改值自动重新试探。 */
+    private fun temperatureKey(prof: ModelProfile): String =
+        Thinking.profileKey(prof.baseUrl, prof.model) + "|" + prof.temperature
+
+    /** 该档案当前温度值是否已被端点拒过（拒过就直接不发）。 */
+    private fun temperatureUnsupported(prof: ModelProfile): Boolean =
+        prof.temperature != null && temperatureKey(prof) in prefs.temperatureUnsupportedProfiles
+
+    /** 单档案分流（不含故障转移）：三条协议 + 订阅通道。 */
+    private fun streamSingle(
+        prof: ModelProfile,
+        messages: List<ChatMessage>,
+        tools: List<ToolSpec>,
+        onDegrade: (String) -> Unit,
+    ): Flow<StreamEvent> {
+        // 多协议分流：默认 OpenAI Chat Completions；Anthropic Messages 请求/响应格式不同，走独立路径。
+        // 无限缓冲在 stream() 出口统一加，理由见 stream() 的 buffer 注释。
         return when {
             // 订阅档案恒走 Responses + 官方端点，apiType 不参与分流（防手改档案把 token 带偏）
             prof.isChatGpt -> streamResponses(prof, messages, tools, onDegrade)
             prof.apiType == "anthropic" -> streamAnthropic(prof, messages, tools, onDegrade)
             prof.apiType == "responses" -> streamResponses(prof, messages, tools, onDegrade)
             else -> streamOpenAi(prof, messages, tools, onDegrade)
-        }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
+        }
     }
 
     /** OpenAI Chat Completions（默认协议，兼容绝大多数端点）。 */
@@ -305,6 +419,13 @@ class OpenAiClient(private val prefs: Prefs) {
         // 要不要在请求体里开 stream_options.include_usage：默认开，被 400 拒过一次后
         // 本次请求立刻关闭重发（见 rebuildThinking 里的 stream_options 分支）。
         var wantStreamUsage = true
+        // 温度被端点 400 点名拒过（推理模型常见）就记进黑名单（键带温度值，
+        // 改值重新试探），之后直接不发，工具循环不用每轮先撞一遍 400。
+        var tempStripped = temperatureUnsupported(prof)
+        // 历史是否已降级（400 自愈第二级）。必须是状态变量而不是只靠 rebuildOn400
+        // 的参数：降级之后再摘温度/摘思考时若重建 buildReq(historyDegraded)，完整历史会
+        // 「复活」再撞一次历史 400，而降级配额已烧掉，整轮直接失败。
+        var historyDegraded = false
         // 带 tool_calls 的助手消息要不要回传 reasoning_content：默认回传（DeepSeek
         // 思考模式硬要求），被 400 点名拒过一次的档案记住后不再回传。
         var echoReasoning =
@@ -326,7 +447,9 @@ class OpenAiClient(private val prefs: Prefs) {
                     put("tools", JSONArray().apply { tools.forEach { put(it.toApiJson()) } })
                     put("tool_choice", "auto")
                 }
-                put("temperature", 0.3)
+                // 温度由档案决定，留空（null）不发、吃端点默认。
+                // 以前这里硬编码 0.3 而另外两条协议不发，换协议输出风格就变。
+                if (!tempStripped) prof.temperature?.let { put("temperature", it) }
                 // 输出上限：档案填了才发，留空（0）就走端点默认。
                 // 以前这条分支完全不发 max_tokens，长回答的长度全凭端点心情。
                 if (prof.resolvedMaxOutput > 0) put("max_tokens", prof.resolvedMaxOutput)
@@ -373,7 +496,7 @@ class OpenAiClient(private val prefs: Prefs) {
                             "http", "400 reasoning_content rejected, retry without echo",
                         )
                         trySend(StreamEvent.Retry("端点不认思考回传，已摘掉重试"))
-                        buildReq(false, withThinking = !thinkStripped)
+                        buildReq(historyDegraded, withThinking = !thinkStripped)
                     }
                     Thinking.errorMentionsBadLevel(errBody) -> {
                         val down = Thinking.stepDown(thinkLevel)
@@ -383,7 +506,7 @@ class OpenAiClient(private val prefs: Prefs) {
                                 "http", "400 thinking-level: ${thinkLevel} <- $down",
                             )
                             trySend(StreamEvent.Retry("端点不认该思考档位，已降到「${Thinking.label(down)}」重试"))
-                            buildReq(false)
+                            buildReq(historyDegraded)
                         } else null
                     }
                     Thinking.errorRejectsOff(errBody) -> {
@@ -394,14 +517,14 @@ class OpenAiClient(private val prefs: Prefs) {
                             prefs.markThinkOffUnsupported(key)
                             dev.jishu.agent.core.EngineLog.log("http", "400 thinking-off-rejected")
                             trySend(StreamEvent.Retry("该端点强制开启思考，「关」已按最低档处理"))
-                            buildReq(false)
+                            buildReq(historyDegraded)
                         } else null
                     }
                     Thinking.errorMentionsThinking(errBody) -> {
                         thinkStripped = true
                         // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
                         prefs.markThinkUnsupported(key)
-                        buildReq(false, withThinking = false)
+                        buildReq(historyDegraded, withThinking = false)
                     }
                     // 端点不认 stream_options / include_usage：关掉用量统计参数重发，
                     // 不拉黑档案也不降级历史——只是拿不到服务端真值，界面会回退到字数估算。
@@ -415,7 +538,7 @@ class OpenAiClient(private val prefs: Prefs) {
                             "400 stream_options rejected, retry without usage",
                         )
                         trySend(StreamEvent.Retry("端点不认用量统计参数，已关闭后重试"))
-                        buildReq(false, withThinking = !thinkStripped)
+                        buildReq(historyDegraded, withThinking = !thinkStripped)
                     }
                     else -> null
                 }
@@ -424,14 +547,26 @@ class OpenAiClient(private val prefs: Prefs) {
                 thinkStripped = true
                 // 记进黑名单：这个档案不认思考参数，以后直接不发，一次 400 换永久安静
                 prefs.markThinkUnsupported(Thinking.profileKey(prof.baseUrl, prof.model))
-                buildReq(false, withThinking = false)
+                buildReq(historyDegraded, withThinking = false)
             },
-            rebuildOn400 = { buildReq(true, withThinking = !thinkStripped) },
+            rebuildOn400 = { historyDegraded = true; buildReq(true, withThinking = !thinkStripped) },
             onDegrade = onDegrade,
+            rebuildWithoutTemperature = {
+                if (prof.temperature == null || tempStripped) null
+                else {
+                    tempStripped = true
+                    prefs.markTemperatureUnsupported(temperatureKey(prof))
+                    buildReq(historyDegraded, withThinking = !thinkStripped)
+                }
+            },
         )
         val streamResp = conn.response
         if (streamResp == null) {
-            trySend(StreamEvent.Failure(conn.error.ifBlank { "网络请求失败" }))
+            trySend(
+                StreamEvent.Failure(
+                    conn.error.ifBlank { "网络请求失败" }, conn.code, conn.connectFailure,
+                ),
+            )
             close()
             return@callbackFlow
         }
@@ -517,7 +652,14 @@ class OpenAiClient(private val prefs: Prefs) {
             // 流中断：把已累积的内容交还上层，避免整段丢失（学 TaiXu 的中断恢复思路）
             interrupted = true
             val extra = if (badChunks > 0) "，另有 $badChunks 个分片无法解析" else ""
-            trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字$extra）"))
+            trySend(
+                StreamEvent.Failure(
+                    "流式读取中断：${e.message}（已保留 ${content.length} 字$extra）",
+                    // 一个字没吐就断（含首字节看门狗掐假活端点）按建连失败算，
+                    // 故障转移能切备用；吐过内容后 emittedContent 会挡住转移
+                    connectFailure = content.isEmpty() && reasoning.isEmpty() && toolAcc.isEmpty(),
+                ),
+            )
         } finally {
             watchdog.cancel()
             streamResp.close()
@@ -566,6 +708,9 @@ class OpenAiClient(private val prefs: Prefs) {
         // 取消句柄提前注册，原因见 streamOpenAi 同处注释（awaitClose 在循环后等于没注册）。
         val activeCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>()
         channel.invokeOnClose { activeCall.get()?.cancel() }
+        // 温度黑名单与历史降级状态，见 streamOpenAi 同名字段
+        var tempStripped = temperatureUnsupported(prof)
+        var historyDegraded = false
         // 把「构建 messages 数组 + 请求体」封成函数：400 自愈时能用纯文本历史重建一份再发。
         // 降级走 degradedHistory，让模型知道工具结果被剥离（原因见该函数注释）。
         fun buildReq(strict: Boolean): Request {
@@ -618,6 +763,8 @@ class OpenAiClient(private val prefs: Prefs) {
 
         val body = JSONObject().apply {
             put("model", prof.model)
+            // Anthropic 温度只认 0..1，档案里填的 0..2 在这里夹住，不让请求直接 400
+            if (!tempStripped) prof.temperature?.let { put("temperature", it.coerceIn(0.0, 1.0)) }
             put("max_tokens", if (prof.resolvedMaxOutput > 0) prof.resolvedMaxOutput else 8192)
             put("stream", true)
             if (systemBuf.isNotEmpty()) put("system", systemBuf.toString())
@@ -651,12 +798,24 @@ class OpenAiClient(private val prefs: Prefs) {
             // handler 读到的是 null 且不会再触发——存完发现已取消就自己掐。
             onCall = { activeCall.set(it); if (!isActive) it.cancel() },
             onRetryHint = { trySend(StreamEvent.Retry(it)) },
-            rebuildOn400 = { buildReq(true) },
+            rebuildOn400 = { historyDegraded = true; buildReq(true) },
             onDegrade = onDegrade,
+            rebuildWithoutTemperature = {
+                if (prof.temperature == null || tempStripped) null
+                else {
+                    tempStripped = true
+                    prefs.markTemperatureUnsupported(temperatureKey(prof))
+                    buildReq(historyDegraded)
+                }
+            },
         )
         val streamResp = conn.response
         if (streamResp == null) {
-            trySend(StreamEvent.Failure(conn.error.ifBlank { "网络请求失败" }))
+            trySend(
+                StreamEvent.Failure(
+                    conn.error.ifBlank { "网络请求失败" }, conn.code, conn.connectFailure,
+                ),
+            )
             close()
             return@callbackFlow
         }
@@ -728,13 +887,31 @@ class OpenAiClient(private val prefs: Prefs) {
                     }
                     "error" -> {
                         val err = obj.optJSONObject("error")
-                        trySend(StreamEvent.Failure("Anthropic 错误：${err?.safeStr("message") ?: payload}"))
+                        // 流内错误按 type 映射等价状态码供故障转移判定：
+                        // overloaded/rate_limit/api_error 是端点不可用，值得切备用
+                        val code = when (err?.safeStr("type")) {
+                            "overloaded_error" -> 529
+                            "rate_limit_error" -> 429
+                            "api_error" -> 500
+                            else -> 0
+                        }
+                        trySend(
+                            StreamEvent.Failure(
+                                "Anthropic 错误：${err?.safeStr("message") ?: payload}",
+                                httpCode = code,
+                            ),
+                        )
                     }
                 }
             }
         } catch (e: Exception) {
             interrupted = true
-            trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
+            trySend(
+                StreamEvent.Failure(
+                    "流式读取中断：${e.message}（已保留 ${content.length} 字）",
+                    connectFailure = content.isEmpty() && reasoning.isEmpty() && toolAcc.isEmpty(),
+                ),
+            )
         } finally {
             watchdog.cancel()
             streamResp.close()
@@ -794,12 +971,21 @@ class OpenAiClient(private val prefs: Prefs) {
         // ChatGPT 订阅通道：Bearer 用 OAuth access token，端点恒为官方 api.openai.com，
         // 请求体按官方 Preview limitations 收敛（store:false、抑制不支持字段、工具进 namespace）。
         val subscription = prof.isChatGpt
+        // 温度黑名单与历史降级状态，见 streamOpenAi 同名字段
+        var tempStripped = temperatureUnsupported(prof)
+        var historyDegraded = false
         var bearer = prof.apiKey
         if (subscription) {
             bearer = try {
                 dev.jishu.agent.core.ChatGptAuth.accessToken(prefs, prof.chatGptAccountId)
             } catch (e: dev.jishu.agent.core.ChatGptAuth.AuthException) {
-                trySend(StreamEvent.Failure(e.message ?: "ChatGPT 登录不可用"))
+                // 刷新通道的网络故障（非凭据失效）按建连失败算，可切备用
+                trySend(
+                    StreamEvent.Failure(
+                        e.message ?: "ChatGPT 登录不可用",
+                        connectFailure = e.networkFailure,
+                    ),
+                )
                 close()
                 return@callbackFlow
             }
@@ -856,6 +1042,10 @@ class OpenAiClient(private val prefs: Prefs) {
             } else if (prof.resolvedMaxOutput > 0) {
                 // Responses API 的输出上限字段名不同：max_output_tokens（不是 max_tokens）
                 put("max_output_tokens", prof.resolvedMaxOutput)
+            }
+            // 温度：档案填了才发；订阅通道不支持该字段，填了也抑制（同 max_output_tokens）
+            if (!subscription && !tempStripped) {
+                prof.temperature?.let { put("temperature", it) }
             }
             if (instructions.isNotEmpty()) put("instructions", instructions.toString())
             put("input", input)
@@ -924,7 +1114,7 @@ class OpenAiClient(private val prefs: Prefs) {
                             thinkLevel = down
                             dev.jishu.agent.core.EngineLog.log("http", "400 thinking-level: -> $down")
                             trySend(StreamEvent.Retry("端点不认该思考档位，已降到「${Thinking.label(down)}」重试"))
-                            buildReq(false)
+                            buildReq(historyDegraded)
                         } else null
                     }
                     Thinking.errorRejectsOff(errBody) -> {
@@ -932,13 +1122,13 @@ class OpenAiClient(private val prefs: Prefs) {
                             thinkLevel = Thinking.LOW
                             prefs.markThinkOffUnsupported(key)
                             trySend(StreamEvent.Retry("该端点强制开启思考，「关」已按最低档处理"))
-                            buildReq(false)
+                            buildReq(historyDegraded)
                         } else null
                     }
                     Thinking.errorMentionsThinking(errBody) -> {
                         thinkStripped = true
                         prefs.markThinkUnsupported(key)
-                        buildReq(false, withThinking = false)
+                        buildReq(historyDegraded, withThinking = false)
                     }
                     else -> null
                 }
@@ -947,10 +1137,18 @@ class OpenAiClient(private val prefs: Prefs) {
             rebuildWithoutThinking = {
                 thinkStripped = true
                 prefs.markThinkUnsupported(Thinking.profileKey(prof.baseUrl, prof.model))
-                buildReq(false, withThinking = false)
+                buildReq(historyDegraded, withThinking = false)
             },
-            rebuildOn400 = { buildReq(true, withThinking = !thinkStripped) },
+            rebuildOn400 = { historyDegraded = true; buildReq(true, withThinking = !thinkStripped) },
             onDegrade = onDegrade,
+            rebuildWithoutTemperature = {
+                if (subscription || prof.temperature == null || tempStripped) null
+                else {
+                    tempStripped = true
+                    prefs.markTemperatureUnsupported(temperatureKey(prof))
+                    buildReq(historyDegraded, withThinking = !thinkStripped)
+                }
+            },
             subscription = subscription,
             // 401 只刷新一次再重试：token 可能刚被撤销/提前失效，刷新成功说明会话还活着；
             // 刷新也失败就把原因（需重新登录）直接报给用户，不循环
@@ -959,13 +1157,17 @@ class OpenAiClient(private val prefs: Prefs) {
                     bearer = dev.jishu.agent.core.ChatGptAuth.accessToken(
                         prefs, prof.chatGptAccountId, forceRefresh = true,
                     )
-                    buildReq(false, withThinking = !thinkStripped)
+                    buildReq(historyDegraded, withThinking = !thinkStripped)
                 }
             },
         )
         val streamResp = conn.response
         if (streamResp == null) {
-            trySend(StreamEvent.Failure(conn.error.ifBlank { "网络请求失败" }))
+            trySend(
+                StreamEvent.Failure(
+                    conn.error.ifBlank { "网络请求失败" }, conn.code, conn.connectFailure,
+                ),
+            )
             close()
             return@callbackFlow
         }
@@ -1043,13 +1245,28 @@ class OpenAiClient(private val prefs: Prefs) {
                         val mapped = if (subscription) {
                             subscriptionErrorMessage(errObj?.safeStr("code") ?: "", msg)
                         } else null
-                        trySend(StreamEvent.Failure(mapped ?: "Responses 错误：${msg.ifBlank { payload }}"))
+                        val code = when (errObj?.safeStr("code")) {
+                            "server_error" -> 500
+                            "rate_limit_exceeded" -> 429
+                            else -> 0
+                        }
+                        trySend(
+                            StreamEvent.Failure(
+                                mapped ?: "Responses 错误：${msg.ifBlank { payload }}",
+                                httpCode = code,
+                            ),
+                        )
                     }
                 }
             }
         } catch (e: Exception) {
             interrupted = true
-            trySend(StreamEvent.Failure("流式读取中断：${e.message}（已保留 ${content.length} 字）"))
+            trySend(
+                StreamEvent.Failure(
+                    "流式读取中断：${e.message}（已保留 ${content.length} 字）",
+                    connectFailure = content.isEmpty() && reasoning.isEmpty() && toolAcc.isEmpty(),
+                ),
+            )
         } finally {
             watchdog.cancel()
             streamResp.close()
@@ -1082,8 +1299,16 @@ class OpenAiClient(private val prefs: Prefs) {
         close()
     }
 
-    /** 建连结果：成功时给 response，失败时给用户能看懂的原因。 */
-    private class Conn(val response: okhttp3.Response?, val error: String)
+    /**
+     * 建连结果：成功时给 response，失败时给用户能看懂的原因。
+     * [code]/[connectFailure] 是给故障转移判定的结构化分类，见 StreamEvent.Failure。
+     */
+    private class Conn(
+        val response: okhttp3.Response?,
+        val error: String,
+        val code: Int = 0,
+        val connectFailure: Boolean = false,
+    )
 
     /**
      * 建连阶段的重试：429（限流）和 5xx（服务端抖动）值得再试几次，
@@ -1136,6 +1361,13 @@ class OpenAiClient(private val prefs: Prefs) {
          * 就是「切回低档也没反应」的根源。
          */
         rebuildThinking: ((String) -> Request?)? = null,
+        /**
+         * 400 点名 temperature 时摘掉温度重发（只试一次）。
+         * 推理类模型常直接拒 temperature 字段；不摘的话用户在档案里填了温度
+         * 就每次请求都 400。独立成一级而不是塞进 rebuildThinking，
+         * 是因为两者的一次性配额不能互相挤占。
+         */
+        rebuildWithoutTemperature: (() -> Request?)? = null,
         /** ChatGPT 订阅通道：错误文案走订阅映射，且用量/资格类错误不盲重试。 */
         subscription: Boolean = false,
         /** 401 时刷新凭据重建请求（只试一次）。抛 AuthException 时其 message 直接作为失败原因。 */
@@ -1146,6 +1378,7 @@ class OpenAiClient(private val prefs: Prefs) {
         var healed = false
         var thinkStripped = false
         var thinkRetried = false
+        var tempRetried = false
         var authRetried = false
         while (true) {
             val call = http.newCall(curReq)
@@ -1166,7 +1399,11 @@ class OpenAiClient(private val prefs: Prefs) {
                     val alt = try {
                         rebuildOn401()
                     } catch (e: dev.jishu.agent.core.ChatGptAuth.AuthException) {
-                        return Conn(null, e.message ?: error)
+                        return Conn(
+                            null, e.message ?: error,
+                            code = if (e.networkFailure) 0 else code,
+                            connectFailure = e.networkFailure,
+                        )
                     }
                     if (alt != null) {
                         onRetryHint("ChatGPT 登录已刷新，正在重试")
@@ -1175,7 +1412,26 @@ class OpenAiClient(private val prefs: Prefs) {
                     }
                 }
                 // 订阅用量/资格/能力类错误：官方要求停，不要先走 400 自愈降级再报错
-                if (subscription && isNonRetryableSubscriptionError(errBody)) return Conn(null, error)
+                if (subscription && isNonRetryableSubscriptionError(errBody)) {
+                    return Conn(null, error, code)
+                }
+                // 400 点名 temperature：摘掉温度重发，排在思考自愈之前——
+                // 错误体同时含 reasoning 字样时，先摘温度才是对症的。
+                if (code == 400 && !tempRetried && rebuildWithoutTemperature != null &&
+                    (errBody.contains("temperature", ignoreCase = true) ||
+                        errBody.contains("温度"))
+                ) {
+                    val alt = rebuildWithoutTemperature()
+                    if (alt != null) {
+                        tempRetried = true
+                        dev.jishu.agent.core.EngineLog.log(
+                            "http", "400 temperature rejected, retry without it",
+                        )
+                        onRetryHint("端点不接受温度参数，已摘掉重试")
+                        curReq = alt
+                        continue
+                    }
+                }
                 // 400 第零级：先问「能不能换个方式继续思考」。
                 // 档位值非法 / 不许关闭，这两种都能救回来，且不需要牺牲这个档案的思考能力。
                 if (code == 400 && !thinkRetried && rebuildThinking != null) {
@@ -1220,7 +1476,7 @@ class OpenAiClient(private val prefs: Prefs) {
                     curReq = rebuildOn400()
                     continue
                 }
-                if (!retryable(code) || attempt == MAX_RETRY) return Conn(null, error)
+                if (!retryable(code) || attempt == MAX_RETRY) return Conn(null, error, code)
                 // 服务端给了 Retry-After 就听它的（封顶 30s），没给才用指数退避。
                 val waitMs = retryAfter?.let { minOf(it, 30L) * 1000 } ?: backoffMs(attempt)
                 attempt++
@@ -1231,7 +1487,7 @@ class OpenAiClient(private val prefs: Prefs) {
                 val offline = !prefs.isOnline()
                 val error = (if (offline) "网络已断开：" else "网络请求失败：") +
                     (e.message ?: e.javaClass.simpleName)
-                if (attempt == MAX_RETRY) return Conn(null, error)
+                if (attempt == MAX_RETRY) return Conn(null, error, connectFailure = true)
                 val waitMs = backoffMs(attempt)
                 attempt++
                 onRetryHint((if (offline) "网络已断开，" else "连接失败，") +
@@ -1386,7 +1642,7 @@ class OpenAiClient(private val prefs: Prefs) {
              * 不能跟随 shellTimeout：那是给用户跑长命令用的，可能设成 900 秒。
              */
             withTimeout(TITLE_TIMEOUT_MS) {
-                stream(msgs, emptyList(), profile).collect { ev ->
+                stream(msgs, emptyList(), profile, allowFailover = false).collect { ev ->
                     when (ev) {
                         is StreamEvent.Delta -> sb.append(ev.text)
                         is StreamEvent.Finished -> {
@@ -1435,7 +1691,7 @@ class OpenAiClient(private val prefs: Prefs) {
         val sb = StringBuilder()
         return@withContext try {
             withTimeout(MEMORY_EXTRACT_TIMEOUT_MS) {
-                stream(msgs, emptyList(), profile).collect { ev ->
+                stream(msgs, emptyList(), profile, allowFailover = false).collect { ev ->
                     when (ev) {
                         is StreamEvent.Delta -> sb.append(ev.text)
                         is StreamEvent.Finished -> if (sb.isBlank()) sb.append(ev.message.content)

@@ -11,7 +11,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,16 +93,40 @@ private fun CardHeadline(text: String, size: Int = 16) {
     )
 }
 
-/** 审批卡：允许 / 总是允许（可授权粒度时出现）/ 拒绝，按 token 定向处置 */
+/**
+ * 审批卡：允许 / 总是允许（标注实际范围）/ 拒绝，按 token 定向处置。
+ * 与弹窗同口径：摘要行 + 完整参数可展开滚动，不只给 150 字符预览就让人批。
+ */
 @Composable
 private fun ApprovalHubCard(card: RunCard, app: AppState) {
+    var fullOpen by remember(card.token) { mutableStateOf(false) }
+    val trail = when {
+        card.queued -> "排队中，轮到再计时"
+        card.paused -> "查看中，不会自动拒绝"
+        card.remainSec > 0 -> "后台 ${card.remainSec}s 未处理将跳过"
+        else -> ""
+    }
     JCard {
         CardTopRow(
             "需要审批", JChipKind.Danger,
-            trail = if (card.remainSec > 0) "${card.remainSec}s 后超时" else "",
-            trailColor = if (card.remainSec in 1..15) Danger else TextDim,
+            trail = trail,
+            trailColor = if (!card.queued && !card.paused && card.remainSec in 1..15) {
+                Danger
+            } else {
+                TextDim
+            },
         )
         CardHeadline(card.title)
+        // 结构化摘要（动作/目标/权限/工作目录/来源会话），全显不省略
+        card.facts.forEach { line ->
+            Text(
+                line,
+                color = TextSub,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         Text(
             card.payload.ifBlank { card.subtitle },
             color = TextSub,
@@ -104,6 +135,40 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
         )
+        if (card.detail.isNotBlank() && card.detail != card.payload) {
+            Text(
+                if (fullOpen) "收起完整参数" else "展开完整参数",
+                color = AccentDeep,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(scaledShape(6.dp))
+                    .clickable { fullOpen = !fullOpen }
+                    .padding(top = 16.dp, end = 12.dp, bottom = 16.dp),
+            )
+            if (fullOpen) {
+                Text(
+                    card.detail,
+                    color = TextSub,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 2.dp),
+                )
+                if (card.detailTotal > card.detail.length) {
+                    Text(
+                        "参数共 ${card.detailTotal} 字符，这里只显示前 ${card.detail.length} 字符。",
+                        color = TextDim,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+        }
         if (card.source.isNotBlank()) {
             Text(
                 "来自 ${card.source} · 点此打开会话",
@@ -116,6 +181,15 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
                     .clip(scaledShape(6.dp))
                     .clickable { app.openSessionFromHub(card.sessionId) }
                     .padding(top = 8.dp, end = 12.dp, bottom = 8.dp),
+            )
+        }
+        if (card.canAlways && !card.grantLabel.isNullOrBlank()) {
+            Text(
+                "「总是允许」记住的范围：${card.grantLabel}",
+                color = TextDim,
+                fontSize = 11.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
