@@ -99,7 +99,8 @@ data class ModelProfile(
     /** 显示单位：积分 / 元 / 次；留空只显示数字 */
     val balanceUnit: String = "",
     /**
-     * 这个端点下可选的模型名清单。**空 = 只有 [model] 一个**。
+     * 用户启用的模型名清单（厂商全量清单里开关挑的几个）。**空 = 只有 [model] 一个**。
+     * 全量清单不落盘：OpenRouter 这类上百个模型整份存进来，对话切换列表没法用。
      *
      * 为什么把它放档案里而不是拆成「供应商/模型」两张表：同一个 key 下的多个模型
      * 共享 baseUrl / apiKey，而 vision / contextWindow / maxOutput / 单价这些属性

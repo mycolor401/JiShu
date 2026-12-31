@@ -88,7 +88,15 @@ fun ChatGptCard(app: AppState, onProfilesChanged: () -> Unit) {
                             prof.copy(
                                 model = prof.model.takeIf { m -> models.any { it.first == m } }
                                     ?: models.first().first,
-                                models = models.map { it.first },
+                                // models 只存用户启用的几个，不整份塞全量清单；
+                                // 已有启用集合保留，首次登录只启用当前模型，
+                                // 其余去厂商详情「可用模型」里开关挑选。
+                                models = prof.models.ifEmpty {
+                                    listOf(
+                                        prof.model.takeIf { m -> models.any { it.first == m } }
+                                            ?: models.first().first
+                                    )
+                                },
                             )
                         )
                     }

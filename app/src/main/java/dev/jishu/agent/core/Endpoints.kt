@@ -134,11 +134,11 @@ object Endpoints {
         val model: String = "",
         val note: String = "",
         /**
-         * 品牌识别色（ARGB）。只借颜色不借 logo 素材：图标是自绘色块+首字，
-         * 不下载/不嵌入各厂商商标图，离线可用、零开销。
+         * 品牌识别色（ARGB）。认不出品牌标志时的色块底色；
+         * 原版 logo 见 VendorIcon / docs/vendor-icons-NOTICE.md。
          */
         val brandColor: Long = 0xFF8A8F98,
-        /** 图标字形：首字母或品牌中文首字（自绘简标）。 */
+        /** 图标字形：认不出品牌时的色块首字。 */
         val glyph: String = "",
         /** 1-3 个真实属性标签（订阅/API Key/国产/聚合…），不标不存在的权益。 */
         val tags: List<String> = emptyList(),

@@ -76,18 +76,23 @@ fun OpenRouterCard(app: AppState, onProfilesChanged: () -> Unit) {
                 kotlinx.coroutines.currentCoroutineContext()
                     .let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 val current = p.profiles.firstOrNull { it.id == profile.id }
-                if (!models.isNullOrEmpty() && current != null) {
-                    p.upsertProfile(current.copy(models = models))
+                // 全量清单不整份写进 models（上百个会刷爆对话切换列表）：
+                // models 只存用户启用的几个，登录不覆盖已有启用集合，
+                // 用户去厂商详情「可用模型」里拉清单开关挑选。
+                if (!models.isNullOrEmpty() && current != null &&
+                    current.models.isEmpty() && current.model.isNotBlank()
+                ) {
+                    p.upsertProfile(current.copy(models = listOf(current.model)))
                 }
                 status = when {
                     models.isNullOrEmpty() ->
                         "已登录 OpenRouter 并切换到该档案，但模型清单没拉回来，" +
                             "请检查网络后在档案编辑页点「获取可用模型」。"
                     profile.model.isBlank() ->
-                        "已登录 OpenRouter 并切换到该档案，模型清单已拉取（${models.size} 个）。" +
-                            "请点该档案的「编辑」选一个模型再开始对话。费用走你的 OpenRouter 账户余额。"
+                        "已登录 OpenRouter 并切换到该档案，厂商共有 ${models.size} 个模型。" +
+                            "请在厂商详情「可用模型」里拉清单，开关挑几个启用再开始对话。费用走你的 OpenRouter 账户余额。"
                     else ->
-                        "已登录 OpenRouter 并切换到该档案，模型清单已更新（${models.size} 个）。" +
+                        "已登录 OpenRouter 并切换到该档案。想增减可用模型，去厂商详情「可用模型」里开关挑选。" +
                             "费用走你的 OpenRouter 账户余额。"
                 }
             } catch (e: OpenRouterAuth.AuthException) {

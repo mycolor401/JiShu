@@ -770,6 +770,7 @@ fun EditorPage(app: AppState, kind: String, targetId: String, onBack: () -> Unit
  * 该厂商的档案（切换/编辑/添加）、登录卡（ChatGPT/OpenRouter）、注册入口。
  * 思考等级是全局项，留在厂商列表页底部。
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ModelSettingsSection(
     app: AppState,
@@ -873,53 +874,193 @@ private fun ModelSettingsSection(
         }
     }
 
+    // 主流厂商行（参考 AiCode 供应商列表）：每家一张独立圆角卡，
+    // 左原版 logo，中名称 + 标签 pill，右状态 + 箭头；整卡可点进详情。
     @Composable
     fun VendorRow(
         key: String,
         label: String,
         summary: String,
         preset: Endpoints.VendorPreset?,
-        showDivider: Boolean,
     ) {
         val mine = vendorProfiles(key)
         val hasCurrent = mine.any { it.id == activeId }
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(ChipShape)
-                    .clickable { vendorKey = key }
-                    .padding(horizontal = 4.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        JCard(pad = 14.dp, onClick = { vendorKey = key }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 when {
                     key == "chatgpt" -> ProfileVendorIcon("ChatGPT", "", true)
                     preset != null -> VendorIcon(preset)
                     else -> ProfileVendorIcon("自定义", "", false)
                 }
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, color = TextMain, fontSize = 16.sp, modifier = Modifier.weight(1f, fill = false))
-                        if (hasCurrent) {
-                            Spacer(Modifier.width(6.dp))
-                            JStatusChip("当前", JChipKind.Ok)
-                        } else if (mine.isNotEmpty()) {
-                            Spacer(Modifier.width(6.dp))
-                            JStatusChip("已配置 ${mine.size}", JChipKind.Neutral)
+                    Text(
+                        label, color = TextMain, fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold, lineHeight = 21.sp,
+                    )
+                    val tags = summary.split(" · ").filter { it.isNotBlank() }
+                    if (tags.isNotEmpty()) {
+                        androidx.compose.foundation.layout.FlowRow(
+                            Modifier.fillMaxWidth().padding(top = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            tags.forEach { tag -> JStatusChip(tag, JChipKind.Neutral) }
                         }
                     }
-                    Text(
-                        summary,
-                        color = TextDim,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.padding(top = 3.dp),
-                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (hasCurrent) {
+                    JStatusChip("当前", JChipKind.Ok)
+                    Spacer(Modifier.width(4.dp))
+                } else if (mine.isNotEmpty()) {
+                    JStatusChip("已配置 ${mine.size}", JChipKind.Neutral)
+                    Spacer(Modifier.width(4.dp))
                 }
                 JChevron()
             }
-            if (showDivider) JDivider(Modifier.padding(start = 54.dp))
+        }
+    }
+
+
+    // —— 可用模型多选 ——
+    // 一家厂商常有几十上百个模型（OpenRouter 上百），全塞进对话切换列表没法用。
+    // 拉回来的全量清单只当「货架」，用户开关挑几个启用，启用的写进档案 models
+    // （对话页/团队页的可用列表读的就是它）；停用即移出。当前模型必选锁定，
+    // 想停用先把当前模型切到别的。开关即时落盘，不用再点保存。
+    val catalogByProfile = remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    val catalogErr = remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val catalogBusy = remember { mutableStateOf<Set<String>>(emptySet()) }
+    val catalogQuery = remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val modelScope = rememberCoroutineScope()
+
+    @Composable
+    fun EnabledModelsCard(prof: ModelProfile) {
+        val enabled = (listOf(prof.model) + prof.models).filter { it.isNotBlank() }.distinct()
+        val catalog = catalogByProfile.value[prof.id]
+        val busy = prof.id in catalogBusy.value
+        val query = catalogQuery.value[prof.id] ?: ""
+        fun toggle(id: String, on: Boolean) {
+            // 按 id 重读最新档案再改：登录换 Key 等并发写期间，旧快照整份
+            // copy 回去会把新 Key/地址回滚。启用集合也基于重读值算。
+            val latest = p.profiles.firstOrNull { it.id == prof.id } ?: return
+            if (id == latest.model) return // 当前模型必选
+            val cur = (listOf(latest.model) + latest.models).filter { it.isNotBlank() }.distinct()
+            val next = if (on) (cur + id).distinct() else cur - id
+            // 当前模型为空（OpenRouter 新登录）时，启用的第一个自动当当前，
+            // 否则用户挑完模型还是发不了对话。
+            val newModel = if (latest.model.isBlank() && on) id else latest.model
+            p.upsertProfile(latest.copy(model = newModel, models = next))
+            app.settingsHost.reloadModels()
+        }
+        fun keepOnlyCurrent() {
+            val latest = p.profiles.firstOrNull { it.id == prof.id } ?: return
+            p.upsertProfile(latest.copy(models = listOf(latest.model).filter { it.isNotBlank() }))
+            app.settingsHost.reloadModels()
+        }
+        JCard {
+            JCardTitle("可用模型 · ${prof.name}") {
+                JButton(
+                    if (busy) "拉取中…" else if (catalog == null) "拉取模型清单" else "重新拉取",
+                    kind = JBtn.Secondary, small = true, enabled = !busy,
+                ) {
+                    catalogBusy.value = catalogBusy.value + prof.id
+                    catalogErr.value = catalogErr.value - prof.id
+                    modelScope.launch {
+                        val r = if (prof.isChatGpt) {
+                            dev.jishu.agent.llm.OpenAiClient(p)
+                                .fetchChatGptModels(prof.chatGptAccountId)
+                                .map { list -> list.map { it.first } }
+                        } else {
+                            app.fetchModels(prof.baseUrl, prof.apiKey)
+                        }
+                        catalogBusy.value = catalogBusy.value - prof.id
+                        r.onSuccess { list ->
+                            if (list.isEmpty()) {
+                                catalogErr.value = catalogErr.value +
+                                    (prof.id to "端点没返回模型，检查地址或该 Key 的模型权限。")
+                            } else {
+                                // 已启用的排前面，找起来快；其余保持端点顺序
+                                catalogByProfile.value = catalogByProfile.value +
+                                    (prof.id to (enabled.filter { it in list } + list.filter { it !in enabled }))
+                            }
+                        }.onFailure {
+                            catalogErr.value = catalogErr.value +
+                                (prof.id to (it.message ?: "拉取失败"))
+                        }
+                    }
+                }
+            }
+            JHint(
+                "已启用 ${enabled.size} 个，进对话页的模型切换列表。" +
+                    if (catalog == null) "点「拉取模型清单」从厂商端点拿全量模型，再开关挑选要用的几个。"
+                    else "清单共 ${catalog.size} 个，打开开关的才会出现在可用列表里。"
+            )
+            if (enabled.size > 1) {
+                // 旧版本整份清单写进 models 的存量档案，一键收敛到只留当前，
+                // 不用逐个关上百个开关
+                JButton("只留当前模型", kind = JBtn.Ghost, small = true) { keepOnlyCurrent() }
+            }
+            catalogErr.value[prof.id]?.let { JHint(it) }
+            if (catalog != null) {
+                if (catalog.size > 8) {
+                    JField("搜索模型", query, { q ->
+                        catalogQuery.value = catalogQuery.value + (prof.id to q)
+                    }, "输入关键字过滤")
+                }
+                // 已启用但不在清单里的（厂商下线/改名/旧数据遗留）也亮出来可停用，
+                // 否则计入已启用数和对话列表却无处关闭
+                val orphans = enabled.filter { it !in catalog }
+                val all = orphans + catalog
+                val shown = if (query.isBlank()) all
+                    else all.filter { it.contains(query.trim(), ignoreCase = true) }
+                if (shown.isEmpty()) {
+                    JHint("没有匹配「$query」的模型。")
+                } else {
+                    Column(
+                        Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    ) {
+                        shown.forEach { id ->
+                            val on = id in enabled
+                            Row(
+                                Modifier.fillMaxWidth().clip(ChipShape)
+                                    .clickable { toggle(id, !on) }
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    id, color = TextMain, fontSize = 14.5.sp, lineHeight = 19.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (id == prof.model) {
+                                    JStatusChip("当前", JChipKind.Ok)
+                                    Spacer(Modifier.width(6.dp))
+                                } else if (id !in catalog) {
+                                    JStatusChip("不在清单", JChipKind.Neutral)
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Switch(checked = on, onCheckedChange = { toggle(id, it) })
+                            }
+                        }
+                    }
+                }
+            } else if (enabled.isNotEmpty()) {
+                // 没拉清单时先把已启用的亮出来，用户知道现在可用的是哪几个
+                enabled.forEach { id ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            id, color = TextMain, fontSize = 14.5.sp, lineHeight = 19.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (id == prof.model) JStatusChip("当前", JChipKind.Ok)
+                    }
+                }
+            }
         }
     }
 
@@ -933,46 +1074,34 @@ private fun ModelSettingsSection(
             val hasCustom = vendorProfiles("custom").isNotEmpty()
             if (hasChatGpt || configuredPresets.isNotEmpty() || hasCustom) {
                 JGroupLabel("已配置")
-                JCard {
-                    val rows = mutableListOf<Triple<String, String, Endpoints.VendorPreset?>>()
-                    if (hasChatGpt) rows += Triple("chatgpt", "Plus/Pro 套餐额度 · 官方登录", null)
-                    configuredPresets.forEach { preset ->
-                        rows += Triple(
-                            preset.label,
-                            preset.tags.joinToString(" · ").ifBlank { hostOf(preset.baseUrl) },
-                            preset,
-                        )
-                    }
-                    if (hasCustom) rows += Triple("custom", "中转 / 自建 / 未识别的地址", null)
-                    rows.forEachIndexed { i, (k, summary, preset) ->
-                        VendorRow(
-                            k,
-                            when (k) {
-                                "chatgpt" -> "ChatGPT 订阅"
-                                "custom" -> "自定义端点"
-                                else -> k
-                            },
-                            summary, preset, i < rows.lastIndex,
-                        )
-                    }
+                if (hasChatGpt) {
+                    VendorRow("chatgpt", "ChatGPT 订阅", "Plus/Pro 套餐额度 · 官方登录", null)
                 }
-            }
-            JGroupLabel("全部厂商")
-            JCard {
-                JHint("点一家厂商进去添加和设置；已配置的在上面。")
-                if (!hasChatGpt) {
-                    VendorRow("chatgpt", "ChatGPT 订阅", "Plus/Pro 套餐额度 · 官方登录", null, true)
-                }
-                otherPresets.forEachIndexed { i, preset ->
+                configuredPresets.forEach { preset ->
                     VendorRow(
                         preset.label, preset.label,
                         preset.tags.joinToString(" · ").ifBlank { hostOf(preset.baseUrl) },
-                        preset, i < otherPresets.lastIndex || !hasCustom,
+                        preset,
                     )
                 }
-                if (!hasCustom) {
-                    VendorRow("custom", "自定义端点", "中转 / 自建 / 手填任意地址", null, false)
+                if (hasCustom) {
+                    VendorRow("custom", "自定义端点", "中转 / 自建 / 未识别的地址", null)
                 }
+            }
+            JGroupLabel("全部厂商")
+            JHint("点一家厂商进去添加和设置；已配置的在上面。")
+            if (!hasChatGpt) {
+                VendorRow("chatgpt", "ChatGPT 订阅", "Plus/Pro 套餐额度 · 官方登录", null)
+            }
+            otherPresets.forEach { preset ->
+                VendorRow(
+                    preset.label, preset.label,
+                    preset.tags.joinToString(" · ").ifBlank { hostOf(preset.baseUrl) },
+                    preset,
+                )
+            }
+            if (!hasCustom) {
+                VendorRow("custom", "自定义端点", "中转 / 自建 / 手填任意地址", null)
             }
         } else {
             // —— 厂商详情 ——
@@ -1083,6 +1212,7 @@ private fun ModelSettingsSection(
                     JHint("测试会真的发一次最小请求，消耗几分钱 token。ChatGPT 订阅档案改拉模型清单验证，不耗套餐额度。")
                 }
             }
+            mine.forEach { prof -> EnabledModelsCard(prof) }
         }
         if (vendorKey == null) {
     JGroupLabel("思考等级")
@@ -2114,6 +2244,7 @@ private fun AboutSettingsCard(
         JHint("机枢站在这些开源项目之上，感谢原作者。点任意一行打开项目主页。")
         Spacer(Modifier.height(4.dp))
         CreditRow("COUI", "ColorOS 风格组件库（界面控件与设置行）", "Apache-2.0", "https://github.com/suqi8/coui")
+        CreditRow("Lobe Icons", "模型厂商品牌图标", "MIT", "https://github.com/lobehub/lobe-icons")
         CreditRow("Jetpack Compose / Material 3", "声明式 UI 框架与图标", "Apache-2.0", "https://developer.android.com/jetpack/compose")
         CreditRow("Kotlin / Coroutines", "语言与协程运行时", "Apache-2.0", "https://kotlinlang.org")
         CreditRow("OkHttp", "模型 API 与在线更新的网络请求", "Apache-2.0", "https://square.github.io/okhttp/")
@@ -2409,12 +2540,17 @@ private fun ModelEditorPage(
     var fallbackId by remember { mutableStateOf(initial.fallbackProfileId) }
     val fallbackCandidates = remember { app.prefs.profiles.filter { it.id != initial.id } }
     val scope = rememberCoroutineScope()
-    // 从端点拉回来的模型清单：点一下填进「模型名」，保存时整份写进档案的 models。
+    // 从端点拉回来的全量模型清单（货架）：点名设当前，开关挑启用，保存只写启用的。
     // 它同时是「持久化来源」，所以绝不能像原先那样点选后清空——那会导致保存时拿不到清单：
     // 实测 bug 就是 `clickable { model = id; models = emptyList() }` 把清单清了，
     // 保存处 `if (models.isNotEmpty()) models else initial.models` 于是回落到空，
     // 结果「点了获取可用模型、选了一个、保存 → models 仍是 []」，对话页永远只有一个可选。
     var fetched by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 已启用集合：拉回来的全量清单只是货架，用户开关挑几个启用，保存只写启用的。
+    // 以前整份清单写进 models，OpenRouter 上百个模型全进对话切换列表，没法用。
+    var enabledModels by remember {
+        mutableStateOf((listOf(initial.model) + initial.models).filter { it.isNotBlank() }.distinct())
+    }
     // 纯 UI 的展开/收起开关，与「是否持有清单」解耦
     var showList by remember { mutableStateOf(false) }
     // 可选池：拉过就用拉回来的，没拉过就用档案里已存的（重开编辑器也能直接挑，不用再拉一次）
@@ -2432,7 +2568,8 @@ private fun ModelEditorPage(
         tempStr != (initial.temperature?.let { fmtTemp(it) } ?: "") ||
         balUrl != initial.balanceUrl || balPath != initial.balancePath ||
         balUnit != initial.balanceUnit || fallbackId != initial.fallbackProfileId ||
-        fetched.isNotEmpty()
+        enabledModels.toSet() !=
+            (listOf(initial.model) + initial.models).filter { it.isNotBlank() }.distinct().toSet()
     EditorPageScaffold(
         app = app,
         title = if (isNew) "添加模型" else "编辑模型",
@@ -2474,9 +2611,9 @@ private fun ModelEditorPage(
                         balancePath = balPath.trim(),
                         balanceUnit = balUnit.trim(),
                         fallbackProfileId = fallbackId,
-                        // pool = 拉取到的清单，没拉过则回落到档案原有清单 → 两者都不会把已存的冲成空。
-                        // 拉取过就以拉取结果为准（用户可能换了端点，旧清单已失效）。
-                        models = pool,
+                        // 只存用户启用的几个（当前模型必在内），全量清单不落盘。
+                        models = (listOf(model.trim()) + enabledModels)
+                            .filter { it.isNotBlank() }.distinct(),
                     )
                 )
             }
@@ -2514,7 +2651,7 @@ private fun ModelEditorPage(
                 }
                 if (showPresets) {
                     /*
-                     * 预设列表：品牌简标（自绘色块+首字，不用厂商 logo 素材）+
+                     * 预设列表：原版品牌 logo +
                      * 名称 + 属性标签 + 注册/开通入口。整行点选填地址，
                      * 入口是独立点击区（≥48dp），点它只开浏览器、不选中预设。
                      */
@@ -2533,8 +2670,9 @@ private fun ModelEditorPage(
                                     // 只在用户还没填模型名时补推荐值：
                                     // 填了就不覆盖，用户可能是故意用别的模型
                                     if (model.isBlank() && v.model.isNotBlank()) model = v.model
-                                    // 预设换了端点，旧端点拉回来的清单已经失效
+                                    // 预设换了端点，旧端点的清单与启用集合都已失效
                                     fetched = emptyList()
+                                    enabledModels = listOf(model).filter { it.isNotBlank() }
                                     fetchErr = ""
                                 },
                             ) {
@@ -2674,8 +2812,7 @@ private fun ModelEditorPage(
                             }
                             fetching = false
                             r.onSuccess { list ->
-                                // 拉回来的清单存进 fetched（保存时写入档案的 models），不只是当下选一下：
-                                // 之后在对话页切换弹窗里就能直接从这个档案下挑别的模型，不用再拉一次
+                                // 全量清单只当货架展示，不整份落盘；启用的几个才写进 models
                                 fetched = list
                                 showList = list.isNotEmpty()
                                 if (list.isEmpty()) fetchErr = "端点没返回模型，检查地址或该 key 的模型权限"
@@ -2685,45 +2822,59 @@ private fun ModelEditorPage(
                     if (pool.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
                         JButton(
-                            "${pool.size} 个可选" + (if (showList) " · 收起" else " · 展开"),
+                            "已启用 ${enabledModels.size} 个" + (if (showList) " · 收起" else " · 展开挑选"),
                             kind = JBtn.Ghost, small = true,
                         ) { showList = !showList }
                     }
                 }
                 if (fetchErr.isNotBlank()) JHint(fetchErr)
                 if (pool.isNotEmpty() && showList) {
+                    JHint("点模型名设为当前；打开开关的几个会进对话页可用列表，其余不保存。")
                     Column(
                         Modifier
-                            .heightIn(max = 150.dp)
+                            .heightIn(max = 260.dp)
                             .verticalScroll(rememberScrollState())
                             .padding(top = 6.dp),
                     ) {
                         pool.forEach { id ->
+                            val on = id in enabledModels || id == model
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    // 点选只改「当前模型名」，绝不清空清单——
-                                    // 清单是保存时写进档案 models 的数据来源，清掉就存不进去了
-                                    .clickable { model = id }
+                                    .clickable {
+                                        model = id
+                                        if (id !in enabledModels) enabledModels = enabledModels + id
+                                    }
                                     .background(
                                         if (id == model) AccentSoft else Color.Transparent,
                                         ChipShape,
                                     )
-                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     id,
                                     color = TextMain,
-                                    fontSize = 16.sp,
-                                    lineHeight = 21.sp,
+                                    fontSize = 15.sp,
+                                    lineHeight = 20.sp,
                                     fontFamily = FontFamily.Monospace,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (id == model) {
                                     Spacer(Modifier.width(8.dp))
                                     JStatusChip("当前", JChipKind.Ok)
+                                    Spacer(Modifier.width(6.dp))
                                 }
+                                Switch(
+                                    checked = on,
+                                    onCheckedChange = { want ->
+                                        if (id != model) {
+                                            enabledModels =
+                                                if (want) (enabledModels + id).distinct()
+                                                else enabledModels - id
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
