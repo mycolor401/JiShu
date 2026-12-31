@@ -1023,11 +1023,17 @@ fun JSwitchRow(
 
 @Composable
 fun JStat(value: String, label: String, modifier: Modifier = Modifier) {
+    // 统计格永远是次级表面（CardAlt + Line 描边），不能用 Card：
+    // 调用点都在白卡/白弹窗里（设备卡、用量弹窗），Card 底+透明描边时
+    // 格子边界完全看不见，短值（74%）居中在半宽列里、长值
+    // （100% · 26.9℃）贴近右缘，整卡看起来左右留白不一样（真机截图）。
+    // 格子显形后两列等宽、左右内边距对称一眼可辨，与嵌套 JCard
+    // 自动转 CardAlt 同一口径。
     Surface(
         modifier = modifier,
         shape = FieldShape,
-        color = Card,
-        border = BorderStroke(1.dp, Color.Transparent),
+        color = CardAlt,
+        border = BorderStroke(1.dp, Line),
     ) {
         Column(
             // 固定最小高度 + 上下对称内边距：数值位数变化（52 / 128000）时卡片不会跳，

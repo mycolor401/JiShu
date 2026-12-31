@@ -13,7 +13,9 @@ import android.os.StatFs
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -106,6 +108,10 @@ fun DeviceCard(app: AppState) {
                 if (snap.charging) "电量 · 充电中" else "电量", Modifier.weight(1f),
             )
         }
+        // 行距与列距同为 10dp：JFlatSection 内容列 spacedBy(4dp)，
+        // 统计格显形后行间 4 / 列间 10 会看得出网格间距不一致。
+        // Spacer 两侧各加一次 4dp，故补 2dp 即 4+2+4=10。
+        Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             JStat(
                 if (snap.storageFreeGb < 0) "—" else "${snap.storageFreeGb}G",
