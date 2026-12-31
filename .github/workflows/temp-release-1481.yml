@@ -1,0 +1,44 @@
+name: temp-release-1481
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/temp-release-1481.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: jishu-coui-apk
+          path: artifact
+          run-id: 52889862994
+          github-token: ${{ github.token }}
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eux
+          if gh release view v1.3.0-1481 --repo mycolor401/JiShu >/dev/null 2>&1; then
+            echo "release v1.3.0-1481 already exists, skip"
+            exit 0
+          fi
+          find artifact -type f -ls
+          APK=$(find artifact -name '*.apk' | head -n1)
+          test -n "$APK"
+          cp "$APK" JiShu-v1.3.0-1481.apk
+          cat > notes.md <<'EOF'
+          ## 更新说明
+
+          - 界面细节通修：说明文字与主按钮对比度达标、图标按钮触控扩到 48dp、字号阶梯收敛、圆角滑杆全页生效、套主题预设不再冲掉字号微调
+          - 气泡贴字左右对称，表格每行加分隔线，诊断页电量温度全显不再截断
+          - 返回动画方向修正，工作时切会话不再小卡；后台有任务运行时手势返回先确认，可退到桌面不中断工作
+          - 统计格与次级按钮显形，修掉卡片右侧假留白；附件卡贴字，思考内容两端对齐
+          - 任务中枢文案去重，关于页换真应用图标
+          EOF
+          gh release create v1.3.0-1481 JiShu-v1.3.0-1481.apk --repo mycolor401/JiShu --target 33369f59369c1f344fdedf6aee012bcb8aa867fd --title '机枢 v1.3.0 (1481)' --notes-file notes.md --latest
