@@ -478,7 +478,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                             Icons.Filled.MoreVert,
                             "更多操作",
                             tint = TextDim,
-                            bg = CardAlt,
+                            bg = ControlSoft,
                         ) { menuFor = f }
                     }
                 }

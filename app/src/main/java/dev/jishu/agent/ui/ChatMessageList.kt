@@ -567,6 +567,8 @@ internal fun MessageRow(
                 Column(
                     Modifier.padding(bottom = if (m.text.isBlank()) 0.dp else 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                    // 多文件各行贴内容宽后右缘对齐（用户侧右对齐口径），短行不留右空白
+                    horizontalAlignment = Alignment.End,
                 ) {
                     m.files.forEach { f ->
                         Row(
@@ -582,7 +584,9 @@ internal fun MessageRow(
                         ) {
                             Icon(Icons.Outlined.Description, null, tint = AccentDeep, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
+                            // 不用 weight：Row 是贴内容宽（上限 290），weight 会把行撑满上限，
+                            // 短文件名右侧留一大截空白。定宽上限让长名省略、短名贴字。
+                            Column(Modifier.widthIn(max = 244.dp)) {
                                 Text(
                                     f.name,
                                     color = TextMain,
@@ -803,6 +807,8 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
                     color = TextSub,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
+                    // 同思考展开卡：散文两端对齐，行尾不留锯齿空白
+                    style = TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Justify, hyphens = androidx.compose.ui.text.style.Hyphens.Auto),
                 )
             }
         }
@@ -1309,6 +1315,10 @@ internal fun ReasoningBlock(
                             color = TextDim,
                             fontSize = 11.sp,
                             lineHeight = 17.sp,
+                            // 两端对齐：思考里长英文/路径词会提前换行，左对齐时
+                            // 行尾锯齿、右侧留白明显比左侧内边距大（真机反馈）。
+                            // 只展开态用；尾部窗口流式中对齐会让字距逐字跳动。
+                            style = TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Justify, hyphens = androidx.compose.ui.text.style.Hyphens.Auto),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 300.dp)

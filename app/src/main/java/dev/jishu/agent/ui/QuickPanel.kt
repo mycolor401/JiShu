@@ -422,9 +422,9 @@ fun QuickPanel(
                             modifier = Modifier.padding(top = 3.dp),
                         )
                     }
-                    JIconButton(Icons.Outlined.Refresh, "刷新消耗数据", bg = CardAlt) { tick++ }
+                    JIconButton(Icons.Outlined.Refresh, "刷新消耗数据", bg = ControlSoft) { tick++ }
                     Spacer(Modifier.width(6.dp))
-                    JIconButton(Icons.Outlined.Close, "关闭消耗洞察", bg = CardAlt) { onClose() }
+                    JIconButton(Icons.Outlined.Close, "关闭消耗洞察", bg = ControlSoft) { onClose() }
                 }
 
                 Spacer(Modifier.height(16.dp))

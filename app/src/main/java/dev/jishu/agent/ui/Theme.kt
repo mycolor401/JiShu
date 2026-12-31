@@ -95,6 +95,12 @@ import io.github.suqi8.coui.kmp.theme.ThemeController
 @get:Composable val Bg: Color get() = LocalJiShuColors.current.bg
 @get:Composable val Card: Color get() = LocalJiShuColors.current.card
 @get:Composable val CardAlt: Color get() = LocalJiShuColors.current.cardAlt
+/** 次级控件底（Secondary/Ghost 按钮、未选胶囊、中性徽标）：比 CardAlt 再深一档，
+ *  在白卡和 CardAlt 卡上都显形——原来直接用 CardAlt，落在 CardAlt 卡（如对话页
+ *  APK 文件卡、嵌套 JCard）上按钮底与卡同色隐形，72dp 最小宽全变成右侧留白。 */
+@get:Composable val ControlSoft: Color get() = LocalJiShuColors.current.controlSoft
+/** 次级控件选中档（JPill 选中）：比 ControlSoft 再深一档，选中/未选一眼可分。 */
+@get:Composable val ControlStrong: Color get() = LocalJiShuColors.current.controlStrong
 @get:Composable val Accent: Color get() = LocalJiShuColors.current.accent
 @get:Composable val AccentSoft: Color get() = LocalJiShuColors.current.accentSoft
 @get:Composable val AccentLine: Color get() = LocalJiShuColors.current.accentLine
@@ -575,8 +581,8 @@ fun JButton(
 ) {
     val (container, content) = when (kind) {
         JBtn.Primary -> AccentStrong to Color.White
-        JBtn.Secondary -> CardAlt to TextMain
-        JBtn.Ghost -> CardAlt to TextSub
+        JBtn.Secondary -> ControlSoft to TextMain
+        JBtn.Ghost -> ControlSoft to TextSub
         JBtn.Danger -> DangerSoft to Danger
     }
     // COUI 迁移批1：内部换 COUI Button（自带按压回弹/材质层），去掉自研弹性缩放；
@@ -596,7 +602,8 @@ fun JButton(
         else androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp, vertical = 13.dp),
         colors = ButtonDefaults.buttonColors(
             color = container,
-            disabledColor = CardAlt,
+            // 禁用底也不能用 CardAlt：落在 CardAlt 卡上同样隐形，只靠文字变淡区分
+            disabledColor = ControlSoft,
             contentColor = content,
             disabledContentColor = TextDim,
         ),
@@ -936,13 +943,13 @@ fun JPill(
         minHeight = 36.dp,
         insideMargin = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
         colors = ChipDefaults.chipColors(
-            containerColor = CardAlt,
-            selectedContainerColor = Line,
-            disabledContainerColor = CardAlt,
-            selectedDisabledContainerColor = Line,
+            containerColor = ControlSoft,
+            selectedContainerColor = ControlStrong,
+            disabledContainerColor = ControlSoft.copy(alpha = 0.5f),
+            selectedDisabledContainerColor = ControlStrong.copy(alpha = 0.5f),
             contentColor = TextSub,
             selectedContentColor = TextMain,
-            disabledContentColor = TextSub,
+            disabledContentColor = TextDim,
             selectedDisabledContentColor = TextMain,
         ),
     )
@@ -1191,7 +1198,7 @@ enum class JChipKind { Neutral, Ok, Warn, Danger }
 @Composable
 fun JStatusChip(text: String, kind: JChipKind = JChipKind.Neutral) {
     val (fg, bg) = when (kind) {
-        JChipKind.Neutral -> TextSub to CardAlt
+        JChipKind.Neutral -> TextSub to ControlSoft
         JChipKind.Ok -> AccentDeep to AccentSoft
         JChipKind.Warn -> Warn to WarnSoft
         JChipKind.Danger -> Danger to DangerSoft
@@ -1349,6 +1356,8 @@ data class JiShuColors(
     val bg: Color = Color(0xFFEEF0F3),
     val card: Color = Color(0xFFFFFFFF),
     val cardAlt: Color = Color(0xFFF5F7F9),
+    val controlSoft: Color = Color(0xFFEAEBEE),
+    val controlStrong: Color = Color(0xFFD9DBDE),
     val accent: Color = Color(0xFF00A870),
     val accentSoft: Color = Color(0xFFE6F6F0),
     val accentDeep: Color = Color(0xFF007E57),
@@ -1383,8 +1392,13 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     val card = if (dark) Color(0xFF181B22) else Color(0xFFFFFFFF)
     // cardAlt 保持比 card 更亮：工具卡/思考块是浮在内容前面的次级表面。
     val cardAlt = if (dark) Color(0xFF232830) else Color(0xFFF7F8FB)
+    // 次级控件底：cardAlt 向文字色掺一档，与 card/cardAlt 两层表面都拉开，
+    // 按钮/胶囊/徽标落在任何一层上都显形（同色隐形=右侧假留白，真机实证）。
+    val controlSoft = androidx.compose.ui.graphics.lerp(cardAlt, if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B), if (dark) 0.08f else 0.06f)
+    val controlStrong = androidx.compose.ui.graphics.lerp(cardAlt, if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B), if (dark) 0.16f else 0.13f)
     val textMain = if (dark) Color(0xFFF2F4F8) else Color(0xFF14161B)
-    val textSub = if (dark) Color(0xFFA9B2C0) else Color(0xFF636B78)
+    // 浅色 textSub 636B78 落 ControlSoft 仅 4.47:1，压一档到 5C646F 过 AA
+    val textSub = if (dark) Color(0xFFA9B2C0) else Color(0xFF5C646F)
     // textDim 浅色 9199A6 在白卡上仅 2.87:1（说明全显但太淡等于没显）→ 67707E：
     // 白卡 5.0:1、灰底 4.5:1，过 WCAG AA。暗色 828C9B 在卡上 5.1:1 本就达标，不动。
     val textDim = if (dark) Color(0xFF8A95A5) else Color(0xFF67707E)
@@ -1413,6 +1427,7 @@ fun jiShuColors(dark: Boolean, accent: Color, radiusScale: Float, glassAlpha: Fl
     fun r(base: Float) = (base * radiusScale).coerceIn(4f, 40f).dp
     return JiShuColors(
         dark = dark, bg = bg, card = card, cardAlt = cardAlt,
+        controlSoft = controlSoft, controlStrong = controlStrong,
         accent = accent, accentSoft = accentSoft, accentDeep = accentDeep, accentStrong = accentStrong,
         textMain = textMain, textSub = textSub, textDim = textDim, line = line,
         warn = warn, warnSoft = warnSoft, danger = danger, dangerSoft = dangerSoft,

@@ -246,7 +246,7 @@ private fun SheetBtn(
     onClick: () -> Unit,
 ) {
     Surface(
-        color = if (primary) TextMain else CardAlt,
+        color = if (primary) TextMain else ControlSoft,
         shape = RoundedCornerShape(999.dp),
         modifier = Modifier
             .height(36.dp)
