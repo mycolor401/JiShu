@@ -1136,6 +1136,38 @@ class Prefs(private val ctx: Context) {
         get() = sp.getInt("last_seen_code", 0)
         set(v) = sp.edit().putInt("last_seen_code", v).apply()
 
+    /**
+     * 启动后自动检查更新（默认开，「关于」页可关）。
+     *
+     * 只在冷启动延迟几秒后静默查一次、最多 6 小时一次（见
+     * [Updater.shouldAutoCheck]），没有后台常驻、没有定时唤醒；
+     * 关掉后「关于」页的手动「在线更新」照旧可用。
+     */
+    var autoUpdateCheck: Boolean
+        get() = sp.getBoolean("auto_update_check", true)
+        set(v) = sp.edit().putBoolean("auto_update_check", v).apply()
+
+    /**
+     * 上次自动检查更新的时刻（毫秒，0 = 从没自动查过）。
+     *
+     * 记的是「发起检查」的时刻而不是成功时刻：失败也算查过，
+     * 否则断网时每次冷启动都发一次注定失败的请求；
+     * 代价是刚好在没网时启动要等满 6 小时才再自动查，手动检查不受影响。
+     */
+    var lastAutoUpdateCheckAt: Long
+        get() = sp.getLong("auto_update_last_check_at", 0L)
+        set(v) = sp.edit().putLong("auto_update_last_check_at", v).apply()
+
+    /**
+     * 用户在更新弹窗点过「稍后」的构建号（0 = 没忽略过任何版本）。
+     *
+     * 自动提示只对「比这个更新的版本」再弹：同一版本关掉不再打扰，
+     * 下一版发出来照常提醒。手动点「在线更新」不受这个值影响。
+     */
+    var dismissedUpdateCode: Int
+        get() = sp.getInt("dismissed_update_code", 0)
+        set(v) = sp.edit().putInt("dismissed_update_code", v).apply()
+
     /* ---------------- 项目绑定（git 分支隔离） ---------------- */
 
     /**

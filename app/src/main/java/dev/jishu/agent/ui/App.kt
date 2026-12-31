@@ -461,6 +461,10 @@ fun JiShuApp(state: AppState) {
     SettingsSafHost(state)
     // 技能导入 SAF launcher 同样常驻根级：技能三级页销毁时导入回调写 host 不丢
     ToolsSafHost(state)
+    // 在线更新弹窗挂根级：自动检查在任何页面查到新版都能弹，不只「关于」页。
+    // 声明在审批弹窗之前：后声明的弹窗在上层，审批有倒计时，
+    // 不能被更新弹窗盖住看不见、超时自动拒绝。
+    UpdateDialogHost(state)
     ApprovalDialog(state)
     // 文档全屏阅读 + 批注浮层（P3）：挂根级，任何页都能打开
     state.shell.docRequest?.let { req ->
@@ -469,6 +473,28 @@ fun JiShuApp(state: AppState) {
     // ask_user 的提问卡片不在这里：它已经搬进对话页的流内（消息流下方、输入框上方）。
     // 更新公告：升级/首次安装后进 App 弹一次，看过即记版本号，同版本不再弹。
     UpdateAnnounceDialog(state)
+    /*
+     * 自动检查更新：冷启动延迟几秒后静默查一次（开关/6 小时节流在
+     * UpdateCenter.autoCheck 里判，不满足条件连请求都不发，零常驻开销）。
+     *
+     * 为什么延迟：启动瞬间要抢的资源太多（会话恢复、模型连接、首帧渲染），
+     * 更新检查不急这几秒。为什么等公告：升级后首次进 App 会先弹更新公告，
+     * 这时再叠一个「发现新版本」就是双弹窗——等公告被看过（lastSeenCode
+     * 追上当前构建号）再查；最多等约一分钟，用户一直不关公告就放弃本次，
+     * 下次冷启动再查（时间戳还没记，不会被 6 小时节流吞掉）。
+     */
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(4_000)
+        val code = state.settingsHost.verCode.toInt()
+        var waitedMs = 0
+        while (code > 0 && state.prefs.lastSeenCode < code && waitedMs < 60_000) {
+            kotlinx.coroutines.delay(2_000)
+            waitedMs += 2_000
+        }
+        if (code <= 0 || state.prefs.lastSeenCode >= code) {
+            UpdateCenter.autoCheck(state.prefs, code)
+        }
+    }
 }
 
 /**

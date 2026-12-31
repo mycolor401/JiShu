@@ -470,7 +470,7 @@ fun SettingsSectionPage(
                 )
                 "media" -> MediaSection(app)
                 "diag" -> DiagSettingsSection(app = app)
-                "about" -> AboutSettingsCard(verName = host.verName, verCode = host.verCode, showChangelogState = host.showChangelogState)
+                "about" -> AboutSettingsCard(verName = host.verName, verCode = host.verCode, showChangelogState = host.showChangelogState, prefs = app.prefs)
                 else -> JCard { JHint("未知分区：$sectionId") }
             }
         }
@@ -1843,8 +1843,10 @@ private fun AboutSettingsCard(
     verName: String,
     verCode: Long,
     showChangelogState: MutableState<Boolean>,
+    prefs: dev.jishu.agent.core.Prefs,
 ) {
     var showChangelog by showChangelogState
+    var autoUpdate by remember { mutableStateOf(prefs.autoUpdateCheck) }
     val ctx = LocalContext.current
     // 真应用图标（adaptive-icon 不能走 painterResource，经 ImageView 载系统图标）
     val appIcon = remember(ctx) { ctx.packageManager.getApplicationIcon(ctx.packageName) }
@@ -1891,8 +1893,14 @@ private fun AboutSettingsCard(
         // 「更新公告」保留成旁边的纯文字入口，随时能重看本机这一版改了什么。
         UpdateControl(
             localCode = verCode,
-            verName = verName,
             onShowChangelog = { showChangelog = true },
+        )
+        JDivider()
+        JSwitchRow(
+            title = "自动检查更新",
+            subtitle = "启动后静默检查，有新版才弹窗提醒；最多每 6 小时查一次，不常驻后台。关掉后仍可点上面的「在线更新」手动检查",
+            checked = autoUpdate,
+            onChange = { autoUpdate = it; prefs.autoUpdateCheck = it },
         )
     }
     Spacer(Modifier.height(12.dp))
