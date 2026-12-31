@@ -56,12 +56,14 @@ import androidx.compose.ui.unit.sp
 fun SessionDrawer(
     state: AppState,
     onClose: () -> Unit,
+    onSwitchSession: (Long) -> Unit,
     onOpenHub: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenManager: () -> Unit,
 ) {
-    val snap = state.hubSnapshot()
-    val badge = state.hubBadgeCount()
+    // 只读轻量计数：hubSnapshot 会订阅忙会话的高频进度状态，
+    // 流式期间整个抽屉被反复重组（切会话小卡的主因之一，见 HubState.hubCounts）
+    val (needYouCount, runningCount) = state.hubCounts()
     var q by remember { mutableStateOf("") }
     // 0 = 活跃会话（默认），1 = 已归档
     var showArchived by remember { mutableStateOf(false) }
@@ -105,7 +107,7 @@ fun SessionDrawer(
     Box {
         ModalDrawerSheet(
             // 圆角和右侧「常用功能」面板一致（16dp）：两边是同一套东西，角上不能一个圆一个方
-            drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
+            drawerShape = RoundedCornerShape(topEnd = LocalJiShuColors.current.cardRadius, bottomEnd = LocalJiShuColors.current.cardRadius),
             drawerContainerColor = Card,
             modifier = Modifier.width(312.dp),
         ) {
@@ -124,7 +126,7 @@ fun SessionDrawer(
                         letterSpacing = 0.3.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    JIconButton(Icons.Outlined.Edit, "新对话", bg = CardAlt) {
+                    JIconButton(Icons.Outlined.Edit, "新对话", bg = ControlSoft) {
                         onClose(); state.newSession()
                     }
                 }
@@ -133,10 +135,10 @@ fun SessionDrawer(
                 // 任务中枢：按需全屏页，这里给常驻入口 + 计数（原底栏角标）。
                 Surface(
                     color = Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ChipShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ChipShape)
                         .clickable { onOpenHub() },
                 ) {
                     Row(
@@ -154,15 +156,15 @@ fun SessionDrawer(
                             Text(
                                 "任务中枢",
                                 color = TextMain,
-                                fontSize = 17.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Normal,
                             )
                             Text(
                                 buildString {
-                                    if (snap.needYouCount > 0) append("需要你 ").append(snap.needYouCount)
-                                    if (snap.needYouCount > 0 && snap.runningCount > 0) append(" · ")
-                                    if (snap.runningCount > 0) append("运行中 ").append(snap.runningCount)
-                                    if (isEmpty()) append("一切安静")
+                                    if (needYouCount > 0) append("需要你 ").append(needYouCount)
+                                    if (needYouCount > 0 && runningCount > 0) append(" · ")
+                                    if (runningCount > 0) append("运行中 ").append(runningCount)
+                                    if (isEmpty()) append("暂无待处理任务")
                                 },
                                 color = TextDim,
                                 fontSize = 12.5.sp,
@@ -227,10 +229,10 @@ fun SessionDrawer(
                             var menuOpen by remember(s.id) { mutableStateOf(false) }
                             Surface(
                                 color = if (active) CardAlt else Color.Transparent,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = ChipShape,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp)),
+                                    .clip(ChipShape),
                             ) {
                                 Row(
                                     Modifier
@@ -241,8 +243,8 @@ fun SessionDrawer(
                                     Column(
                                         Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onClose(); state.switchSession(s.id) }
+                                            .clip(ChipShape)
+                                            .clickable { onSwitchSession(s.id) }
                                             .padding(vertical = 8.dp),
                                     ) {
                                         Text(
@@ -256,7 +258,7 @@ fun SessionDrawer(
                                         Text(
                                             "${fmt.format(java.util.Date(s.updatedAt))} · ${s.messageCount} 条",
                                             color = TextDim,
-                                            fontSize = 12.sp,
+                                            fontSize = 12.5.sp,
                                             modifier = Modifier.padding(top = 2.dp),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -265,8 +267,8 @@ fun SessionDrawer(
                                     Box {
                                         IconButton(
                                             onClick = { menuOpen = true },
-                                            modifier = Modifier.size(36.dp),
-                                            backgroundColor = Color.Transparent, cornerRadius = 18.dp, minWidth = 36.dp, minHeight = 36.dp,
+                                            modifier = Modifier.size(48.dp),
+                                            backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp,
                                         ) {
                                             Icon(
                                                 Icons.Filled.MoreVert,
@@ -323,14 +325,14 @@ fun SessionDrawer(
 
                 JDivider()
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ChipShape,
                     color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(FieldShape)
                             .clickable { onOpenManager() }
                             .padding(horizontal = 4.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -343,14 +345,14 @@ fun SessionDrawer(
                 }
                 Spacer(Modifier.height(6.dp))
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ChipShape,
                     color = Color.Transparent,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(FieldShape)
                             .clickable { onOpenSettings() }
                             .padding(horizontal = 4.dp, vertical = 13.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -449,7 +451,7 @@ fun SessionDrawer(
                         ) {
                             Text("🎭", fontSize = 18.sp)
                             Spacer(Modifier.width(10.dp))
-                            Text("默认人格", color = TextMain, fontSize = 13.5.sp)
+                            Text("默认人格", color = TextMain, fontSize = 13.sp)
                         }
                         state.chars.characters.filter { it.enabled }.forEach { c ->
                             Row(
@@ -462,7 +464,7 @@ fun SessionDrawer(
                                 Text(c.avatar, fontSize = 18.sp)
                                 Spacer(Modifier.width(10.dp))
                                 Column {
-                                    Text(c.name, color = TextMain, fontSize = 13.5.sp)
+                                    Text(c.name, color = TextMain, fontSize = 13.sp)
                                     if (c.description.isNotBlank()) {
                                         ExpandableDesc(c.description)
                                     }

@@ -64,14 +64,14 @@ fun DocReader(state: AppState, req: DocRequest, onClose: () -> Unit) {
                     Modifier.fillMaxWidth().padding(start = 2.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = onClose, backgroundColor = Color.Transparent, cornerRadius = 20.dp, minWidth = 40.dp, minHeight = 40.dp) {
+                    IconButton(onClick = onClose, backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp) {
                         Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = TextMain)
                     }
                     Column(Modifier.weight(1f).padding(start = 2.dp)) {
                         Text(
                             req.title,
                             color = TextMain,
-                            fontSize = 20.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.Normal,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -79,7 +79,7 @@ fun DocReader(state: AppState, req: DocRequest, onClose: () -> Unit) {
                         Text(
                             blocks.size.toString() + " 个段落 · 逐块批注后发给机枢",
                             color = TextDim,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             modifier = Modifier.padding(top = 2.dp),
                         )
                     }
@@ -117,14 +117,14 @@ fun DocReader(state: AppState, req: DocRequest, onClose: () -> Unit) {
                                 if (annotations.isEmpty()) "点段落右下角「批注」添加意见"
                                 else "已批注 " + annotations.size + " 条",
                                 color = if (annotations.isEmpty()) TextDim else TextMain,
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = if (annotations.isEmpty()) FontWeight.Normal else FontWeight.Medium,
                             )
                             if (annotations.isNotEmpty()) {
                                 Text(
                                     "发给机枢会填入输入框，确认后再发送",
                                     color = TextDim,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     modifier = Modifier.padding(top = 1.dp),
                                 )
                             }

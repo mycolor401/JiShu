@@ -194,8 +194,8 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                             Box {
                                 IconButton(
                                     onClick = { menuOpen = true },
-                                    modifier = Modifier.size(32.dp),
-                                            backgroundColor = Color.Transparent, cornerRadius = 16.dp, minWidth = 32.dp, minHeight = 32.dp,
+                                    modifier = Modifier.size(48.dp),
+                                            backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp,
                                 ) {
                                     Icon(
                                         Icons.Filled.MoreVert,

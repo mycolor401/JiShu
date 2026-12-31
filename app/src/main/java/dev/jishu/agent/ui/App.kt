@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
@@ -88,6 +87,9 @@ fun JiShuApp(state: AppState) {
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    // 延迟切会话的句柄：140ms 内用户改主意点了别的入口，必须能取消，
+    // 否则待执行的 switchSession 会把刚做的操作（新对话/进中枢）顶掉
+    var pendingSwitch by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     /*
      * 右缘落指的时刻。
      *
@@ -152,7 +154,10 @@ fun JiShuApp(state: AppState) {
             textToolbar.status == TextToolbarStatus.Shown -> textToolbar.hide()
             nav.canGoBack -> nav.back()
             // 正在工作：不直接退，先问一句。放在最后一道口子上。
-            state.turn.busy -> askExitWhileBusy = true
+            // 判据必须看全部会话：turn.busy 只代表当前正在看的那个，
+            // A 在后台跑、切到 B 按返回时它为 false，旧写法直接 finish，
+            // A 的回合被 onDestroy 的 scope.cancel 当场掐掉且毫无提示（真机反馈）。
+            state.turn.busy || state.busyWorkCount() > 0 -> askExitWhileBusy = true
             else -> activity?.finish()
         }
     }
@@ -161,19 +166,21 @@ fun JiShuApp(state: AppState) {
         JAlertDialog(
             onDismissRequest = { askExitWhileBusy = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
+            shape = CardShape,
             title = {
                 Text("机枢还在工作", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
             },
             text = {
                 Column {
+                    val busyCount = state.busyWorkCount()
                     Text(
-                        "现在退出会立刻中断这一轮，正在跑的构建、下载和工具调用都会作废。",
+                        if (busyCount > 1) "有 $busyCount 个任务正在工作。现在退出会立刻中断它们，正在跑的构建、下载和工具调用都会作废。"
+                        else "现在退出会立刻中断正在工作的任务，正在跑的构建、下载和工具调用都会作废。",
                         color = TextSub, fontSize = 13.sp, lineHeight = 19.sp,
                     )
                     Text(
-                        "想让它继续跑，就留在对话页（也可以切到别的 App，顶部胶囊会显示进度）。",
-                        color = TextDim, fontSize = 12.sp, lineHeight = 18.sp,
+                        "想让它继续跑，可以留在对话页，也可以退到桌面——任务不会中断，顶部胶囊会显示进度。",
+                        color = TextDim, fontSize = 12.5.sp, lineHeight = 18.sp,
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
@@ -181,9 +188,17 @@ fun JiShuApp(state: AppState) {
             confirmButton = {
                 JDialogTextButton(onClick = {
                     askExitWhileBusy = false
-                    state.stop()
+                    // 停全部会话，不只是当前看的这个（后台会话同理会被 finish 掐掉）
+                    state.stopAll()
                     activity?.finish()
                 }) { Text("停止并退出", color = Danger, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
+            },
+            secondaryButton = {
+                JDialogTextButton(onClick = {
+                    askExitWhileBusy = false
+                    // 最小化而不是 finish：Activity 退到后台，回合协程继续跑
+                    activity?.moveTaskToBack(true)
+                }) { Text("退到桌面", color = TextSub, fontSize = 13.sp) }
             },
             dismissButton = {
                 JDialogTextButton(onClick = { askExitWhileBusy = false }) {
@@ -276,10 +291,34 @@ fun JiShuApp(state: AppState) {
         drawerContent = {
             SessionDrawer(
                 state = state,
-                onClose = { scope.launch { drawerState.close() } },
-                onOpenHub = { state.shell.navIntent = NavIntent(Screen.Hub) },
-                onOpenSettings = { state.shell.navIntent = NavIntent(Screen.Settings) },
-                onOpenManager = { state.shell.navIntent = NavIntent(Screen.Sessions) },
+                onClose = {
+                    pendingSwitch?.cancel()
+                    scope.launch { drawerState.close() }
+                },
+                onSwitchSession = { id ->
+                    // 先让抽屉关闭动画跑起来，再切会话：同帧切会话要同步查库+
+                    // 整页重组+消息重载，工作时流式更新还在抢主线程，
+                    // 抽屉动画会被卡住一截（真机反馈「切会话有点小卡」）。
+                    // 延迟 140ms 时抽屉已关大半，切换发生在遮罩后，不闪旧会话。
+                    pendingSwitch?.cancel()
+                    scope.launch { drawerState.close() }
+                    pendingSwitch = scope.launch {
+                        kotlinx.coroutines.delay(140)
+                        state.switchSession(id)
+                    }
+                },
+                onOpenHub = {
+                    pendingSwitch?.cancel()
+                    state.shell.navIntent = NavIntent(Screen.Hub)
+                },
+                onOpenSettings = {
+                    pendingSwitch?.cancel()
+                    state.shell.navIntent = NavIntent(Screen.Settings)
+                },
+                onOpenManager = {
+                    pendingSwitch?.cancel()
+                    state.shell.navIntent = NavIntent(Screen.Sessions)
+                },
             )
         },
     ) {
@@ -310,31 +349,24 @@ fun JiShuApp(state: AppState) {
              * 返回时搜索框四周都黑一下（真机反馈）。改成 iOS 式推拉：新页
              * 全不透明从右滑入盖住旧页（旧页轻微视差左移），返回时旧页从
              * 右滑出露出下层——全程没有半透明叠加，黑晕消失。
-             * 方向按页面层级判断：层级变深=推入，变浅=返回。
+             * 方向按导航动作判断（AppNavigator.direction）：open/深链=推入，back=返回。
              * 每页外层包不透明 Bg 底，页面自身透明区也不透出下层。
              */
+            // 方向在 current 变化这一帧捕获：transitionSpec 里直接读 nav.direction
+            // 会订阅它，下一次导航改方向时可能把正在跑的动画规格也换掉。
+            val navDirection = remember(nav.current) { nav.direction }
             AnimatedContent(
                 targetState = nav.current,
                 transitionSpec = {
-                    // 方向按页面层级判（不读栈深状态，免得动画中途重组翻转方向）
-                    fun rank(s: Screen): Int = when (s) {
-                        Screen.Home -> 0
-                        Screen.Hub, Screen.Settings, Screen.Sessions -> 1
-                        is Screen.SettingsSection, is Screen.Review -> 2
-                        // 工具类页已并入管理中心一级之下：分区页二级，mcp:<id> 清单三级
-                        is Screen.ToolsSection -> if (s.id.startsWith("mcp:")) 3 else 2
-                        Screen.Tools -> 1
-                        is Screen.Editor, is Screen.Sub -> 3
-                    }
                     val spec = tween<androidx.compose.ui.unit.IntOffset>(
-                        durationMillis = 260, easing = FastOutSlowInEasing,
+                        durationMillis = 300, easing = FastOutSlowInEasing,
                     )
-                    if (rank(targetState) > rank(initialState)) {
+                    if (navDirection >= 0) {
                         (slideInHorizontally(spec) { it } togetherWith
-                            slideOutHorizontally(spec) { -it / 5 })
+                            slideOutHorizontally(spec) { -it / 4 })
                             .apply { targetContentZIndex = 1f }
                     } else {
-                        (slideInHorizontally(spec) { -it / 5 } togetherWith
+                        (slideInHorizontally(spec) { -it / 4 } togetherWith
                             slideOutHorizontally(spec) { it })
                             .apply { targetContentZIndex = -1f }
                     }

@@ -204,6 +204,35 @@ class HubState(
     fun hubSnapshot(): dev.jishu.agent.core.HubSnapshot =
         dev.jishu.agent.core.RunCenter.build(hubInput(), System.currentTimeMillis())
 
+    /**
+     * 轻量计数（需要你 / 运行中），给抽屉与对话页状态条用。
+     *
+     * 为什么不用 hubSnapshot()：它组装全部卡片，还读每个忙会话的
+     * progressIteration / estTokens / runningTool 等高频状态——调用方组合
+     * 因此被订阅，流式期间 token 一更新，整个抽屉/状态条就全量重组一遍，
+     * 这正是「工作时左侧栏切会话有点小卡」的主因之一。这里只读低频量：
+     * 审批队列、提问、团队任务状态、忙会话集合，计数口径与 RunCenter.build
+     * 的 needYouCount / runningCount 一致（团队待审查/失败算需要你，
+     * 团队排队/运行 + 非临时会话回合算运行中）。
+     * excludeSid 非 0 时排除该会话自己的审批/提问/回合（状态条不重复报当前会话）。
+     */
+    fun hubCounts(excludeSid: Long = 0L): Pair<Int, Int> {
+        var needYou = approvalState.pending().count { excludeSid == 0L || it.sessionId != excludeSid }
+        val ask = approvalState.ask
+        if (ask != null && (excludeSid == 0L || ask.sessionId != excludeSid)) needYou++
+        var running = 0
+        teamTasksProvider().forEach { t ->
+            when (t.status) {
+                TeamTask.STATUS_REVIEWED, TeamTask.STATUS_FAILED -> needYou++
+                TeamTask.STATUS_PENDING, TeamTask.STATUS_RUNNING -> running++
+            }
+        }
+        running += busySessions().count {
+            !isEphemeralId(it) && turnForSid(it) != null && (excludeSid == 0L || it != excludeSid)
+        }
+        return needYou to running
+    }
+
     /** 会话抽屉「任务中枢」角标：审批 + 提问 + 待审查团队任务 + 失败待处理 */
     fun hubBadgeCount(): Int {
         var n = approvalState.pendingCount

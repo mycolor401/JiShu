@@ -1,5 +1,6 @@
 package dev.jishu.agent.ui
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.animateContentSize
@@ -33,7 +34,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CallSplit
@@ -69,6 +69,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -447,8 +451,8 @@ private fun StreamMeta(state: AppState) {
                 append(spd).append(" tok/s")
             }
         },
-        color = TextDim.copy(alpha = 0.85f),
-        fontSize = 9.sp,
+        color = TextDim,
+        fontSize = 11.sp,
         // 与消息底部行同口径：左对齐、与图标同起点（右对齐时和图标斜对角，难看）
         textAlign = androidx.compose.ui.text.style.TextAlign.Start,
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, end = 10.dp),
@@ -509,7 +513,7 @@ internal fun MessageRow(
                         // 附图小卡缩小一档（104→84dp）、圆角跟着气泡走（14→12dp）：
                         // 104dp 的方块压在气泡上方太抢眼，一条图能占掉半屏宽度；
                         // 圆角与气泡 20dp/用户气泡视觉量级接近，看起来更协调。
-                        val shape = RoundedCornerShape(12.dp)
+                        val shape = ChipShape
                         if (bmp != null) {
                             Image(
                                 bmp.asImageBitmap(),
@@ -550,10 +554,10 @@ internal fun MessageRow(
                     }
                     if (m.images.size > 3) {
                         Box(
-                            Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(CardAlt),
+                            Modifier.size(84.dp).clip(ChipShape).background(CardAlt),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("+${m.images.size - 3}", color = TextSub, fontSize = 14.sp)
+                            Text("+${m.images.size - 3}", color = TextSub, fontSize = 15.sp)
                         }
                     }
                 }
@@ -563,14 +567,16 @@ internal fun MessageRow(
                 Column(
                     Modifier.padding(bottom = if (m.text.isBlank()) 0.dp else 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                    // 多文件各行贴内容宽后右缘对齐（用户侧右对齐口径），短行不留右空白
+                    horizontalAlignment = Alignment.End,
                 ) {
                     m.files.forEach { f ->
                         Row(
                             Modifier
                                 .widthIn(max = 290.dp)
-                                .background(CardAlt, RoundedCornerShape(12.dp))
+                                .background(CardAlt, ChipShape)
                                 // clip 在 clickable 之前：background 只裁背景，涟漪仍按矩形画
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(ChipShape)
                                 // 点了能打开：APK 调起安装、文本应用内预览、其余交系统应用
                                 .clickable { onOpenFile?.invoke(f) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -578,7 +584,9 @@ internal fun MessageRow(
                         ) {
                             Icon(Icons.Outlined.Description, null, tint = AccentDeep, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
+                            // 不用 weight：Row 是贴内容宽（上限 290），weight 会把行撑满上限，
+                            // 短文件名右侧留一大截空白。定宽上限让长名省略、短名贴字。
+                            Column(Modifier.widthIn(max = 244.dp)) {
                                 Text(
                                     f.name,
                                     color = TextMain,
@@ -605,6 +613,14 @@ internal fun MessageRow(
                     val userLong = m.text.length > 600
                     // 长按命中判定：这段文字登记到当前 CopyLongPressBox 的文本表里
                     val bubbleHit = rememberTextHitTarget()
+                    val bubbleStyle = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = (23 * cfg.lineHeightScale).sp,
+                        letterSpacing = 0.2.sp,
+                    )
+                    // 气泡总宽上限 300，扣左右内边距 28 后文字上限 272；
+                    // 定宽到最长行，右侧不再多出一截留白
+                    val bubbleTextWidth = rememberBubbleTextWidth(m.text, bubbleStyle, 272.dp)
                     Column(
                         Modifier
                             .widthIn(max = 300.dp)
@@ -614,12 +630,10 @@ internal fun MessageRow(
                         Text(
                             m.text,
                             color = TextMain,
-                            fontSize = 15.sp,
-                            lineHeight = (23 * cfg.lineHeightScale).sp,
-                            letterSpacing = 0.2.sp,
+                            style = bubbleStyle,
                             maxLines = if (userLong && !userExpanded) 12 else Int.MAX_VALUE,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.textHitTarget(bubbleHit),
+                            modifier = Modifier.width(bubbleTextWidth).textHitTarget(bubbleHit),
                             onTextLayout = { bubbleHit?.layout = it },
                         )
                         if (userLong) {
@@ -759,10 +773,10 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
     var open by remember { mutableStateOf(false) }
     Surface(
         color = CardAlt,
-        shape = RoundedCornerShape(14.dp),
+        shape = FieldShape,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(FieldShape)
             .clickable { open = !open },
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
@@ -779,7 +793,7 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
                 )
                 Text(
                     if (open) "收起" else "展开",
-                    color = Accent,
+                    color = AccentDeep,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                 )
@@ -793,9 +807,43 @@ internal fun CompactSummaryBlock(text: String, archivedCount: Int = 0) {
                     color = TextSub,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
+                    // 同思考展开卡：散文两端对齐，行尾不留锯齿空白
+                    style = TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Justify, hyphens = androidx.compose.ui.text.style.Hyphens.Auto),
                 )
             }
         }
+    }
+}
+
+/**
+ * 气泡文字的实际最长行宽。
+ *
+ * Compose 的 Text 换行后布局宽 = 约束上限（不是最长行宽），气泡按它
+ * wrap-content 就会撑到 max 宽：两行消息第一行没写满时，右侧留白明显
+ * 比左侧内边距大（真机截图红圈）。先用 TextMeasurer 按同一字号量出
+ * 最长一行的真实宽度，再把 Text 定宽到它，气泡就贴着文字、左右内
+ * 边距对称。长文（>600 字折叠态）本来就满宽，不量、直接给上限，
+ * 免得每条长消息都做一次全量测量。
+ */
+@Composable
+private fun rememberBubbleTextWidth(text: String, style: TextStyle, maxWidth: Dp): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(text, style, maxWidth, density) {
+        if (text.length > 600) return@remember maxWidth
+        val maxPx = with(density) { maxWidth.roundToPx() }
+        val r = measurer.measure(
+            AnnotatedString(text),
+            style,
+            constraints = Constraints(maxWidth = maxPx),
+        )
+        var widest = 0f
+        for (i in 0 until r.lineCount) {
+            val w = r.getLineRight(i) - r.getLineLeft(i)
+            if (w > widest) widest = w
+        }
+        // +1px 防取整后比最长行窄一丝导致重新换行多出一行
+        with(density) { (widest + 1f).toDp() }.coerceAtMost(maxWidth)
     }
 }
 
@@ -817,17 +865,22 @@ internal fun PendingBubble(
     onRecall: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
-        Text(
-            p.text,
-            color = Color.White,
+        val pendingStyle = TextStyle(
             fontSize = 15.sp,
             lineHeight = 23.sp,
             letterSpacing = 0.2.sp,
+        )
+        // 同用户气泡：定宽到最长行+左右内边距 30，右侧留白与左侧对称
+        val pendingTextWidth = rememberBubbleTextWidth(p.text, pendingStyle, 260.dp)
+        Text(
+            p.text,
+            color = Color.White,
+            style = pendingStyle,
             modifier = Modifier
-                .widthIn(max = 290.dp)
+                .width(pendingTextWidth + 30.dp)
                 // 半透明一点：它是「已发出但还没生效」的中间态，
                 // 和已生效的用户气泡能一眼分开，又不至于像禁用态那样读不清
-                .background(Accent.copy(alpha = 0.55f), BubbleShape)
+                .background(AccentStrong.copy(alpha = 0.85f), BubbleShape)
                 .padding(horizontal = 15.dp, vertical = 11.dp),
         )
         Row(
@@ -849,7 +902,7 @@ internal fun PendingBubble(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(scaledShape(6.dp))
                     .clickable { onSendNow() }
                     .padding(horizontal = 6.dp, vertical = 3.dp),
             )
@@ -860,7 +913,7 @@ internal fun PendingBubble(
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(scaledShape(6.dp))
                     .clickable { onRecall() }
                     .padding(horizontal = 6.dp, vertical = 3.dp),
             )
@@ -1011,14 +1064,14 @@ internal fun MsgStamp(
     }
     Box(
         modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(scaledShape(6.dp))
             .clickable { open = !open }
             .padding(horizontal = 2.dp, vertical = 2.dp),
     ) {
         Text(
             if (open) full else short,
-            color = TextDim.copy(alpha = 0.75f),
-            fontSize = 9.sp,
+            color = TextDim,
+            fontSize = 11.sp,
             lineHeight = 12.sp,
             // 收起态不省略（超宽折行，MsgFooterRow 决定它在行右还是折到第二行左）；
             // 展开态带明细同样折行。shrink-wrap 贴左，宽度由内容决定。
@@ -1119,7 +1172,7 @@ private fun VariantArrow(left: Boolean, enabled: Boolean, onClick: (() -> Unit)?
     ) {
         Text(
             if (left) "‹" else "›",
-            color = if (enabled) Accent else TextDim.copy(alpha = 0.45f),
+            color = if (enabled) AccentDeep else TextDim.copy(alpha = 0.45f),
             fontSize = 16.sp,
             fontWeight = FontWeight.SemiBold,
         )
@@ -1128,20 +1181,35 @@ private fun VariantArrow(left: Boolean, enabled: Boolean, onClick: (() -> Unit)?
 
 @Composable
 internal fun MsgIcon(icon: ImageVector, label: String, onClick: () -> Unit, active: Boolean = false) {
-    Box(
-        Modifier
-            .size(24.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
+    // 命中区 48dp、布局只占 32×28（touchTarget48）：原 24dp 图标钮太难点，
+    // 直接撑到 48 又会把每条消息页脚顶高。外圈透明层接溢出点按，内圈管涟漪。
+    Box(Modifier.touchTarget48(32.dp, 28.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clearAndSetSemantics { }
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                )
+        )
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
         Icon(
             icon,
             contentDescription = label,
             // 统一灰色：删除是低频操作，用红色警告色会让整页看起来像在报错；朗读中用主色提示
-            tint = if (active) Accent else TextDim.copy(alpha = 0.8f),
+            tint = if (active) AccentDeep else TextDim,
             modifier = Modifier.size(15.dp),
         )
+        }
     }
 }
 
@@ -1178,9 +1246,9 @@ internal fun ReasoningBlock(
     val shown = if (hasZh && !showOriginal) translated!! else reasoning
     Surface(
         color = CardAlt,
-        shape = RoundedCornerShape(12.dp),
+        shape = ChipShape,
         // 思考块可点整块展开：涟漪要裁进圆角，否则四角露出灰色方角
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+        modifier = Modifier.fillMaxWidth().clip(ChipShape).clickable {
             expanded = !expanded
             userToggled = true
         },
@@ -1202,7 +1270,7 @@ internal fun ReasoningBlock(
                         if (ms > 0) append(" · ").append(formatThoughtMs(ms))
                     },
                     color = TextDim,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
                 Spacer(Modifier.weight(1f))
@@ -1218,10 +1286,10 @@ internal fun ReasoningBlock(
                     Text(
                         label,
                         color = if (hasZh) AccentDeep else Accent,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(scaledShape(6.dp))
                             .clickable(enabled = !translating) {
                                 // 三态：未译就译；已译则来回切原文/译文
                                 if (hasZh) showOriginal = !showOriginal else onTranslate()
@@ -1233,7 +1301,7 @@ internal fun ReasoningBlock(
                 Text(
                     if (expanded) "收起" else "展开",
                     color = AccentDeep,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -1245,8 +1313,12 @@ internal fun ReasoningBlock(
                         Text(
                             shown,
                             color = TextDim,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             lineHeight = 17.sp,
+                            // 两端对齐：思考里长英文/路径词会提前换行，左对齐时
+                            // 行尾锯齿、右侧留白明显比左侧内边距大（真机反馈）。
+                            // 只展开态用；尾部窗口流式中对齐会让字距逐字跳动。
+                            style = TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Justify, hyphens = androidx.compose.ui.text.style.Hyphens.Auto),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 300.dp)
@@ -1269,7 +1341,7 @@ internal fun ReasoningBlock(
                     Text(
                         tail,
                         color = TextDim,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         lineHeight = 17.sp,
                         maxLines = 4,
                         overflow = TextOverflow.StartEllipsis,
@@ -1343,7 +1415,7 @@ internal fun RunningToolCard(
      */
     Surface(
         color = Card,
-        shape = RoundedCornerShape(14.dp),
+        shape = FieldShape,
         border = androidx.compose.foundation.BorderStroke(1.dp, Accent.copy(alpha = 0.4f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1378,7 +1450,7 @@ internal fun RunningToolCard(
                 }
                 Text(
                     if (elapsedMs > 0) "执行中 · ${formatElapsed(elapsedMs)}" else "执行中…",
-                    color = Accent,
+                    color = AccentDeep,
                     fontSize = 11.sp,
                     maxLines = 1,
                     modifier = Modifier.padding(start = 7.dp),
@@ -1388,7 +1460,7 @@ internal fun RunningToolCard(
                 Text(
                     argsPreview.take(120),
                     color = TextDim,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1435,7 +1507,7 @@ internal fun ToolBlock(
         // 浅灰底 + 10dp 小圆角：对话正文是「白底 20dp 大圆角气泡」，
         // 工具输出原来也是白底大圆角，两者只差一条描边，扫读时分不出来。
         color = CardAlt,
-        shape = RoundedCornerShape(10.dp),
+        shape = ChipShape,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1505,7 +1577,7 @@ internal fun ToolBlock(
                 Text(
                     if (expanded) "收起" else "展开",
                     color = AccentDeep,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
@@ -1525,7 +1597,7 @@ internal fun ToolBlock(
                 Text(
                     "参数：${m.toolArgs}",
                     color = TextDim,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     lineHeight = 14.sp,
                     modifier = Modifier
@@ -1600,7 +1672,7 @@ internal fun MediaArtifact(text: String, onClick: ((List<String>, Int) -> Unit)?
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 260.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(ChipShape)
                     .clickable { open() },
             )
         } else {
@@ -1608,10 +1680,10 @@ internal fun MediaArtifact(text: String, onClick: ((List<String>, Int) -> Unit)?
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(Card, RoundedCornerShape(10.dp))
+                    .background(Card, ChipShape)
                     // clip 在 clickable 之前：background 只裁背景不裁涟漪，
                     // 不补这条，点击时四角会露出方角（和上面图片分支同样的写法）
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(ChipShape)
                     .clickable { open() }
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1625,7 +1697,7 @@ internal fun MediaArtifact(text: String, onClick: ((List<String>, Int) -> Unit)?
                 Text(
                     path.substringAfterLast('/'),
                     color = TextMain,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1813,7 +1885,7 @@ internal fun ToolRunBlock(
 
     Surface(
         color = CardAlt,
-        shape = RoundedCornerShape(14.dp),
+        shape = FieldShape,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -1856,7 +1928,7 @@ internal fun ToolRunBlock(
                 Text(
                     if (open) "收起" else "查看每一步",
                     color = AccentDeep,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -2166,7 +2238,7 @@ internal fun ToolStrip(
             // 竖向内边距 3dp → 1dp：这行「跑了 N 个工具 · 1.7s」和上下两个块
             // 之间原本叠出 3+3+列表间距 十几 dp 的空，收到 1dp 后就贴着排。
             Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(ChipShape)
                 .clickable { open = !open }
                 .padding(vertical = 1.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2200,7 +2272,7 @@ internal fun ToolStrip(
             Text(
                 conclusion,
                 color = TextDim,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(start = 13.dp, end = 2.dp, bottom = 1.dp),
@@ -2248,9 +2320,9 @@ internal fun ToolGroupNode(
     Column(Modifier.fillMaxWidth()) {
         Surface(
             color = CardAlt,
-            shape = RoundedCornerShape(10.dp),
+            shape = ChipShape,
             border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+            modifier = Modifier.fillMaxWidth().clip(ChipShape)
                 .clickable { open = !open },
         ) {
             Row(
@@ -2301,7 +2373,7 @@ internal fun ToolGroupNode(
                 Text(
                     if (open) "收起" else "展开",
                     color = AccentDeep,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
@@ -2356,7 +2428,7 @@ internal fun TurnReportCard(
 
     Surface(
         color = CardAlt,
-        shape = RoundedCornerShape(12.dp),
+        shape = ChipShape,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
         modifier = Modifier.fillMaxWidth(),
     ) {

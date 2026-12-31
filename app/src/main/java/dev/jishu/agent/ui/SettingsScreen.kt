@@ -1,6 +1,7 @@
 package dev.jishu.agent.ui
 
 
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -523,17 +525,17 @@ internal fun EditorPageScaffold(
         JAlertDialog(
             onDismissRequest = { showDiscardConfirm = false },
             containerColor = Card,
-            shape = RoundedCornerShape(24.dp),
-            title = { Text("放弃修改？", color = TextMain, fontSize = 17.sp, fontWeight = FontWeight.Normal) },
+            shape = CardShape,
+            title = { Text("放弃修改？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
             text = { Text("还没保存，返回后这次改动会丢掉。", color = TextSub, fontSize = 13.sp) },
             confirmButton = {
                 JDialogTextButton(onClick = { showDiscardConfirm = false; onBack() }) {
-                    Text("放弃", color = Danger, fontSize = 13.5.sp)
+                    Text("放弃", color = Danger, fontSize = 13.sp)
                 }
             },
             dismissButton = {
                 JDialogTextButton(onClick = { showDiscardConfirm = false }) {
-                    Text("继续编辑", color = AccentDeep, fontSize = 13.5.sp)
+                    Text("继续编辑", color = AccentDeep, fontSize = 13.sp)
                 }
             },
         )
@@ -794,7 +796,7 @@ private fun ModelSettingsSection(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ChipShape)
                         .background(if (selected) AccentSoft else Color.Transparent)
                         .clickable {
                             p.selectProfile(prof.id)
@@ -899,10 +901,10 @@ private fun ModelSettingsSection(
                     val beyond = cap != null && v != Thinking.OFF &&
                         Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = FieldShape,
                         color = if (on) AccentSoft else CardAlt,
                         border = BorderStroke(1.dp, Color.Transparent),
-                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).clickable {
+                        modifier = Modifier.weight(1f).clip(FieldShape).clickable {
                             thinkLvl = v
                             p.thinkingLevel = v
                         },
@@ -1413,7 +1415,7 @@ private fun VoiceSettingsSection(
             JHint("转写档案：优先用下面指定的，未指定则用当前激活档案（需有 baseUrl 与 Key）。")
             Row(
                 Modifier.fillMaxWidth().padding(top = 4.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(ChipShape)
                     .background(if (voiceAsrProfileId.isBlank()) AccentSoft else Color.Transparent)
                     .clickable { voiceAsrProfileId = ""; p.voiceAsrProfileId = "" }
                     .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1435,7 +1437,7 @@ private fun VoiceSettingsSection(
                 val hasKey = prof.baseUrl.isNotBlank() && prof.apiKey.isNotBlank()
                 Row(
                     Modifier.fillMaxWidth().padding(top = 4.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(ChipShape)
                         .background(if (on) AccentSoft else Color.Transparent)
                         .clickable { voiceAsrProfileId = prof.id; p.voiceAsrProfileId = prof.id }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -1835,10 +1837,29 @@ private fun AboutSettingsCard(
     showChangelogState: MutableState<Boolean>,
 ) {
     var showChangelog by showChangelogState
+    val ctx = LocalContext.current
+    // 真应用图标（adaptive-icon 不能走 painterResource，经 ImageView 载系统图标）
+    val appIcon = remember(ctx) { ctx.packageManager.getApplicationIcon(ctx.packageName) }
     JCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("枢", color = TextMain, fontSize = 22.sp, fontWeight = FontWeight.Medium)
-            Column(Modifier.padding(start = 11.dp)) {
+            AndroidView(
+                factory = { c ->
+                    android.widget.ImageView(c).apply {
+                        setImageDrawable(appIcon)
+                        contentDescription = null
+                        // AndroidView 不吃 Compose 的 Modifier.clip，圆角走 View 自身裁切
+                        val radiusPx = 12f * c.resources.displayMetrics.density
+                        outlineProvider = object : android.view.ViewOutlineProvider() {
+                            override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                                outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                            }
+                        }
+                        clipToOutline = true
+                    }
+                },
+                modifier = Modifier.size(44.dp),
+            )
+            Column(Modifier.padding(start = 12.dp)) {
                 Text("机枢 JiShu", color = TextMain, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
                     "端侧智能体 · v$verName" + if (verCode > 0) "($verCode)" else "",
@@ -1894,7 +1915,7 @@ private fun CreditRow(name: String, desc: String, license: String, url: String) 
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ChipShape)
             .clickable { openUrl(ctx, url) }
             .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -2011,9 +2032,9 @@ private fun ScheduleLogPage(
 private fun ModeChip(text: String, selected: Boolean, onClick: () -> Unit) {
     Surface(
         color = if (selected) AccentSoft else CardAlt,
-        shape = RoundedCornerShape(10.dp),
+        shape = ChipShape,
         border = BorderStroke(1.dp, Color.Transparent),
-        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onClick() },
+        modifier = Modifier.clip(ChipShape).clickable { onClick() },
     ) {
         Text(
             text,
@@ -2235,7 +2256,7 @@ private fun ModelEditorPage(
                 ) {
                     Text(
                         "厂商预设",
-                        color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                        color = TextSub, fontSize = 12.5.sp, fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
                     JButton(
@@ -2286,16 +2307,16 @@ private fun ModelEditorPage(
                 Spacer(Modifier.height(10.dp))
 
                 // —— 协议：选错会 404/400，所以给出实际请求地址预览 ——
-                Text("协议", color = TextSub, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text("协议", color = TextSub, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(5.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Endpoints.TYPES.forEach { t ->
                         val on = apiType == t
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ChipShape,
                             color = if (on) AccentSoft else CardAlt,
                             border = BorderStroke(1.dp, Color.Transparent),
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { apiType = t },
+                            modifier = Modifier.fillMaxWidth().clip(ChipShape).clickable { apiType = t },
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                                 Text(
@@ -2376,7 +2397,7 @@ private fun ModelEditorPage(
                                     .clickable { model = id }
                                     .background(
                                         if (id == model) AccentSoft else Color.Transparent,
-                                        RoundedCornerShape(8.dp),
+                                        ChipShape,
                                     )
                                     .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2545,9 +2566,9 @@ private fun McpEditorPage(
 private fun LevelRow(selected: Boolean, title: String, desc: String, onClick: () -> Unit) {
     Surface(
         color = if (selected) AccentSoft else CardAlt,
-        shape = RoundedCornerShape(12.dp),
+        shape = ChipShape,
         border = BorderStroke(1.dp, Color.Transparent),
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { onClick() },
+        modifier = Modifier.fillMaxWidth().clip(ChipShape).clickable { onClick() },
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Surface(
@@ -2651,10 +2672,10 @@ private fun LevelChip(
     onClick: () -> Unit,
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = ChipShape,
         color = if (selected) AccentSoft else CardAlt,
         border = BorderStroke(1.dp, Color.Transparent),
-        modifier = modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() },
+        modifier = modifier.clip(ChipShape).clickable { onClick() },
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
@@ -2893,7 +2914,7 @@ private fun BuildEnvSection(app: AppState) {
                 }
                 JHint("普通模式 · PRoot")
                 if (running) {
-                    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Line)) {
+                    Box(Modifier.fillMaxWidth().height(6.dp).clip(scaledShape(3.dp)).background(Line)) {
                         Box(Modifier.fillMaxWidth((pct / 100f).coerceIn(0.02f, 1f)).fillMaxHeight().background(Accent))
                     }
                     Text("下载 Linux 基础环境 · $pct%", color = TextSub, fontSize = 12.5.sp, lineHeight = 17.sp)
@@ -3002,7 +3023,7 @@ private fun BuildEnvSection(app: AppState) {
                                 if (env.recommended) { Spacer(Modifier.width(6.dp)); JStatusChip("推荐", JChipKind.Ok) }
                             }
                             Text(env.desc, color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
-                            Text("约 ${env.sizeMb} MB", color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                            Text("约 ${env.sizeMb} MB", color = TextDim, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp))
                         }
                         if (selEnv == env.id) JStatusChip("已选", JChipKind.Ok)
                     }
@@ -3022,7 +3043,7 @@ private fun BuildEnvSection(app: AppState) {
                             Text(tool.name, color = TextMain, fontSize = 16.sp)
                             Text(tool.desc, color = TextDim, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.padding(top = 3.dp))
                             val st = app.env.envToolStatus(tool.id)
-                            if (st != "未检测") Text(st, color = TextSub, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                            if (st != "未检测") Text(st, color = TextSub, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp))
                         }
                         Spacer(Modifier.width(8.dp))
                         JButton("检测", kind = JBtn.Ghost, small = true) { app.env.checkEnvTool(tool) }
@@ -3222,10 +3243,10 @@ private fun MediaSection(app: AppState) {
                     if (video && id == "openai") return@forEach
                     val on = cfg.provider == id
                     Surface(
-                        shape = RoundedCornerShape(9.dp),
+                        shape = ChipShape,
                         color = if (on) AccentSoft else CardAlt,
                         border = BorderStroke(1.dp, Color.Transparent),
-                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).clickable {
+                        modifier = Modifier.weight(1f).clip(ChipShape).clickable {
                             onCfg(cfg.copy(provider = id, model = defaults[id] ?: cfg.model))
                         },
                     ) {
@@ -3416,7 +3437,11 @@ private fun ThemeSection(app: AppState) {
         JSegmented(
             items = themePresets.map { it.first },
             selectedIndex = selectedPreset,
-            onSelect = { app.applyThemeConfig(themePresets[it].second) },
+            onSelect = {
+                // 预设只覆盖明暗/主色/圆角/高光四项，字号四项微调保留不冲掉
+                val pc = themePresets[it].second
+                app.applyThemeConfig(cfg.copy(dark = pc.dark, accentArgb = pc.accentArgb, radiusScale = pc.radiusScale, glassAlpha = pc.glassAlpha))
+            },
             modifier = Modifier.padding(top = 8.dp),
         )
 
@@ -3454,8 +3479,8 @@ private fun ThemeSection(app: AppState) {
             Modifier.fillMaxWidth().padding(top = 8.dp),
             horizontalArrangement = Arrangement.End,
         ) {
-            Box(Modifier.background(Accent, BubbleShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text("用户气泡", color = Color.White, fontSize = 13.sp)
+            Box(Modifier.background(Card, BubbleShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text("用户气泡", color = TextMain, fontSize = 13.sp)
             }
         }
         Row(
@@ -3494,14 +3519,27 @@ private fun ThemeSection(app: AppState) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     row.forEach { argb ->
                         val selected = argb == cfg.accentArgb
-                        Box(
-                            Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(if (selected) 2.5.dp else 1.dp, if (selected) TextMain else Line, CircleShape)
-                                .clickable { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
-                        )
+                        // 视觉 38dp 圆点不变，命中区扩 48dp（布局仍占 38，行高/均布不动）
+                        Box(Modifier.touchTarget48(38.dp, 38.dp), contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .clearAndSetSemantics { }
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                        indication = null,
+                                    ) { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
+                            )
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (selected) 2.5.dp else 1.dp, if (selected) TextMain else Line, CircleShape)
+                                    .clickable { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
+                            )
+                        }
                     }
                 }
             }
@@ -3612,7 +3650,7 @@ private fun AboutLinkRow(label: String, value: String, url: String) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ChipShape)
             .clickable { openUrl(ctx, url) }
             .padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

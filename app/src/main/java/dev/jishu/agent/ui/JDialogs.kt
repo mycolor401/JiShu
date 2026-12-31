@@ -143,8 +143,8 @@ fun JDialogTextButton(
         minHeight = ButtonDefaults.MinHeightSmall,
         insideMargin = ButtonDefaults.InsideMarginSmall,
         colors = ButtonDefaults.buttonColors(
-            color = CardAlt,
-            disabledColor = CardAlt,
+            color = ControlSoft,
+            disabledColor = ControlSoft,
             contentColor = TextMain,
             disabledContentColor = TextDim,
         ),

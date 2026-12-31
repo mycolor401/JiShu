@@ -8,13 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -60,7 +58,7 @@ fun MdText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = TextMain,
-    fontSize: TextUnit = 14.5.sp,
+    fontSize: TextUnit = 15.sp,
     lineHeight: TextUnit = 22.sp,
     cursor: Boolean = false,
 ) {
@@ -175,7 +173,7 @@ fun MdText(
                 is Markdown.MdBlock.Heading -> {
                     val size = when (b.level) {
                         1 -> 18.sp
-                        2 -> 16.5.sp
+                        2 -> 16.sp
                         else -> 15.sp
                     }
                     val hit = rememberTextHitTarget()
@@ -307,7 +305,7 @@ private fun CodeBox(lang: String, code: String) {
     Box(
         Modifier
             .fillMaxWidth()
-            .background(CardAlt, RoundedCornerShape(12.dp))
+            .background(CardAlt, ChipShape)
             .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
     ) {
         Column(Modifier.padding(end = 44.dp)) {
@@ -316,7 +314,7 @@ private fun CodeBox(lang: String, code: String) {
                 Text(
                     lang.lowercase(),
                     color = TextDim,
-                    fontSize = 9.5.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.padding(bottom = 5.dp).textHitTarget(langHit),
                     onTextLayout = { langHit?.layout = it },
@@ -344,7 +342,7 @@ private fun CodeBox(lang: String, code: String) {
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(ChipShape)
                 .clickable {
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(code))
                     copied = true
@@ -354,7 +352,7 @@ private fun CodeBox(lang: String, code: String) {
             Text(
                 if (copied) "已复制" else "复制",
                 color = if (copied) Accent else TextSub,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
             )
         }
@@ -379,12 +377,18 @@ private fun TableBox(lines: List<String>) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(CardAlt, RoundedCornerShape(12.dp))
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .background(CardAlt, ChipShape)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
     ) {
         rows.forEachIndexed { i, cells ->
-            // 每列 weight 均分屏宽：列等宽即对齐，长内容 softWrap 换行，不用左右滑
-            Row(Modifier.fillMaxWidth()) {
+            // 每列 weight 均分屏宽：列等宽即对齐，长内容 softWrap 换行，不用左右滑。
+            // 行间加分隔线 + 上下留白：原来只有表头下有一条线，多行单元格各自
+            // 换行时看不出哪几行属于同一条记录（真机截图图三图四）。
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 5.dp),
+            ) {
                 (0 until cols).forEach { c ->
                     val cellHit = rememberTextHitTarget()
                     Text(
@@ -403,10 +407,14 @@ private fun TableBox(lines: List<String>) {
                     )
                 }
             }
-            if (i == 0 && rows.size > 1) {
-                Spacer(Modifier.height(5.dp))
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Line))
-                Spacer(Modifier.height(4.dp))
+            if (i < rows.size - 1) {
+                // 表头下用实线、数据行间用淡一档的线：分界清楚但不抢内容
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(if (i == 0) Line else Line.copy(alpha = 0.55f)),
+                )
             }
         }
     }

@@ -268,7 +268,7 @@ private fun MemoryRow(entry: MemoryStore.Entry, timeText: String, onClick: () ->
                 Text(
                     timeText,
                     color = TextDim,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }

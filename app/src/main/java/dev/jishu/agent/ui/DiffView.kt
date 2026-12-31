@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
@@ -112,7 +111,7 @@ fun DiffView(
     val expandedSnap = expanded.toMap()
     val rows = remember(files, expandedSnap) { buildDiffRows(files, expandedSnap) }
     if (files.isEmpty()) {
-        Text("没有可显示的改动", color = TextDim, fontSize = 12.sp, modifier = modifier.padding(10.dp))
+        Text("没有可显示的改动", color = TextDim, fontSize = 12.5.sp, modifier = modifier.padding(10.dp))
         return
     }
     if (!lazy) {
@@ -140,8 +139,8 @@ fun DiffView(
         if (changeIdx.isNotEmpty()) {
             Box(
                 Modifier.align(Alignment.BottomEnd).padding(10.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(AccentDeep)
+                    .clip(ChipShape)
+                    .background(AccentStrong)
                     .clickable {
                         val target = changeIdx[cursor % changeIdx.size]
                         cursor += 1
@@ -175,7 +174,7 @@ private fun DiffRowView(
                 Text(
                     path,
                     color = TextMain,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -183,11 +182,11 @@ private fun DiffRowView(
                     modifier = Modifier.weight(1f),
                 )
                 if (f.added > 0) {
-                    Text("+" + f.added, color = AccentDeep, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                    Text("+" + f.added, color = AccentDeep, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     Spacer(Modifier.width(5.dp))
                 }
                 if (f.removed > 0) {
-                    Text("−" + f.removed, color = Danger, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                    Text("−" + f.removed, color = Danger, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     Spacer(Modifier.width(5.dp))
                 }
                 if (f.path.isNotBlank()) {
@@ -210,7 +209,7 @@ private fun DiffRowView(
             Text(
                 "@@ -" + h.oldStart + "," + h.oldCount + " +" + h.newStart + "," + h.newCount + " @@",
                 color = TextDim,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.fillMaxWidth().background(CardAlt.copy(alpha = 0.55f))
                     .padding(horizontal = 10.dp, vertical = 3.dp),
@@ -282,8 +281,8 @@ private fun DiffRowView(
             ) {
                 Text(
                     if (num != null) num.toString() else "",
-                    color = TextDim.copy(alpha = 0.7f),
-                    fontSize = 9.5.sp,
+                    color = TextDim,
+                    fontSize = 11.sp,
                     fontFamily = FontFamily.Monospace,
                     textAlign = TextAlign.End,
                     maxLines = 1,

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -211,7 +210,7 @@ private fun RuleEditDialog(
     JAlertDialog(
         onDismissRequest = onClose,
         containerColor = Card,
-        shape = RoundedCornerShape(24.dp),
+        shape = CardShape,
         title = {
             Text(if (isNew) "新建规则" else "编辑规则", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal)
         },

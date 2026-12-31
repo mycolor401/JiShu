@@ -245,6 +245,13 @@ class PendingState(
         dev.jishu.agent.core.PendingInjectBus.clear(sid)
     }
 
+    /** 清掉全部会话的待发队列 + 插话总线（退出 App 前用，防进程未死时旧插话被注入）。 */
+    fun clearAllPending() {
+        pendingBySession.values.forEach { it.clear() }
+        pendingUiBySession.clear()
+        dev.jishu.agent.core.PendingInjectBus.clearAll()
+    }
+
     /** 删除当前会话队列里第 [index] 条待发消息（撤回 / 取回 / 立即发送都走这里）。 */
     fun removePending(index: Int) {
         val sid = session.sessionId

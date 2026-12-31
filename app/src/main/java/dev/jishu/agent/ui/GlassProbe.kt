@@ -114,7 +114,7 @@ private fun GlassProbeCard() {
     Box(
         Modifier
             .size(cardW, cardH)
-            .clip(RoundedCornerShape(26.dp))
+            .clip(CardShape)
             .background(Color(0xFF101418)),
     ) {
         // 彩色背景：录制到 bgLayer 并正常显示（玻璃里会按偏移把这份录制层重绘出来）
@@ -143,14 +143,14 @@ private fun GlassProbeCard() {
             Text(
                 "LIQUID GLASS 机枢 0123456789",
                 color = Color.White,
-                fontSize = 20.sp,
+                fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.TopStart).padding(start = 16.dp, top = 12.dp),
             )
             Text(
                 "折射边界与真模糊测试 · Blur+AGSL",
                 color = Color.White.copy(alpha = 0.92f),
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 16.dp, bottom = 30.dp),
             )
             // 普通/模糊对照：同一句字，右半带 5px 模糊
@@ -174,7 +174,7 @@ private fun GlassProbeCard() {
             Text(
                 status,
                 color = Color.White,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 10.dp),
             )
         }

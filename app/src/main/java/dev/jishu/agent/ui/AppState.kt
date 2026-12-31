@@ -634,6 +634,7 @@ class AppState(val ctx: Context) {
     fun hubInput(): dev.jishu.agent.core.HubInput = hub.hubInput()
     fun hubSnapshot(): dev.jishu.agent.core.HubSnapshot = hub.hubSnapshot()
     fun hubBadgeCount(): Int = hub.hubBadgeCount()
+    fun hubCounts(excludeSid: Long = 0L): Pair<Int, Int> = hub.hubCounts(excludeSid)
     private fun recordFinish(s: dev.jishu.agent.core.FinishSnap): Unit = hub.recordFinish(s)
     private fun notifyTeamStatus(taskId: String, status: String): Unit = hub.notifyTeamStatus(taskId, status)
     private fun cancelTeamNotify(taskId: String, status: String): Unit = hub.cancelTeamNotify(taskId, status)
@@ -804,6 +805,12 @@ class AppState(val ctx: Context) {
     ): Unit = chat.send(text, atts, mode)
     fun refreshMcp(): Unit = chat.refreshMcp()
     fun stop(): Unit = chat.stop()
+    /** 全部在跑的工作数：会话回合 + 团队任务（退出判据/弹窗文案用）。 */
+    fun busyWorkCount(): Int = busySessions().size + team.runningTeamCount()
+    fun stopAll() {
+        chat.stopAll()
+        team.stopAllTeamTasks()
+    }
     private fun drainPending(sid: Long): Unit = chat.drainPending(sid)
     fun continueWriting(): Unit = chat.continueWriting()
     fun regenerate(): Unit = chat.regenerate()

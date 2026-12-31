@@ -24,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -582,7 +581,7 @@ private fun CapFlatRow(
         Row(
             Modifier
                 .fillMaxWidth()
-                .then(if (onClick != null) Modifier.clip(RoundedCornerShape(12.dp)).clickable { onClick() } else Modifier)
+                .then(if (onClick != null) Modifier.clip(ChipShape).clickable { onClick() } else Modifier)
                 .background(if (selected) AccentSoft else Color.Transparent)
                 .padding(horizontal = 6.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -840,7 +839,7 @@ private fun TeamStepper(label: String, value: Int, range: IntRange, onChange: (I
     ) {
         Text(label, color = TextMain, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
         JButton("-", small = true, kind = JBtn.Ghost, enabled = value > range.first) { onChange((value - 1).coerceIn(range)) }
-        Text("$value", color = TextMain, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp))
+        Text("$value", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp))
         JButton("+", small = true, kind = JBtn.Ghost, enabled = value < range.last) { onChange((value + 1).coerceIn(range)) }
     }
 }
@@ -954,7 +953,7 @@ internal fun TeamDispatchPage(app: AppState, onBack: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                     if (rows.size > 1) {
-                        IconButton(onClick = { rows.removeAt(i) }, backgroundColor = Color.Transparent, cornerRadius = 20.dp, minWidth = 40.dp, minHeight = 40.dp) {
+                        IconButton(onClick = { rows.removeAt(i) }, backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp) {
                             Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -1094,7 +1093,7 @@ private fun TeamSection(
                     Text(
                         f,
                         color = TextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         lineHeight = 19.sp,
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
@@ -1136,13 +1135,13 @@ private fun TeamSection(
                         Modifier.fillMaxWidth()
                             .background(
                                 if (curVal.isBlank()) AccentSoft else Color.Transparent,
-                                RoundedCornerShape(12.dp),
+                                ChipShape,
                             )
                             .clickable { apply("") }
                             .padding(horizontal = 8.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("↩️", fontSize = 17.sp)
+                        Text("↩️", fontSize = 18.sp)
                         Spacer(Modifier.width(10.dp))
                         Text(
                             "回退主对话当前模型",
@@ -1164,7 +1163,7 @@ private fun TeamSection(
                                 Modifier.fillMaxWidth()
                                     .background(
                                         if (profOn) AccentSoft else Color.Transparent,
-                                        RoundedCornerShape(12.dp),
+                                        ChipShape,
                                     )
                                     .clickable {
                                         // 有子模型时点档案行 = 展开/收起，不直接选（直接选默认模型会让人误选）
@@ -1174,7 +1173,7 @@ private fun TeamSection(
                                     .padding(horizontal = 8.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("🤖", fontSize = 17.sp)
+                                Text("🤖", fontSize = 18.sp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1214,7 +1213,7 @@ private fun TeamSection(
                                             .padding(start = 32.dp)
                                             .background(
                                                 if (subOn) AccentSoft else Color.Transparent,
-                                                RoundedCornerShape(12.dp),
+                                                ChipShape,
                                             )
                                             .clickable {
                                                 apply(
@@ -1229,7 +1228,7 @@ private fun TeamSection(
                                         Text(
                                             m,
                                             color = if (subOn) AccentDeep else TextSub,
-                                            fontSize = 14.sp,
+                                            fontSize = 15.sp,
                                             lineHeight = 19.sp,
                                             fontFamily = FontFamily.Monospace,
                                             modifier = Modifier.weight(1f).padding(end = 6.dp),

@@ -105,12 +105,12 @@ fun JunkCleanCard(app: AppState) {
                         // 左拿剩余并单行省略，右不换行（都设 weight 会两败，「N 项」被压成竖排）。
                         Text(
                             "$cat（$count 项）",
-                            color = TextSub, fontSize = 12.sp,
+                            color = TextSub, fontSize = 12.5.sp,
                             maxLines = 1,
                             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        Text(humanSize(size), color = TextMain, fontSize = 12.sp, maxLines = 1, softWrap = false)
+                        Text(humanSize(size), color = TextMain, fontSize = 12.5.sp, maxLines = 1, softWrap = false)
                     }
                 }
                 Row(
@@ -126,7 +126,7 @@ fun JunkCleanCard(app: AppState) {
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    Text(humanSize(total), color = AccentDeep, fontSize = 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    Text(humanSize(total), color = AccentDeep, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     JButton(
@@ -143,7 +143,7 @@ fun JunkCleanCard(app: AppState) {
                     items.sortedByDescending { it.size }.take(30).forEach { it ->
                         Text(
                             "${humanSize(it.size)}  ${it.path.substringAfter("/files/").substringAfter("/cache/")}",
-                            color = TextDim, fontSize = 10.5.sp, lineHeight = 14.sp,
+                            color = TextDim, fontSize = 11.sp, lineHeight = 14.sp,
                         )
                     }
                     if (items.size > 30) JHint("仅显示最大的 30 项，共 ${items.size} 项")

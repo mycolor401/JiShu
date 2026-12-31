@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -156,11 +155,11 @@ fun ApprovalDialog(state: AppState) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Surface(color = CardAlt, shape = RoundedCornerShape(12.dp)) {
+                    Surface(color = CardAlt, shape = ChipShape) {
                         Text(
                             req.argsPreview,
                             color = TextSub,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             lineHeight = 16.sp,
                             modifier = Modifier
@@ -172,12 +171,12 @@ fun ApprovalDialog(state: AppState) {
                     // 覆盖已有文件时给出逐行 diff：盲签「写文件」是这套 agent 里代价最高的默认行为。
                     // 新建文件没有对照物，引擎会传空串，这里自然不渲染。
                     if (req.diff.isNotBlank()) {
-                        Surface(color = CardAlt, shape = RoundedCornerShape(12.dp)) {
+                        Surface(color = CardAlt, shape = ChipShape) {
                             Column(Modifier.fillMaxWidth().padding(12.dp)) {
                                 Text(
                                     "改动预览",
                                     color = TextDim,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 Spacer(Modifier.height(6.dp))

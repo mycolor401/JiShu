@@ -548,6 +548,14 @@ class TeamState(
         refreshTeamTasks()
     }
 
+    /** 正在跑/排队的团队任务数（退出判据用：它们不在会话回合表里）。 */
+    fun runningTeamCount(): Int = teamJobs.size
+
+    /** 停掉全部团队任务（退出 App 前用，逐个走 stopTeamTask 落 STOPPED 状态）。 */
+    fun stopAllTeamTasks() {
+        teamJobs.keys.toList().forEach { stopTeamTask(it) }
+    }
+
     /** 删任务记录：先停，再删 worktree/分支，最后删库行。 */
     fun deleteTeamTask(id: String) {
         teamJobs.remove(id)?.cancel()

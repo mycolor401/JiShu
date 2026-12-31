@@ -80,7 +80,7 @@ fun TaskReviewScreen(state: AppState, onBack: () -> Unit) {
         if (task == null) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("任务不存在或已删除", color = TextSub, fontSize = 14.sp)
+                    Text("任务不存在或已删除", color = TextSub, fontSize = 15.sp)
                     Spacer(Modifier.height(10.dp))
                     JButton("返回", kind = JBtn.Secondary, small = true, onClick = onBack)
                 }
@@ -140,7 +140,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                 Text(
                     if (summaryOpen) "收起 ▲" else "展开 ▼",
                     color = AccentDeep,
-                    fontSize = 12.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -153,13 +153,13 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                         "状态 " + reviewStatusLabel(task.status) + " · 类型 " + task.type +
                             " · 重试 " + task.retries + "/" + state.prefs.teamMaxRetries,
                         color = TextSub,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                     )
                     Text(
                         "模型 " + reviewModelLabel(state, task.modelId),
                         color = TextDim,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         lineHeight = 17.sp,
                         modifier = Modifier.padding(top = 2.dp),
                     )
@@ -167,7 +167,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                         Text(
                             "指令",
                             color = TextDim,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 9.dp),
                         )
@@ -183,7 +183,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                         Text(
                             "结果",
                             color = TextDim,
-                            fontSize = 11.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(top = 9.dp),
                         )
@@ -199,14 +199,14 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                         Spacer(Modifier.height(7.dp))
                         Surface(
                             color = WarnSoft,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ChipShape,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                                 Text(
                                     "⚠ 合并冲突（" + conflict.files.size + " 个文件）",
                                     color = Warn,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                 )
                                 conflict.files.forEach { f ->
@@ -219,7 +219,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
                                         Text(
                                             f,
                                             color = TextMain,
-                                            fontSize = 12.sp,
+                                            fontSize = 12.5.sp,
                                             modifier = Modifier.weight(1f),
                                         )
                                         JChevron()
@@ -238,13 +238,13 @@ private fun androidx.compose.foundation.layout.ColumnScope.ReviewTaskBody(
     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
             when {
                 loadingDiff -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("正在加载改动…", color = TextDim, fontSize = 12.sp)
+                    Text("正在加载改动…", color = TextDim, fontSize = 12.5.sp)
                 }
                 diffText.isBlank() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
                         "没有可显示的改动" + (if (task.branch.isBlank()) "（该任务没有分支信息）" else "（分支可能不存在或未产生差异）"),
                         color = TextDim,
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )
                 }

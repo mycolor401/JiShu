@@ -154,7 +154,7 @@ fun TextSelectSheet(
                 // 有这条上限，长文本不会把面板顶成近乎满屏，尺寸波动也就不再显眼。
                 .heightIn(max = 620.dp),
             color = Card,
-            shape = RoundedCornerShape(18.dp),
+            shape = FieldShape,
             shadowElevation = 14.dp,
         ) {
             Column(Modifier.padding(16.dp)) {
@@ -162,7 +162,7 @@ fun TextSelectSheet(
                 // 双保险，避免任何残留绘制串到标题行
                 Surface(
                     color = Card,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ChipShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .zIndex(1f),
@@ -180,7 +180,7 @@ fun TextSelectSheet(
                             fontWeight = FontWeight.Normal,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("长按拖动可自由选择", color = TextDim, fontSize = 11.5.sp)
+                        Text("长按拖动可自由选择", color = TextDim, fontSize = 11.sp)
                         Spacer(Modifier.weight(1f))
                         JButton("关闭", kind = JBtn.Ghost, small = true, onClick = onDismiss)
                     }
@@ -246,7 +246,7 @@ private fun SheetBtn(
     onClick: () -> Unit,
 ) {
     Surface(
-        color = if (primary) TextMain else CardAlt,
+        color = if (primary) TextMain else ControlSoft,
         shape = RoundedCornerShape(999.dp),
         modifier = Modifier
             .height(36.dp)
@@ -260,7 +260,7 @@ private fun SheetBtn(
             Text(
                 text,
                 color = if (primary) Color.White else TextMain,
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium,
             )
         }

@@ -87,12 +87,12 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                 JCard(gap = 10.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
-                            shape = RoundedCornerShape(9.dp),
+                            shape = ChipShape,
                             color = CardAlt,
                             modifier = Modifier.size(32.dp),
                         ) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(b.icon, fontSize = 17.sp)
+                                Text(b.icon, fontSize = 18.sp)
                             }
                         }
                         Column(Modifier.weight(1f).padding(start = 11.dp)) {
@@ -134,7 +134,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                         b.skills.forEach { sk ->
                             val has = sk.name in installed
                             Surface(
-                                shape = RoundedCornerShape(9.dp),
+                                shape = ChipShape,
                                 color = if (has) AccentSoft else CardAlt,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -151,7 +151,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                                             Text(
                                                 if (has) "✓" else "",
                                                 color = Color.White,
-                                                fontSize = 10.sp,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
@@ -159,7 +159,7 @@ fun PluginsScreen(app: AppState, onBack: () -> Unit) {
                                     Text(
                                         sk.name,
                                         color = if (has) TextMain else TextSub,
-                                        fontSize = 14.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = if (has) FontWeight.Medium else FontWeight.Normal,
                                         modifier = Modifier.padding(start = 9.dp).weight(1f),
                                     )

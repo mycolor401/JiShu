@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -188,10 +187,10 @@ fun VdChatPreview(state: AppState, onOpenFull: () -> Unit) {
         Modifier
             .offset(x = xDp.coerceIn(0, maxX).dp, y = yDp.coerceIn(0, maxY).dp)
             .size(width = wDp.dp, height = hDp.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(ChipShape)
             // 半透明底：贴在文字上时不至于完全盖死下面那行
             .background(Color(0xE614161A))
-            .border(1.dp, Line, RoundedCornerShape(12.dp))
+            .border(1.dp, Line, ChipShape)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragEnd = {
@@ -275,7 +274,7 @@ fun VdChatPreview(state: AppState, onOpenFull: () -> Unit) {
                 Modifier
                     .align(Alignment.BottomEnd)
                     .size(10.dp)
-                    .background(Color(0x66FFFFFF), RoundedCornerShape(2.dp)),
+                    .background(Color(0x66FFFFFF), scaledShape(2.dp)),
             )
         }
     }

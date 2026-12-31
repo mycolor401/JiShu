@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Mic
@@ -52,6 +51,8 @@ import dev.jishu.agent.ui.AccentDeep
 import dev.jishu.agent.ui.AccentSoft
 import dev.jishu.agent.ui.AppState
 import dev.jishu.agent.ui.CardAlt
+import dev.jishu.agent.ui.ChipShape
+import dev.jishu.agent.ui.FieldShape
 import dev.jishu.agent.ui.Danger
 import dev.jishu.agent.ui.DangerSoft
 import dev.jishu.agent.ui.TextMain
@@ -534,7 +535,7 @@ fun VoiceBar(c: VoiceController) {
     }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(FieldShape)
             .background(bg)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -542,18 +543,18 @@ fun VoiceBar(c: VoiceController) {
         Icon(Icons.Outlined.Mic, null, tint = fg, modifier = Modifier.size(17.dp))
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, color = fg, fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
+            Text(title, color = fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp)
             if (sub.isNotEmpty()) {
-                Text(sub, color = fg.copy(alpha = 0.72f), fontSize = 10.5.sp, lineHeight = 14.sp)
+                Text(sub, color = fg.copy(alpha = 0.72f), fontSize = 11.sp, lineHeight = 14.sp)
             }
         }
         if (s.phase == VoicePhase.LISTENING && (s.engine == VoiceEngine.API || s.engine == VoiceEngine.OFFLINE)) {
             Text(
                 "完成",
                 color = fg,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                modifier = Modifier.clip(ChipShape)
                     .clickable { c.stopRecording() }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
             )

@@ -99,7 +99,7 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
         Text(
             card.payload.ifBlank { card.subtitle },
             color = TextSub,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
             lineHeight = 18.sp,
             fontFamily = FontFamily.Monospace,
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -108,12 +108,12 @@ private fun ApprovalHubCard(card: RunCard, app: AppState) {
             Text(
                 "来自 ${card.source} · 点此打开会话",
                 color = AccentDeep,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
                 fontWeight = FontWeight.Medium,
                 // 裸字热区原本只有字高约 16dp，太难点：padding 把热区撑到约 32dp 高
                 // （左对齐不动，只向右/上下扩），clip 让涟漪带圆角不露方角
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(scaledShape(6.dp))
                     .clickable { app.openSessionFromHub(card.sessionId) }
                     .padding(top = 8.dp, end = 12.dp, bottom = 8.dp),
             )
@@ -151,7 +151,7 @@ private fun AskHubCard(card: RunCard, app: AppState) {
             lineHeight = 19.sp,
         )
         if (card.source.isNotBlank()) {
-            Text("来自 ${card.source}", color = TextDim, fontSize = 12.sp)
+            Text("来自 ${card.source}", color = TextDim, fontSize = 12.5.sp)
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
             JButton("去回答", small = true, kind = JBtn.Primary, modifier = Modifier.weight(1f)) {
@@ -171,7 +171,7 @@ private fun TeamReviewHubCard(card: RunCard, app: AppState) {
             Text(
                 card.payload.replace(Regex("\\s+"), " ").trim(),
                 color = TextDim,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -195,7 +195,7 @@ private fun TeamFailedHubCard(card: RunCard, app: AppState) {
             Text(
                 card.payload,
                 color = TextDim,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
             )
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -235,11 +235,11 @@ private fun TurnRunningHubCard(card: RunCard, app: AppState, now: Long) {
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (card.progressText.isNotBlank()) {
-                Text(card.progressText, color = AccentDeep, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                Text(card.progressText, color = AccentDeep, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            Text("点开查看", color = TextDim, fontSize = 12.sp)
+            Text("点开查看", color = TextDim, fontSize = 12.5.sp)
         }
     }
 }
@@ -273,7 +273,7 @@ private fun TurnDoneHubCard(card: RunCard, app: AppState) {
             )
         }
         if (card.durationMs > 0L) {
-            Text("用时 ${RunCenter.formatElapsed(card.durationMs)}", color = TextDim, fontSize = 12.sp)
+            Text("用时 ${RunCenter.formatElapsed(card.durationMs)}", color = TextDim, fontSize = 12.5.sp)
         }
     }
 }

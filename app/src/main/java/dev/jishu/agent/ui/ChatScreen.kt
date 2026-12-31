@@ -899,7 +899,7 @@ fun ChatScreen(
                     // 再也回不到「跟着全局默认走」的状态。
                     Row(
                         Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(ChipShape)
                             .background(if (followsGlobal || dangling) Line else Color.Transparent)
                             .clickable {
                                 state.switchSessionModel("")
@@ -948,7 +948,7 @@ fun ChatScreen(
                         Column(Modifier.fillMaxWidth()) {
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(ChipShape)
                                     .background(if (on && !expanded) Line else Color.Transparent)
                                     // 有子模型时点档案行 = 展开/收起，不直接绑定（直接绑默认模型会让人误选）
                                     // 没有子模型时点档案行 = 绑定它的默认模型，与原行为一致
@@ -967,7 +967,7 @@ fun ChatScreen(
                                         Text(
                                             p.name,
                                             color = TextMain,
-                                            fontSize = 14.sp,
+                                            fontSize = 15.sp,
                                             fontWeight = FontWeight.Medium,
                                             lineHeight = 18.sp,
                                             modifier = Modifier.weight(1f, fill = false),
@@ -1008,7 +1008,7 @@ fun ChatScreen(
                                     Row(
                                         Modifier.fillMaxWidth()
                                             .padding(start = 16.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(ChipShape)
                                             .background(if (subOn) Line else Color.Transparent)
                                             .clickable {
                                                 state.switchSessionModel(p.id, if (m == p.model) "" else m)
@@ -1075,7 +1075,7 @@ fun ChatScreen(
                             Thinking.LEVELS.indexOf(v) > Thinking.LEVELS.indexOf(cap)
                         Row(
                             Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(ChipShape)
                                 .background(if (on) Line else Color.Transparent)
                                 .clickable { state.setThinkingLevel(v); showThinkPick = false }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1247,7 +1247,7 @@ internal fun ChatHeader(
     JHeader(
         // 不再显示 24sp「对话」大标题：顶栏主文字直接用当前会话标题（点一下打开会话抽屉切换）。
         title = headerTitle,
-        titleSize = 17.sp,
+        titleSize = 18.sp,
         titleWeight = FontWeight.SemiBold,
         titleEllipsize = true,
         onTitleClick = onShowSessions,
@@ -1267,7 +1267,7 @@ internal fun ChatHeader(
                         Modifier
                             .align(Alignment.TopEnd)
                             .offset(x = 4.dp, y = (-4).dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(ChipShape)
                             .background(Danger)
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                         contentAlignment = Alignment.Center,
@@ -1275,7 +1275,7 @@ internal fun ChatHeader(
                         Text(
                             dev.jishu.agent.core.RunCenter.badgeText(badge),
                             color = Color.White,
-                            fontSize = 9.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 10.sp,
                         )
@@ -1563,7 +1563,7 @@ internal fun ChatSkeleton(rows: Int = 3) {
                     Modifier
                         .width(if (mine) 132.dp else 208.dp)
                         .height(12.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(scaledShape(6.dp))
                         .background((if (mine) Line else CardAlt).copy(alpha = alpha)),
                 )
                 Box(
@@ -1571,7 +1571,7 @@ internal fun ChatSkeleton(rows: Int = 3) {
                         .padding(top = 8.dp)
                         .width(if (mine) 96.dp else 168.dp)
                         .height(12.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(scaledShape(6.dp))
                         .background((if (mine) Line else CardAlt).copy(alpha = alpha)),
                 )
             }
@@ -1611,14 +1611,14 @@ internal fun EmptyState(
         if (!configured) {
             Surface(
                 color = WarnSoft,
-                shape = RoundedCornerShape(20.dp),
+                shape = BubbleShape,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
             ) {
                 Column(Modifier.padding(horizontal = 15.dp, vertical = 13.dp)) {
                     Text(
                         "还差一步：先配置模型",
                         color = TextMain,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
@@ -1661,7 +1661,7 @@ internal fun EmptyState(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(ChipShape)
                         .clickable { onPick(text) }
                         .padding(horizontal = 8.dp, vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically,

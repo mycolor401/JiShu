@@ -51,7 +51,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -213,23 +212,23 @@ internal fun TaskPanel(
         // 之间没有分隔线，6dp 时第一条消息几乎贴着卡片下沿，看着像被卡片压住。
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
         color = Card,
-        shape = RoundedCornerShape(14.dp),
+        shape = FieldShape,
     ) {
         // 竖向内边距 6dp：收起态已压成单行（摘要并进标题行），整卡就一行标题的高度。
         Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
             // ---- 标题栏：图标 + 标题 + 计数 + 折叠箭头 ----
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                Modifier.fillMaxWidth().clip(scaledShape(6.dp))
                     .clickable { open = !open }.padding(vertical = 1.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 不用 ImageVector 图标：避免为一个小图标引 icons 依赖，
                 // 一个着色圆角块足以承担「这是任务区」的视觉锚点。
                 Box(
-                    Modifier.size(15.dp).clip(RoundedCornerShape(4.dp)).background(Line),
+                    Modifier.size(15.dp).clip(scaledShape(4.dp)).background(Line),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(Modifier.size(5.dp).background(TextSub, RoundedCornerShape(2.5.dp)))
+                    Box(Modifier.size(5.dp).background(TextSub, scaledShape(2.5.dp)))
                 }
                 Spacer(Modifier.width(7.dp))
                 Text(
@@ -250,7 +249,7 @@ internal fun TaskPanel(
                     if (summary.isNotEmpty()) {
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            summary, fontSize = 11.5.sp,
+                            summary, fontSize = 11.sp,
                             color = if (focus != null) TextSub else TextDim,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -264,7 +263,7 @@ internal fun TaskPanel(
                 if (tasks.isEmpty()) {
                     // 空态把入口直接搬到标题栏：面板收起时也能一眼看到、一下点到
                     Row(
-                        Modifier.clip(RoundedCornerShape(6.dp))
+                        Modifier.clip(scaledShape(6.dp))
                             .clickable { onAdd() }.padding(horizontal = 6.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -316,7 +315,7 @@ internal fun TaskPanel(
                             // 只有「未来任务」Tab 提供添加入口：当前/历史里的任务都由
                             // Agent 的 task_create 产生，手动往里插会打乱它的执行节奏。
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                Modifier.fillMaxWidth().clip(ChipShape)
                                     .clickable { onAdd() }.padding(vertical = 10.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically,
@@ -346,13 +345,13 @@ internal fun TaskPanel(
                                 // 历史会越攒越多，顶满 168dp 的滚动区后翻起来很累，
                                 // 给一个一键清空，数量写进文案里让用户点前就知道删多少。
                                 Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                    Modifier.fillMaxWidth().clip(ChipShape)
                                         .clickable { onClearFinished() }.padding(vertical = 8.dp),
                                     horizontalArrangement = Arrangement.Center,
                                 ) {
                                     Text(
                                         "清空全部历史任务（${history.size}）",
-                                        color = TextDim, fontSize = 11.5.sp,
+                                        color = TextDim, fontSize = 11.sp,
                                     )
                                 }
                             }
@@ -378,7 +377,7 @@ internal fun TaskTab(
     Column(
         // 竖向内边距 3dp → 1dp、下划线间距 2dp → 1dp：Tab 行再压一档（约 30dp → 23dp）。
         // 点击区仍有整行宽度 + 文字高度兜底，不至于难点中。
-        modifier.clip(RoundedCornerShape(6.dp)).clickable { onClick() }.padding(vertical = 1.dp),
+        modifier.clip(scaledShape(6.dp)).clickable { onClick() }.padding(vertical = 1.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
@@ -391,7 +390,7 @@ internal fun TaskTab(
         Box(
             Modifier.width(22.dp).height(2.dp).background(
                 if (selected) TextMain else Color.Transparent,
-                RoundedCornerShape(1.dp),
+                scaledShape(1.dp),
             ),
         )
     }
@@ -408,7 +407,7 @@ internal fun TaskEmptyTip(text: String) {
         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = TextDim, fontSize = 12.sp)
+        Text(text, color = TextDim, fontSize = 12.5.sp)
     }
 }
 
@@ -435,7 +434,7 @@ internal fun TaskCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = FieldShape,
         color = CardAlt,
         border = androidx.compose.foundation.BorderStroke(1.dp, Line),
     ) {
@@ -463,7 +462,7 @@ internal fun TaskCard(
                         append(if (task.finished) task.statusText else "${task.statusText} · ${task.progressText}")
                         task.durationText?.let { append(" · ").append(it) }
                     },
-                    fontSize = 12.sp, color = if (bad) Danger else TextSub,
+                    fontSize = 12.5.sp, color = if (bad) Danger else TextSub,
                 )
             }
             Spacer(Modifier.height(5.dp))
@@ -507,7 +506,7 @@ internal fun TaskCard(
                     val isOpen = expandedStep == i
                     val failed = stp.state == StepState.FAILED
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+                        Modifier.fillMaxWidth().clip(scaledShape(6.dp))
                             .clickable { expandedStep = if (isOpen) -1 else i }
                             .padding(vertical = 3.dp),
                     ) {
@@ -537,7 +536,7 @@ internal fun TaskCard(
                             Spacer(Modifier.height(5.dp))
                             Column(
                                 Modifier.fillMaxWidth()
-                                    .background(CardAlt, RoundedCornerShape(6.dp))
+                                    .background(CardAlt, scaledShape(6.dp))
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                             ) {
                                 if (failed) {
@@ -598,7 +597,7 @@ internal fun TaskAction(label: String, color: Color, onClick: () -> Unit) {
         label,
         fontSize = 11.sp, color = color, fontWeight = FontWeight.Medium,
         // 4dp → 2dp 竖向内边距：按钮贴在进度条同一行，不需要那么厚的可点区
-        modifier = Modifier.clip(RoundedCornerShape(6.dp))
+        modifier = Modifier.clip(scaledShape(6.dp))
             .clickable { onClick() }
             .padding(horizontal = 7.dp, vertical = 2.dp),
     )
@@ -611,7 +610,7 @@ internal fun StepBtn(label: String, color: Color, onClick: () -> Unit) {
         label,
         fontSize = 11.sp, color = color, fontWeight = FontWeight.Medium,
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(scaledShape(5.dp))
             .background(color.copy(alpha = 0.10f))
             .clickable { onClick() }
             .padding(horizontal = 9.dp, vertical = 3.dp),
@@ -708,7 +707,7 @@ internal fun StepStatRow(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ChipShape)
             .clickable { onToggle() }
             .padding(horizontal = 6.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -730,7 +729,7 @@ internal fun StepStatRow(
         Text(
             if (open) "收起" else "详情",
             color = TextMain,
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
         )
     }

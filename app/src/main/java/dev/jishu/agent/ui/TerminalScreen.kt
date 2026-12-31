@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -181,7 +180,7 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(CardShape)
                 .background(Card),
         ) {
             LazyColumn(
@@ -236,7 +235,7 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                 }
                 if (term.running) {
                     item {
-                        Text("▍运行中…", color = TextDim, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                        Text("▍运行中…", color = TextDim, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
                 // 空态引导：原来只有两行说明，下面一片空白，用户不知道能干什么。
@@ -269,7 +268,7 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
                                     Column(
                                         Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(FieldShape)
                                             .background(CardAlt)
                                             .clickable { term.run(scope, cmd) }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -307,7 +306,7 @@ fun TerminalScreen(app: AppState, onBack: () -> Unit = {}) {
         // 原来是一条通栏白底 + 虚线分隔，和对话页的胶囊风格不统一。
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
+                shape = CardShape,
                 color = Card,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
             ) {

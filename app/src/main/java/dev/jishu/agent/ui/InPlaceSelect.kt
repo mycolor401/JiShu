@@ -8,6 +8,7 @@ import android.util.TypedValue
 import android.view.ActionMode
 import android.widget.TextView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -116,7 +116,8 @@ fun InPlaceSelect(
         Row(
             Modifier
                 .offset { IntOffset(tx.roundToInt(), ty.roundToInt()) }
-                .background(CardAlt, RoundedCornerShape(12.dp))
+                .background(ControlSoft, ChipShape)
+                .border(1.dp, Line, ChipShape)
                 .padding(horizontal = 4.dp, vertical = 4.dp),
         ) {
             ToolItem("复制") {

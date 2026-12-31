@@ -33,7 +33,7 @@ import kotlinx.coroutines.isActive
 /**
  * 中枢页：机枢的 mission control —— 只留「需要你 / 运行中 / 最近完成」三段。
  *
- * 空闲时一句话「一切安静」，忙时才是主场：多会话并行、多审批排队时
+ * 空闲时只报「暂无待处理任务」，忙时才是主场：多会话并行、多审批排队时
  * 全 App 只有这里能跨会话总览处置。开始卡/置顶/刷新等与抽屉重复的
  * 入口已删；每日简报/场景自动化迁管理中心「自动化」，设备/垃圾清理
  * 迁「运行与诊断」，用量与余额在右侧面板。
@@ -70,7 +70,11 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
             if (snap.needYouCount > 0) append("${snap.needYouCount} 项需要你")
             if (snap.needYouCount > 0 && snap.runningCount > 0) append(" · ")
             if (snap.runningCount > 0) append("${snap.runningCount} 个运行中")
-            if (isEmpty()) append("一切安静")
+            // 只剩最近完成时也别报「暂无」：副标题与下方列表对得上
+            if (isEmpty()) {
+                if (snap.done.isNotEmpty()) append("最近完成 ${snap.done.size} 条")
+                else append("暂无待处理任务")
+            }
         }
         JHeader(
             title = "任务中枢",
@@ -112,7 +116,7 @@ fun HubScreen(app: AppState, onBack: (() -> Unit)? = null) {
             val done = snap.done
 
             if (needsYou.isEmpty() && running.isEmpty() && done.isEmpty()) {
-                item { JHint("一切安静。没有需要你处置、运行中或刚完成的任务") }
+                item { JHint("多会话并行或审批排队时，这里会汇总需要你处置、运行中和刚完成的任务。") }
             }
             if (needsYou.isNotEmpty()) {
                 item { HubSectionHeader("需要你", "${needsYou.size} 项", Danger) }
@@ -147,7 +151,7 @@ private fun HubNotifyHintCard() {
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
-            Text("去开启 ›", color = AccentDeep, fontSize = 12.sp)
+            Text("去开启 ›", color = AccentDeep, fontSize = 12.5.sp)
         }
     }
 }
