@@ -553,11 +553,10 @@ internal fun BalanceTag(state: AppState) {
 }
 
 /**
- * 本会话用量明细：点副标题上的 token 数字打开。
+ * 本会话用量明细弹窗（「账户余额」菜单项打开）。
  *
- * 为什么要这个弹窗：副标题行放不下成本与细分（见 [SessionUsageTag] 注释里的宽度核算），
- * 但「这个会话花了多少、缓存省了多少」是用户真会看的信息。
- * 收进弹窗后，主界面只留一个数字，信息一条不丢。
+ * 顶栏副标题不再显示 token 数字（用量看右侧「消耗洞察」页，用户 20270101 定版），
+ * 这个弹窗保留给「账户余额」入口用：成本与细分（输入/输出/缓存/请求数）看这里。
  */
 @Composable
 internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
@@ -606,44 +605,6 @@ internal fun UsageDetailDialog(state: AppState, onDismiss: () -> Unit) {
 /** 单价的回显写法：去掉无意义的尾零（2.0 → "2"）。弹窗里复用，与设置页同一口径。 */
 private fun trimNum(v: Double): String =
     if (v <= 0) "0" else if (v % 1.0 == 0.0) v.toLong().toString() else v.toString()
-
-/**
- * 副标题行上的「本会话用量」标签：只显示 token 数（`12.8k`），点开看明细。
- *
- * 为什么不在这里显示成本：副标题行已经被 7 个片段占满——角色名 + 轮次 + 分支 + 未提交标记
- * + 间隔 + 余额 + 用量，最宽情形（分支会话 + 余额 + 成本）实测约 386dp，
- * 而可用宽度只有 328dp，Ellipsis 会把尾部裁掉，被裁的正是余额和用量。
- * 而余额与成本又都是「钱」，挨在一起重复感最强。成本还依赖用户手填单价，多数人看不到却占最宽。
- *
- * 所以：副标题只留「状态 + 一个数字」，成本与细分（输入/输出/缓存/请求数）进点开的明细
- * （见 [UsageDetailDialog]）。信息一条不丢，行宽从 386dp 降到约 300dp。
- *
- * 三档：
- *  - 会话还没花过 token → 整个不渲染，不占位置不留空档
- *  - 有消耗 → 显示 token，可点
- */
-@Composable
-internal fun SessionUsageTag(state: AppState, onClick: () -> Unit) {
-    val u = state.sessionUsage
-    if (u.isEmpty) return
-    Text(
-        formatTokens(u.totalTokens),
-        // 比余额轻一档（Normal + TextDim，余额是 Medium + TextSub）：
-        // 同样是 Medium 时纯数字比带「¥」的金额视觉上重得多，放一起像两种字。
-        // 让余额当锚点、token 做附注，扫读时先看到「还剩多少钱」再看「用了多少」。
-        color = TextDim,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Normal,
-        // 绝不折行：「92.05M」这类数字被挤窄时若允许折行会变成两行数字，把副标题行撑高
-        maxLines = 1,
-        softWrap = false,
-        // 可点：这里只放得下一个数字，细分与成本得有个去处
-        modifier = Modifier
-            .clip(scaledShape(6.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 3.dp, vertical = 2.dp),
-    )
-}
 
 /**
  * 待引用摘录卡：左侧一条主色竖线 + 「引用」小标记 + 摘录正文。

@@ -179,7 +179,7 @@ fun ChatScreen(
     // 顶部「模型 / 思考等级」两个切换弹窗
     var showModelPick by remember { mutableStateOf(false) }
     var showThinkPick by remember { mutableStateOf(false) }
-    // 本会话用量明细（点副标题的 token 数字打开）
+    // 本会话用量明细（「账户余额」菜单项打开；副标题 token 数字已移除，用量看消耗洞察页）
     var showUsageDetail by remember { mutableStateOf(false) }
     // 「添加未来任务」对话框开关：任务面板未来 Tab 的 + 按钮触发
     var showAddTask by remember { mutableStateOf(false) }
@@ -1102,8 +1102,8 @@ fun ChatScreen(
         )
     }
 
-    // 本会话用量明细：副标题只放得下一个数字（见 SessionUsageTag 宽度核算），
-    // 成本与细分收在这里。点副标题的 token 数字唤起。
+    // 本会话用量明细弹窗：顶栏已不显示 token 数字（用量看右侧「消耗洞察」页），
+    // 这个弹窗只剩「账户余额」菜单项这个入口。
     if (showUsageDetail) {
         UsageDetailDialog(state) { showUsageDetail = false }
     }
@@ -1338,15 +1338,12 @@ internal fun ChatHeader(
         // 模型 / 思考 chip 已从顶栏移到输入胶囊内（见 Composer），
         // 标题行直接显示「当前会话标题」，点标题打开会话抽屉切换。
         // 标题旁不再显示「▾」小箭头（用户要求去掉，减少顶栏噪音）。
-        // 副标题行只放「状态 + 一个数字」：余额带「¥」是完整单位，占先位；
-        // 纯数字的 token 跟在后面做附注。成本与细分进点开的明细（见 UsageDetailDialog）——
-        // 全塞这一行的话，分支会话最宽情形约 386dp > 可用 328dp，尾部会被裁掉。
+        // 副标题行右侧只留余额（带「¥」完整单位，支持的厂商才显示）。
+        // 本会话用量不再放顶栏——右侧「消耗洞察」页里有（用户 20270101 定版）。
         subtitleTrailing = {
             if (showBalance) {
                 BalanceTag(state)
-                Spacer(Modifier.width(8.dp))
             }
-            SessionUsageTag(state, onShowUsageDetail)
         },
     ) {
         if (state.turn.stepPaused) {
@@ -1382,11 +1379,7 @@ internal fun ChatHeader(
                 containerColor = Card,
                 shape = CardShape,
             ) {
-                // 从顶栏副标题收进来的用量/余额：低频信息，需要一个去处但不该常驻首屏
-                JMenuItem(
-                    text = { Text("本会话用量明细", fontSize = 15.sp) },
-                    onClick = { menuOpen = false; onShowUsageDetail() },
-                )
+                // 用量明细看右侧「消耗洞察」页，三点菜单里不再重复入口（用户 20270101 定版）
                 if (showBalance) {
                     JMenuItem(
                         text = { Text("账户余额", fontSize = 15.sp) },
