@@ -1283,7 +1283,7 @@ class Prefs(private val ctx: Context) {
     /**
      * 启动后自动检查更新（默认开，「关于」页可关）。
      *
-     * 只在冷启动延迟几秒后静默查一次、最多 6 小时一次（见
+     * 只在冷启动/回前台时静默查、5 分钟内不重复查（见
      * [Updater.shouldAutoCheck]），没有后台常驻、没有定时唤醒；
      * 关掉后「关于」页的手动「在线更新」照旧可用。
      */
@@ -1296,7 +1296,7 @@ class Prefs(private val ctx: Context) {
      *
      * 记的是「发起检查」的时刻而不是成功时刻：失败也算查过，
      * 否则断网时每次冷启动都发一次注定失败的请求；
-     * 代价是刚好在没网时启动要等满 6 小时才再自动查，手动检查不受影响。
+     * 代价是刚好在没网时启动要等 5 分钟才再自动查，手动检查不受影响。
      */
     var lastAutoUpdateCheckAt: Long
         get() = sp.getLong("auto_update_last_check_at", 0L)

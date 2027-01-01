@@ -103,13 +103,15 @@ class UpdaterTest {
     }
 
     @Test
-    fun shouldAutoCheck_throttlesToSixHours() {
+    fun shouldAutoCheck_throttlesToFiveMinutes() {
+        // 常量本身钉死：改回 6 小时那种长节流会让新版发布后半天不弹（真机实证）
+        org.junit.Assert.assertEquals(5L * 60 * 1000, Updater.AUTO_CHECK_INTERVAL_MS)
         val now = 1_000_000_000_000L
         // 开关关掉永不查，哪怕从没查过
         assertFalse(Updater.shouldAutoCheck(enabled = false, lastCheckAtMs = 0, nowMs = now))
         // 从没自动查过 → 查
         assertTrue(Updater.shouldAutoCheck(enabled = true, lastCheckAtMs = 0, nowMs = now))
-        // 距上次不足 6 小时 → 不查（零常驻、零重复请求）
+        // 距上次不足 5 分钟 → 不查（零常驻、零重复请求）
         assertFalse(
             Updater.shouldAutoCheck(
                 enabled = true,
@@ -117,7 +119,7 @@ class UpdaterTest {
                 nowMs = now,
             )
         )
-        // 满 6 小时 → 查
+        // 满 5 分钟 → 查
         assertTrue(
             Updater.shouldAutoCheck(
                 enabled = true,

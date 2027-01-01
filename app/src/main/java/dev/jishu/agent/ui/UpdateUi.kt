@@ -87,16 +87,16 @@ internal object UpdateCenter {
     private var fetchedAt = 0L
 
     /**
-     * 冷启动的自动检查：开关开着、距上次满 6 小时才真的发请求。
+     * 冷启动/回前台的自动检查：开关开着、距上次满 5 分钟才真的发请求。
      *
-     * 零常驻开销：没有后台服务、没有定时器，调用方（App 根级）延迟几秒后
-     * 调一次就完事；不满足条件时连请求都不发。发起前先记时间戳，
+     * 零常驻开销：没有后台服务、没有定时器，调用方（App 根级）只在
+     * 冷启动延迟几秒后与每次回前台时调用；不满足条件时连请求都不发。发起前先记时间戳，
      * 失败也算查过（见 [Prefs.lastAutoUpdateCheckAt]），断网不会每次启动都重试。
      */
     fun autoCheck(prefs: Prefs, localCode: Int) {
         if (localCode <= 0) return
         // 已有检查/下载在途（用户抢先手动点了）就不记节流戳：
-        // 这次没发请求，不能把 6 小时额度空转消费掉。
+        // 这次没发请求，不能把节流额度空转消费掉。
         if (checking || downloading) return
         val now = System.currentTimeMillis()
         if (!Updater.shouldAutoCheck(prefs.autoUpdateCheck, prefs.lastAutoUpdateCheckAt, now)) return
@@ -188,7 +188,7 @@ internal object UpdateCenter {
             }.onFailure {
                 // 失败时清掉时间戳：网络恢复后再点必须重新请求，不能被旧缓存挡住
                 fetchedAt = 0L
-                // 自动检查失败完全静默：不弹窗、不留字，下次冷启动（满 6 小时）再试
+                // 自动检查失败完全静默：不弹窗、不留字，下次启动/回前台（满 5 分钟）再试
                 if (!silent) message = "检查失败：${it.message ?: it.javaClass.simpleName}"
             }
         }

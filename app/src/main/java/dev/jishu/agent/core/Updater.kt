@@ -124,8 +124,14 @@ object Updater {
         ttlMs: Long = RELEASE_CACHE_TTL_MS,
     ): Boolean = force || !hasCache || cacheAgeMs < 0 || cacheAgeMs >= ttlMs
 
-    /** 自动检查更新的最小间隔：冷启动触发、最多 6 小时查一次，零常驻开销。 */
-    const val AUTO_CHECK_INTERVAL_MS: Long = 6L * 60 * 60 * 1000
+    /**
+     * 自动检查更新的最小间隔。原来是 6 小时：发布前刚查过一次（没新版），
+     * 新版发出来后 6 小时内冷启动都不再查，用户只会觉得「自动更新坏了」
+     * （1483→1484 真机实证）。改成 5 分钟只防短时间反复重启连环请求
+     * （GitHub 未认证限流 60 次/小时，5 分钟一档最多 12 次），
+     * 正常冷启动/回前台基本每次都能查到最新，仍零常驻。
+     */
+    const val AUTO_CHECK_INTERVAL_MS: Long = 5L * 60 * 1000
 
     /**
      * 这次冷启动要不要自动查更新。
