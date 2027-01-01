@@ -121,7 +121,7 @@ private const val EMPTY_ID = ""
  * 再调这里压 Editor 页。走 CompositionLocal 是因为入口散在各 Section 深处，
  * 逐层传参要改一串 Section 签名；缺省空实现保证非二级页场景点按无副作用。
  */
-private val LocalOpenEditor =
+internal val LocalOpenEditor =
     androidx.compose.runtime.staticCompositionLocalOf<(String, String) -> Unit> { { _, _ -> } }
 
 /** 一级列表行元数据：图标/标题/摘要与各 Section 行头同口径，warn 显示「待处理」徽标。 */
@@ -590,7 +590,7 @@ internal fun EditorPageScaffold(
 
 /**
  * 编辑页分发（批 2 管理中心六页 + 批 4 工具页五页）：
- * kind=model/quick/schedule/scheduleLog/promptItem/promptLayer/mcp/skillView/skillNew/teamDispatch/memory。
+ * kind=model/quick/schedule/scheduleLog/rule/promptItem/promptLayer/mcp/skillView/skillNew/teamDispatch/memory。
  *
  * origin 优先取 host.editX（入口点按时写入，含新建的默认对象），
  * 找不到再按 targetId 查列表（进程重建/直达时兜底）；两者都没有按新建处理。
@@ -701,6 +701,38 @@ fun EditorPage(app: AppState, kind: String, targetId: String, onBack: () -> Unit
                 ) { JHint("这个定时任务已经不在了。") }
             }
         }
+        "rule" -> {
+            val origin = host.editRule?.takeIf { it.id == targetId }
+                ?: p.autoRules.firstOrNull { it.id == targetId }
+                ?: dev.jishu.agent.core.AutoRule(id = targetId.ifBlank { dev.jishu.agent.core.AutoRule().id })
+            RuleEditorPage(
+                app = app,
+                initial = origin,
+                isNew = p.autoRules.none { it.id == origin.id },
+                onSave = { edited ->
+                    // 按 id 重读最新记录合并：编辑停留期间规则可能被触发更新 lastRun
+                    // （冷却占位）或被开关改 enabled，整份旧快照覆盖会把它们回滚。
+                    // 编辑页不改 enabled/root/lastRun，这三项以最新记录为准。
+                    val latest = p.autoRules.firstOrNull { it.id == edited.id }
+                    val merged = if (latest == null) edited else edited.copy(
+                        enabled = latest.enabled, root = latest.root, lastRun = latest.lastRun,
+                    )
+                    p.upsertRule(merged)
+                    dev.jishu.agent.runtime.RuleEngine.apply(app.ctx, merged)
+                    // 不清 editRule：退出动画期间 origin 回落查 prefs 会让标题/删除按钮闪变；
+                    // 入口点按必覆写，留旧快照无副作用
+                    onBack()
+                },
+                onDelete = if (p.autoRules.any { it.id == origin.id }) {
+                    {
+                        p.deleteRule(origin.id)
+                        dev.jishu.agent.runtime.RuleEngine.cancel(app.ctx, origin.id)
+                        onBack()
+                    }
+                } else null,
+                onBack = onBack,
+            )
+        }
         "promptItem" -> {
             val origin = host.editPrompt?.takeIf { it.id == targetId }
                 ?: host.promptList.firstOrNull { it.id == targetId }
@@ -788,9 +820,19 @@ private fun ModelSettingsSection(
     // 当前打开的厂商 key：null=厂商列表；"chatgpt"/"custom"/预设 label=详情
     var vendorKey by app.settingsHost.modelVendorKeyState
     BackHandler(enabled = vendorKey != null) { vendorKey = null }
-    // 列表/详情切换回顶，不共用滚动偏移
+    // 列表/详情共用 sectionScroll：进详情先存列表偏移再回顶，
+    // 返回恢复到打开的那家厂商位置，不再跳回列表顶部
     val modelScroll = app.settingsHost.sectionScroll("model")
-    LaunchedEffect(vendorKey) { modelScroll.scrollTo(0) }
+    var prevVendorKey by remember { mutableStateOf(vendorKey) }
+    LaunchedEffect(vendorKey) {
+        val prev = prevVendorKey
+        prevVendorKey = vendorKey
+        when {
+            prev == null && vendorKey != null -> modelScroll.scrollTo(0)
+            prev != null && vendorKey == null ->
+                modelScroll.scrollTo(app.settingsHost.modelListScroll)
+        }
+    }
 
     // 档案归属厂商：预设地址精确匹配；OpenRouter 登录档案可能是 /api 写法，单独认
     fun profileVendor(prof: ModelProfile): String =
@@ -884,7 +926,11 @@ private fun ModelSettingsSection(
     ) {
         val mine = vendorProfiles(key)
         val hasCurrent = mine.any { it.id == activeId }
-        JCard(pad = 14.dp, onClick = { vendorKey = key }) {
+        JCard(pad = 14.dp, onClick = {
+            // 点按当刻存列表偏移：等详情组合完再存，短内容已把偏移钳小
+            app.settingsHost.modelListScroll = modelScroll.value
+            vendorKey = key
+        }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 when {
                     key == "chatgpt" -> ProfileVendorIcon("ChatGPT", "", true)
