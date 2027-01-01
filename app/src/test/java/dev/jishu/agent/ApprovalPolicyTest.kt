@@ -581,4 +581,125 @@ class ApprovalPolicyTest {
             ApprovalPolicy.commandPrefix("sh", ">/tmp/x ls"),
         )
     }
+
+    @Test
+    fun sysCtlCommentSwallow_cannotSwapVerify() {
+        // cmd 以注释结尾时，verify 不能被注释吞掉进同一单条键：
+        // 批过 verify=settings get，换 verify=rm -rf / 必须重新问。
+        val (_, approvedFull) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1 #", "settings get system x", root = true,
+        )
+        val (shadowPrefix, shadowFull) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1 #", "rm -rf /", root = true,
+        )
+        assertNull(shadowPrefix)
+        assertTrue(
+            ApprovalPolicy.normalizeCommand(approvedFull) !=
+                ApprovalPolicy.normalizeCommand(shadowFull)
+        )
+        val fk = ApprovalPolicy.fullKey("sys_ctl", Risk.HIGH, approvedFull)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sys_ctl", Risk.HIGH, 0, setOf(fk), noSession,
+                commandPrefix = shadowPrefix,
+                fullCommand = shadowFull,
+            )
+        )
+        // 未闭合引号/heredoc 同理吞不掉 verify
+        for (cmd in listOf("echo 'x", "cat <<EOF\nhi")) {
+            val (_, okFull) = ApprovalPolicy.sysCtlGrant(cmd, "settings get system x", root = true)
+            val (_, badFull) = ApprovalPolicy.sysCtlGrant(cmd, "rm -rf /", root = true)
+            assertTrue(
+                ApprovalPolicy.normalizeCommand(okFull) !=
+                    ApprovalPolicy.normalizeCommand(badFull)
+            )
+            assertTrue(
+                ApprovalPolicy.needApproval(
+                    "sys_ctl", Risk.HIGH, 0,
+                    setOf(ApprovalPolicy.fullKey("sys_ctl", Risk.HIGH, okFull)),
+                    noSession,
+                    fullCommand = badFull,
+                )
+            )
+        }
+    }
+
+    @Test
+    fun rootAndWorkdir_inGrantKey() {
+        // 批非 root 前缀，换 root 同前缀必须重新问；反之亦然
+        val plain = ApprovalPolicy.markedPrefix("ls", root = false)
+        val rooted = ApprovalPolicy.markedPrefix("ls", root = true)
+        assertEquals("ls", plain)
+        assertTrue(plain != rooted)
+        val pk = ApprovalPolicy.prefixKey("sh", Risk.MEDIUM, plain!!)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.MEDIUM, 0, setOf(pk), noSession,
+                commandPrefix = rooted,
+                fullCommand = ApprovalPolicy.markedCommand("ls", root = true),
+            )
+        )
+        assertFalse(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.MEDIUM, 0, setOf(pk), noSession,
+                commandPrefix = plain,
+                fullCommand = ApprovalPolicy.markedCommand("ls", root = false),
+            )
+        )
+        // 单条真破坏性：批非 root rm -rf /，换 root 不能借道
+        val plainFull = ApprovalPolicy.markedCommand("rm -rf /", root = false)
+        val rootFull = ApprovalPolicy.markedCommand("rm -rf /", root = true)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.HIGH, 0,
+                setOf(ApprovalPolicy.fullKey("sh", Risk.HIGH, plainFull)),
+                noSession,
+                fullCommand = rootFull,
+            )
+        )
+        // workdir 进键：换目录前缀不同
+        assertTrue(
+            ApprovalPolicy.markedPrefix("rm", root = false, workdir = "/data/a") !=
+                ApprovalPolicy.markedPrefix("rm", root = false, workdir = "/data/b")
+        )
+        assertEquals(
+            "rm",
+            ApprovalPolicy.markedPrefix("rm", root = false, workdir = ""),
+        )
+        // 标记不可伪造：非 root 命令自带同名 env 前缀，
+        // 其前缀/单条键与真 root 标记形必须不同
+        val forgedPrefix = ApprovalPolicy.markedPrefix(
+            ApprovalPolicy.commandPrefix("sh", "JISHU_ROOT=1 rm x"),
+            root = false,
+        )
+        val trueRootPrefix = ApprovalPolicy.markedPrefix(
+            ApprovalPolicy.commandPrefix("sh", "rm x"),
+            root = true,
+        )
+        assertTrue(forgedPrefix != trueRootPrefix)
+        val forgedFull = ApprovalPolicy.markedCommand("JISHU_ROOT=1 rm -rf /", root = false)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.HIGH, 0,
+                setOf(ApprovalPolicy.fullKey("sh", Risk.HIGH, forgedFull)),
+                noSession,
+                fullCommand = rootFull,
+            )
+        )
+        // 空命令不产生标记形单条键
+        assertEquals("", ApprovalPolicy.markedCommand("", root = true, workdir = "/data/a"))
+        // 提权包装头的前缀身份区分：批普通形不能放行提权形
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "setpriv ls") !=
+                ApprovalPolicy.commandPrefix("sh", "setpriv --reuid=0 ls")
+        )
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "unshare ls") !=
+                ApprovalPolicy.commandPrefix("sh", "unshare -r ls")
+        )
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "sg users -c ls") !=
+                ApprovalPolicy.commandPrefix("sh", "sg root -c ls")
+        )
+    }
 }

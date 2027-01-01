@@ -165,7 +165,7 @@ object ApprovalPolicy {
         }
         return when {
             tail.startsWith("cmd:") ->
-                "$tool · $riskLabel · 命令前缀「${tail.removePrefix("cmd:")}」"
+                "$tool · $riskLabel · 命令前缀「${tail.removePrefix("cmd:").replace("\u0000", "")}」"
             tail.startsWith("full:") ->
                 "$tool · $riskLabel · 单条命令（规范化匹配）指纹 ${tail.removePrefix("full:").take(8)}…"
             tail.startsWith("scope:") ->
@@ -228,6 +228,40 @@ object ApprovalPolicy {
     }
 
     /**
+     * sh/bg 的 root 字段进授权键：批非 root 前缀不能静默放行同前缀
+     * root 执行，批非 root 单条（真破坏性）也不能换 root 执行。
+     * 非 root 不加标记，旧授权继续生效；root 加标记与旧记录隔离，
+     * 旧记录（不分 root）只剩非 root 能命中。
+     * workdir 同理：显式工作目录按哈希进键，换目录重新问；
+     * 未指定（默认目录）不加标记。
+     *
+     * 标记带 \u0000 且先剥掉输入里的 \u0000：纯文本标记可伪造——
+     * 非 root 命令 `JISHU_ROOT=1 rm x` 的前缀与 root `rm x` 的标记形
+     * 同形，批前者等于批后者。\u0000 进不了真命令（execve 截断），
+     * 剥掉输入侧的之后只有真标记能带它，撞键不可能。
+     */
+    fun markedPrefix(prefix: String?, root: Boolean, workdir: String = ""): String? {
+        if (prefix == null) return null
+        val clean = prefix.replace("\u0000", "")
+        val marks = ArrayList<String>()
+        if (root) marks += "env:JISHU_ROOT\u0000"
+        val wd = workdir.trim()
+        if (wd.isNotEmpty()) marks += "wd:${commandHash(wd)}\u0000"
+        return if (marks.isEmpty()) clean else marks.joinToString(" + ") + " + " + clean
+    }
+
+    /** 单条命令的 root/workdir 标记形（与 [markedPrefix] 同口径）。 */
+    fun markedCommand(command: String, root: Boolean, workdir: String = ""): String {
+        val clean = command.replace("\u0000", "")
+        if (clean.isBlank()) return clean
+        val marks = ArrayList<String>()
+        if (root) marks += "JISHU_ROOT=1\u0000"
+        val wd = workdir.trim()
+        if (wd.isNotEmpty()) marks += "JISHU_WD=${commandHash(wd)}\u0000"
+        return if (marks.isEmpty()) clean else marks.joinToString(" ") + " " + clean
+    }
+
+    /**
      * sys_ctl 授权粒度：cmd 与 verify_cmd **按字段分别**算前缀/破坏性再组合。
      *
      * 不能把两字段拼成一段文本再算：cmd 以未闭合 heredoc 或尾部续行结尾时，
@@ -240,12 +274,16 @@ object ApprovalPolicy {
         verifyCmd: String,
         root: Boolean,
     ): Pair<String?, String> {
-        val verify = verifyCmd.trim().ifBlank { ToolRiskPolicy.inferVerifyCmd(cmd) }
-        val full = ToolRiskPolicy.sysCtlApprovalCommand(cmd, verifyCmd, root)
-        val destructive = CommandRiskPolicy.isTrulyDestructive(cmd) ||
+        // 字段自带 \u0000 先剥：分隔符只能由拼接处产生，
+        // 否则 cmd 里埋一个就能与另一组 (cmd, verify) 拼出同一单条键。
+        val cleanCmd = cmd.replace("\u0000", "")
+        val cleanVerify = verifyCmd.replace("\u0000", "")
+        val verify = cleanVerify.trim().ifBlank { ToolRiskPolicy.inferVerifyCmd(cleanCmd) }
+        val full = ToolRiskPolicy.sysCtlApprovalCommand(cleanCmd, cleanVerify, root)
+        val destructive = CommandRiskPolicy.isTrulyDestructive(cleanCmd) ||
             (verify.isNotBlank() && CommandRiskPolicy.isTrulyDestructive(verify))
         if (destructive) return null to full
-        val cmdPrefix = commandPrefix("sys_ctl", cmd) ?: return null to full
+        val cmdPrefix = commandPrefix("sys_ctl", cleanCmd) ?: return null to full
         val verifyPrefix = if (verify.isBlank()) {
             "noverify"
         } else {

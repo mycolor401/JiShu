@@ -1422,9 +1422,36 @@ class AgentEngine(
                 } else {
                     null
                 }
-                val cmdPrefix = sysCtlGrant?.first
-                    ?: ApprovalPolicy.commandPrefix(call.name, rawCommand)
-                val legacyPrefix = if (call.name == "sys_ctl") {
+                // 字段表提前抽：root/workdir/action 都影响授权键。
+                val fields by lazy { fieldsOf(call.arguments) }
+                // bg 只有 start 执行 command；list/log/kill 带个 command
+                // 额外字段不能借 start 的前缀授权静默执行。
+                val bgNonStart = call.name == "bg" &&
+                    fields["action"]?.trim()?.lowercase() != "start"
+                // sh/bg 的 root（有效值，含设置默认）与显式 workdir 进键：
+                // 批非 root 不能换 root 静默执行，换工作目录重新问。
+                // 只对命令类工具抽字段，非命令工具不白解析参数 JSON。
+                val execRoot = call.name in COMMAND_TOOLS &&
+                    rootOf(call.name, fields) == true
+                val execWorkdir = if (call.name == "sh") {
+                    fields["workdir"].orEmpty()
+                } else {
+                    ""
+                }
+                val cmdPrefix = when {
+                    bgNonStart -> null
+                    sysCtlGrant != null -> sysCtlGrant.first
+                    else -> ApprovalPolicy.markedPrefix(
+                        ApprovalPolicy.commandPrefix(call.name, rawCommand),
+                        root = execRoot,
+                        workdir = execWorkdir,
+                    )
+                }
+                // 旧前缀记录不分 root/workdir：只许非 root、默认目录命中，
+                // 否则旧授权等于 root 通行证。
+                val legacyPrefix = if (call.name == "sys_ctl" || bgNonStart ||
+                    execRoot || execWorkdir.isNotBlank()
+                ) {
                     null
                 } else {
                     ApprovalPolicy.legacyCommandPrefix(call.name, rawCommand)
@@ -1439,11 +1466,15 @@ class AgentEngine(
                  * （复合命令当时只能逐字记）升级后仍要生效，不能让用户重弹一遍；
                  * 新授权的记法由 grantKey 决定（类别/前缀优先，单条兜底）。
                  */
-                val fullCmd = (sysCtlGrant?.second ?: rawCommand).takeIf { it.isNotBlank() }
+                val fullCmd = when {
+                    bgNonStart -> null
+                    sysCtlGrant != null -> sysCtlGrant.second
+                    else -> ApprovalPolicy.markedCommand(
+                        rawCommand, root = execRoot, workdir = execWorkdir,
+                    )
+                }?.takeIf { it.isNotBlank() }
                 val fKey = fullCmd?.let { ApprovalPolicy.fullKey(call.name, risk, it) }
                 // 类别授权（导航类/拉取类/只读查询/同一项目…）：整工具太宽时的中间粒度。
-                // 字段表懒抽：只读/自动放行的调用不白解析一遍参数 JSON。
-                val fields by lazy { fieldsOf(call.arguments) }
                 val scope = if (call.name in SCOPED_GRANT_TOOLS) {
                     ToolRiskPolicy.grantScope(
                         call.name, risk, fields["action"].orEmpty(),
@@ -1529,7 +1560,7 @@ class AgentEngine(
                     }
                     val grantLabel = when {
                         sKey != null -> ToolRiskPolicy.scopeLabel(call.name, scope.orEmpty())
-                        pKey != null -> "命令前缀「$cmdPrefix」（同类命令改参数/路径不再问）"
+                        pKey != null -> "命令前缀「${cmdPrefix?.replace("\u0000", "")}」（同类命令改参数/路径不再问）"
                         fKey != null -> "这一条真破坏性命令（规范化后相同才自动通过）"
                         grantKey != null -> "整个工具「${call.name}」（${risk}）"
                         else -> null

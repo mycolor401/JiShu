@@ -283,12 +283,157 @@ object CommandRiskPolicy {
                             body,
                         )
                     }
+                    inner.size > 1 -> {
+                        // su root reboot / su - root reboot：目标用户之后
+                        // 的 token 是以该用户执行的命令（Magisk su 语义），
+                        // 不能当「切用户」一词前缀放行任意内层。
+                        // 内层按 shell 文本判：su root 'reboot; ls' 同罪。
+                        val script = inner.drop(1).joinToString(" ")
+                        Unwrapped(
+                            "su(${inner[0]})", shellTokens(script), innerShell = script,
+                        )
+                    }
                     else -> null // su / su root：切用户本身即意图，调用方按用户记
                 }
             }
-            "busybox", "nohup", "setsid", "time" -> {
+            "busybox", "toybox", "toolbox", "nohup", "setsid", "time" -> {
                 val inner = rest.dropWhile { it.startsWith("-") }
                 Unwrapped(head, inner)
+            }
+            "pkexec" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('u'),
+                    valueLong = setOf("--user"),
+                )
+                val user = optValue(opts, 'u', "--user")
+                Unwrapped(if (user != null) "pkexec(-u $user)" else "pkexec", inner)
+            }
+            "fakeroot" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('l', 's', 'i'),
+                    valueLong = setOf("--lib", "--save-file", "--load-file"),
+                )
+                Unwrapped("fakeroot", inner)
+            }
+            "nsenter" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('t', 'p', 'U'),
+                    valueLong = setOf("--target", "--pid", "--user", "--preserve-credentials"),
+                )
+                // 目标进程进标签：进 pid1 命名空间与进普通进程不是同一授权
+                val target = optValue(opts, 't', "--target")
+                Unwrapped(if (target != null) "nsenter(-t $target)" else "nsenter", inner)
+            }
+            "unshare" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('S', 'G'),
+                    valueLong = setOf(
+                        "--map-user", "--map-group", "--map-users", "--map-groups",
+                        "--setuid", "--setgid", "--setgroups", "--mount-proc",
+                        "--propagation", "--kill-child",
+                    ),
+                )
+                // 映射 root 的形与普通 unshare 不是同一授权
+                val mapRoot = rest.any {
+                    it == "--map-root-user" || it.startsWith("--map-user") ||
+                        it.startsWith("--setuid") ||
+                        (it.startsWith("-") && !it.startsWith("--") &&
+                            it.drop(1).any { ch -> ch == 'r' || ch == 'S' })
+                } || opts.isNotEmpty()
+                Unwrapped(if (mapRoot) "unshare(map-root)" else "unshare", inner)
+            }
+            "setpriv" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = emptySet(),
+                    valueLong = setOf(
+                        "--reuid", "--regid", "--clear-groups", "--groups",
+                        "--keep-groups", "--securebits", "--bounding-set",
+                        "--inh-caps", "--ambient-caps", "--no-new-privs",
+                        "--selinux-label", "--apparmor-profile", "--landlock-access",
+                    ),
+                )
+                // 目标 uid 进标签：setpriv ls 的授权不能放行 --reuid=0 ls
+                val reuid = opts.firstOrNull { it.first == "--reuid" }?.second
+                Unwrapped(if (reuid != null) "setpriv(--reuid=$reuid)" else "setpriv", inner)
+            }
+            "proot" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('r', 'b', 'q', 'w', 'm', 'k', 'v', 'i', 'S', 'R', 'B'),
+                    valueLong = setOf("--rootfs", "--bind", "--qemu", "--cwd", "--kernel-release"),
+                )
+                // rootfs / 伪 root 进标签，换根目录重新问
+                val rootfs = optValue(opts, 'r', "--rootfs")
+                val label = when {
+                    rootfs != null -> "proot(-r $rootfs)"
+                    rest.any { it == "-0" } -> "proot(-0)"
+                    else -> "proot"
+                }
+                Unwrapped(label, inner)
+            }
+            "sg" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('c'),
+                    valueLong = setOf("--command"),
+                )
+                val cmd = optValue(opts, 'c', "--command")
+                // sg <group> -c <cmd>：-c 在组名之后也要认（同 flock）
+                val lateC = inner.indexOfFirst { it == "-c" || it == "--command" }
+                when {
+                    cmd != null -> Unwrapped("sg -c", shellTokens(cmd), innerShell = cmd)
+                    lateC >= 1 && lateC + 1 < inner.size -> {
+                        val script = inner.drop(lateC + 1).joinToString(" ")
+                        // 组名进标签：sg root -c 与 sg users -c 不是同一授权
+                        Unwrapped("sg(${inner[0]}) -c", shellTokens(script), innerShell = script)
+                    }
+                    inner.size > 1 -> {
+                        val script = inner.drop(1).joinToString(" ")
+                        Unwrapped("sg(${inner[0]})", shellTokens(script), innerShell = script)
+                    }
+                    else -> null
+                }
+            }
+            "chrt" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('p', 'T', 'P'),
+                    valueLong = setOf("--pid", "--sched-runtime", "--sched-period", "--sched-deadline"),
+                )
+                // chrt [opts] <priority> <cmd…>；-p 形是改已有进程，无内层
+                Unwrapped("chrt", if (inner.size > 1) inner.drop(1) else emptyList())
+            }
+            "taskset" -> {
+                val (opts, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('c', 'p'),
+                    valueLong = setOf("--cpu-list", "--pid"),
+                )
+                // taskset <mask> <cmd…> / taskset -c <list> <cmd…>；
+                // -p 形是改已有进程亲和性，无内层
+                val hasCpuList = opts.any { it.first == "-c" || it.first == "--cpu-list" }
+                Unwrapped(
+                    "taskset",
+                    when {
+                        opts.any { it.first == "-p" || it.first == "--pid" } -> emptyList()
+                        hasCpuList -> inner
+                        inner.size > 1 -> inner.drop(1)
+                        else -> emptyList()
+                    },
+                )
+            }
+            "cpulimit" -> {
+                val (_, inner) = parseWrapperOpts(
+                    rest,
+                    valueShort = setOf('l', 'p', 'e', 'P'),
+                    valueLong = setOf("--limit", "--pid", "--exe", "--path"),
+                )
+                Unwrapped("cpulimit", inner)
             }
             "command" -> {
                 // -v/-V 只在命令名之前的选项区算查询：command reboot -v
@@ -345,7 +490,10 @@ object CommandRiskPolicy {
                     valueShort = setOf('n'),
                     valueLong = setOf("--interval"),
                 )
-                Unwrapped("watch", inner)
+                // watch 经 sh -c 执行整串：watch 'reboot; ls' 的内层
+                // 是 shell 文本，不是单个命令头。
+                val script = inner.joinToString(" ")
+                Unwrapped("watch", inner, innerShell = script.ifBlank { null })
             }
             "flock" -> {
                 val (opts, inner) = parseWrapperOpts(
@@ -354,8 +502,15 @@ object CommandRiskPolicy {
                     valueLong = setOf("--command", "--timeout", "--conflict-exit-code"),
                 )
                 val cmd = optValue(opts, 'c', "--command")
+                // flock <file> -c <cmd>：-c 在锁文件之后也要认，
+                // 否则内层变成 [-c, reboot] 段头不是破坏性动作。
+                val lateC = inner.indexOfFirst { it == "-c" || it == "--command" }
                 when {
                     cmd != null -> Unwrapped("flock -c", shellTokens(cmd), innerShell = cmd)
+                    lateC >= 1 && lateC + 1 < inner.size -> {
+                        val script = inner.drop(lateC + 1).joinToString(" ")
+                        Unwrapped("flock -c", shellTokens(script), innerShell = script)
+                    }
                     // flock <file|fd> <cmd…>：第一个位置参数是锁文件
                     inner.size > 1 -> Unwrapped("flock", inner.drop(1))
                     else -> Unwrapped("flock", emptyList())
@@ -465,6 +620,11 @@ object CommandRiskPolicy {
         unwrapHead(body)?.let { u ->
             if (u.queryOnly) return false
             return if (u.innerShell != null) {
+                // 内层是整段 shell 文本，按段头判：mkfs/fastboot/
+                // locksettings/dd/mount 的段头对应物已补齐，
+                // sh -c 'mkfs /dev/block/x' 不再漏。不走 ANYWHERE
+                // 全文模式，否则 sh -c 'grep mkfs x' 这类参数位置
+                // 出现危险词的常规命令会被误判 HIGH。
                 shellSegments(u.innerShell).any { segmentDestructive(it) } ||
                     substitutions(u.innerShell).any { sub ->
                         shellSegments(sub, alreadyStripped = true)
@@ -493,8 +653,27 @@ object CommandRiskPolicy {
             }
             return false
         }
+        // ANYWHERE 模式的段头对应物：命令替换/进程替换内层只走段头判定，
+        // echo $(mkfs /dev/block/x) 不能因为引号掩码+段头缺失判 MEDIUM。
+        if (head.startsWith("mkfs") || head in setOf(
+                "mke2fs", "mkswap", "wipefs", "blkdiscard", "make_ext4fs",
+            )
+        ) return true
         return when (head) {
             "reboot", "shutdown", "poweroff", "halt", "wipe", "passwd" -> true
+            "fastboot" -> restLower.firstOrNull { !it.startsWith("-") } in
+                setOf("flash", "erase", "format")
+            "locksettings" -> restLower.any {
+                it.startsWith("set-pin") || it.startsWith("set-password") ||
+                    it.startsWith("set-pattern")
+            }
+            "mount" -> {
+                val joined = restLower.joinToString(",")
+                (joined.contains("remount") && joined.contains("rw")) ||
+                    // bind 挂载盖住系统分区 / 挂到关键路径同样改系统面
+                    rest.any { isCriticalPath(it) }
+            }
+            "umount" -> rest.any { isCriticalPath(it) }
             "rm" -> {
                 // 目标（剥引号后）落在根/家目录/存储顶层/系统路径内即真破坏性，
                 // 含单件删除（rm /system/bin/sh）与 --recursive --force / -- 分隔写法
@@ -541,7 +720,14 @@ object CommandRiskPolicy {
                             canonicalPath(it.removeSuffix("/*").ifEmpty { "/" }) in CHMOD_TOP_TARGETS
                     }
             }
-            "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir", "dd" -> {
+            "dd" -> {
+                // of=/dev/… 写块设备（与 ANYWHERE 口径一致）；of=关键路径同罪
+                restLower.any {
+                    it.startsWith("of=/dev/") ||
+                        isCriticalPath(it.removePrefix("of="))
+                }
+            }
+            "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir" -> {
                 // 写进系统分区/关键目录（含 ln -sf/touch/mkdir 单件）
                 restLower.any { isCriticalPath(it.removePrefix("of=")) }
             }
@@ -664,6 +850,20 @@ object CommandRiskPolicy {
         var arithDepth = 0
         while (i < command.length) {
             val c = command[i]
+            if (c == '\u0000') {
+                // 字段硬边界（sys_ctl cmd 与 verify_cmd 的分隔符）：
+                // 前一字段的注释/未闭合引号/heredoc 绝不能吞掉后一字段，
+                // 否则批过的单条键能借注释把 verify 换成 rm -rf /。
+                // 状态全重置，边界原样输出：换行会与用户真换行/分号
+                // 规范化成同一单条键，\u0000 保留才与伪造形可区分
+                // （输入侧的 \u0000 已在授权键入口剥掉）。
+                quote = null
+                heredocs.clear()
+                arithDepth = 0
+                out.append('\u0000')
+                i++
+                continue
+            }
             when {
                 quote == '\'' -> {
                     out.append(c)
@@ -688,8 +888,10 @@ object CommandRiskPolicy {
                     quote = c; out.append(c); i++
                 }
                 c == '#' && (i == 0 || command[i - 1] in " \t\n;|&()<>") -> {
-                    // 注释到行尾，换行保留（仍是命令分隔）
-                    while (i < command.length && command[i] != '\n') i++
+                    // 注释到行尾（或字段边界），换行保留（仍是命令分隔）
+                    while (i < command.length && command[i] != '\n' &&
+                        command[i] != '\u0000'
+                    ) i++
                 }
                 c == '$' && command.getOrNull(i + 1) == '(' &&
                     command.getOrNull(i + 2) == '(' -> {
@@ -734,8 +936,17 @@ object CommandRiskPolicy {
                     // 换行后逐个消费 heredoc 正文（每份到自己的定界行）
                     while (heredocs.isNotEmpty() && i < command.length) {
                         val (delim, stripTabs) = heredocs.first()
+                        // 字段边界截断正文消费：边界后的 verify 是独立
+                        // 执行字段，不能当 heredoc 正文吞掉。
+                        val nul = command.indexOf('\u0000', i)
                         val lineEnd = command.indexOf('\n', i)
                             .let { if (it < 0) command.length else it }
+                        if (nul >= 0 && nul < lineEnd) {
+                            heredocBodies?.add(command.substring(i, nul))
+                            heredocs.clear()
+                            i = nul
+                            break
+                        }
                         val line = command.substring(i, lineEnd)
                         val cmp = if (stripTabs) line.trimStart('\t') else line
                         i = if (lineEnd < command.length) lineEnd + 1 else lineEnd
@@ -776,6 +987,14 @@ object CommandRiskPolicy {
         }
         while (i < cmd.length) {
             val c = cmd[i]
+            if (c == '\u0000') {
+                // 字段硬边界：切段且状态全重置（同 stripNonExecutable）
+                quote = null
+                substDepth = 0
+                backtick = false
+                flush(); i++
+                continue
+            }
             when {
                 quote == '\'' -> {
                     sb.append(c)
@@ -868,6 +1087,11 @@ object CommandRiskPolicy {
         while (i < cmd.length) {
             val c = cmd[i]
             when {
+                c == '\u0000' -> {
+                    // 字段硬边界：引号状态重置，后一字段独立扫
+                    quote = null
+                    i++
+                }
                 quote == '\'' -> {
                     if (c == '\'') quote = null
                     i++
@@ -895,6 +1119,8 @@ object CommandRiskPolicy {
                     val sb = StringBuilder()
                     while (j < cmd.length && depth > 0) {
                         val ch = cmd[j]
+                        // 字段边界截断未闭合替换：后一字段不能被吞进内层
+                        if (ch == '\u0000') break
                         when {
                             innerQuote == '\'' -> {
                                 sb.append(ch)
@@ -939,7 +1165,7 @@ object CommandRiskPolicy {
                 c == '`' -> {
                     var j = i + 1
                     val sb = StringBuilder()
-                    while (j < cmd.length && cmd[j] != '`') {
+                    while (j < cmd.length && cmd[j] != '`' && cmd[j] != '\u0000') {
                         if (cmd[j] == '\\' && j + 1 < cmd.length) {
                             sb.append(cmd[j + 1]); j += 2
                         } else {
@@ -1015,6 +1241,11 @@ object CommandRiskPolicy {
                         sb.append(segment[i + 1]); hasContent = true
                     }
                     i += 2
+                }
+                c == '$' && i + 1 < segment.length &&
+                    (segment[i + 1] == '\'' || segment[i + 1] == '"') -> {
+                    // $'reboot' / $"reboot" 与 reboot 同头，$ 不是内容
+                    i++
                 }
                 c == '\'' || c == '"' -> {
                     // 空引号（''>/system）不算引号开头：引号里真有内容才标

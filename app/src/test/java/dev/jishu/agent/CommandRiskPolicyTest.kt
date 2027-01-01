@@ -214,4 +214,65 @@ class CommandRiskPolicyTest {
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("sudo echo '> /system/x'"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("cat x ''>/data/system"))
     }
+
+    @Test
+    fun reReviewVariants_areHigh() {
+        // toybox/toolbox 多调用包装头（busybox 的同类）
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("toybox reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("/system/bin/toybox rm -rf /"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("toolbox reboot"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("toybox ls"))
+        // su 位置参数形：用户之后的 token 是执行的命令
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("su root reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("su - root reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("su root 'reboot; ls'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("su root rm -rf /"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("su root ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("su root"))
+        // sh -c 内层 ANYWHERE 模式（段头缺失曾判 MEDIUM）
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sh -c 'mkfs.ext4 /dev/block/sda'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sh -c 'fastboot flash boot boot.img'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sh -c 'locksettings set-pin 1234'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("bash -c 'dd if=/dev/zero of=/dev/block/sda'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("eval 'mkfs /dev/block/sda'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("echo \$(mkfs /dev/block/sda)"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("diff <(fastboot erase boot) x"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("sh -c 'ls; echo hi'"))
+        // 其余包装头变体
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pkexec reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("pkexec --user root reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("nsenter -t 1 -m reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("unshare -r reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("setpriv --reuid=0 reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("proot -r / reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("fakeroot reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("taskset -c 0 reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("taskset f reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("chrt -f 99 reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sg root -c reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("flock /tmp/l -c reboot"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("watch -n 1 'reboot; ls'"))
+        // $'...' 拼写、mount/umount 系统面
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("\$'reboot'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("mount -o remount,rw /system"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("sh -c 'mount -o rw,remount /'"))
+        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("umount /system"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("mount | grep sdcard"))
+        // 常规命令不误判：危险词在参数位置、包装头内层是普通命令
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("sh -c 'grep mkfs notes.txt'"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("watch -n 1 ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("flock /tmp/l ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("taskset -c 0 ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("chrt -f 99 ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("nsenter -t 1 ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("unshare -r ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("setpriv --reuid=0 ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("proot -r / ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("sg users -c ls"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("dd if=/dev/zero of=/tmp/x bs=1M count=1"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("fastboot getvar all"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("locksettings get-disabled"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("umount /sdcard"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("\$'ls'"))
+    }
 }
