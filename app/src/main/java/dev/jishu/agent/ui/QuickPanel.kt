@@ -579,6 +579,7 @@ fun QuickPanel(
                             Spacer(Modifier.width(16.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 slices.forEach { sl ->
+                                    val pct = sl.value * 100 / totalAll
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(Modifier.size(8.dp).clip(RoundedCornerShape(999.dp)).background(sl.color))
                                         Spacer(Modifier.width(8.dp))
@@ -586,11 +587,14 @@ fun QuickPanel(
                                             sl.label,
                                             color = TextSub,
                                             fontSize = 12.5.sp,
+                                            // 必须单行省略：名字稍长就被挤成两行（qianwenaiap / i）
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
                                         // 百分比定宽右对齐成列，9% / 100% 右缘齐平
                                         Text(
-                                            "${sl.value * 100 / totalAll}%",
+                                            if (pct == 0L && sl.value > 0L) "<1%" else "$pct%",
                                             color = TextMain,
                                             fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Medium,
@@ -604,13 +608,13 @@ fun QuickPanel(
                         }
                         Spacer(Modifier.height(18.dp))
                         val maxV = vendorUsage.maxOf { it.total }.coerceAtLeast(1L)
-                        vendorUsage.take(4).forEachIndexed { vi, v ->
+                        vendorUsage.take(5).forEachIndexed { vi, v ->
                             if (vi > 0) Spacer(Modifier.height(16.dp))
                             val cache = if (v.prompt > 0L) (v.cached * 100 / v.prompt).toInt() else -1
                             val barColor = slices.firstOrNull { it.label == v.label }?.color ?: Accent
                             UsageRankRow(
                                 label = v.label,
-                                value = formatTokens(v.total),
+                                value = formatTokens(v.total) + " tokens",
                                 fraction = v.total.toFloat() / maxV.toFloat(),
                                 barColor = barColor,
                                 barHeight = 6.dp,
@@ -618,7 +622,7 @@ fun QuickPanel(
                                 valueSize = 15.sp,
                                 valueColor = TextMain,
                                 meta = buildString {
-                                    append("" + v.requests + " 次请求 · 占比 " + (v.total * 100 / totalAll) + "%")
+                                    append("" + v.requests + " 次请求")
                                     if (v.today > 0L) append(" · 今日 " + formatTokens(v.today))
                                     if (cache >= 0) append(" · 缓存 " + cache + "%")
                                     if (v.cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", v.cost))
@@ -642,9 +646,12 @@ fun QuickPanel(
                             val cache = if (m.promptTokens > 0L) (m.cachedTokens * 100 / m.promptTokens).toInt() else -1
                             val pricing = profiles.firstOrNull { usageHostOf(it.baseUrl) == m.host && it.hasPricing }
                             val cost = pricing?.estimateCost(m.promptTokens, m.completionTokens)
+                            // 同一个模型 id 在不同供应商各有一桶（截图里两条一模一样的
+                            // deepseek-v4.1-flash-1214 分不清谁是谁）：标题前置供应商名。
+                            val modelName = dev.jishu.agent.core.ModelName.stripVendor(m.model).ifBlank { "未知模型" }
                             UsageRankRow(
-                                label = dev.jishu.agent.core.ModelName.stripVendor(m.model).ifBlank { "未知模型" },
-                                value = formatTokens(m.totalTokens),
+                                label = "$hostLabel · $modelName",
+                                value = formatTokens(m.totalTokens) + " tokens",
                                 fraction = m.totalTokens.toFloat() / maxM.toFloat(),
                                 barColor = TextMain.copy(alpha = 0.55f),
                                 barHeight = 5.dp,
@@ -652,8 +659,7 @@ fun QuickPanel(
                                 valueSize = 12.5.sp,
                                 valueColor = TextSub,
                                 meta = buildString {
-                                    append(hostLabel)
-                                    append(" · ${m.requests} 次")
+                                    append("${m.requests} 次")
                                     if (m.todayTokens > 0L) append(" · 今日 ${formatTokens(m.todayTokens)}")
                                     if (cache >= 0) append(" · 缓存 $cache%")
                                     if (cost != null) append(" · ≈¥").append(String.format(Locale.US, "%.2f", cost))
@@ -981,6 +987,8 @@ private fun UsageRankRow(
                 color = TextMain,
                 fontSize = labelSize,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Text(
