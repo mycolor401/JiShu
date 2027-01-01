@@ -11,6 +11,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       JISHU_BUILD_DIR: ${{ github.workspace }}/build-cache
     steps:
@@ -51,7 +53,7 @@ jobs:
         run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
       - name: Create release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GH_PAT || github.token }}
         run: |
           set -eux
           APK=$(find build-cache app/build -name '*.apk' 2>/dev/null | head -n1 || true)
