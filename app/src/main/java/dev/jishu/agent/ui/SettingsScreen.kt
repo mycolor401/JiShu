@@ -321,11 +321,15 @@ private fun SettingsPageScaffold(
     subtitleColor: Color = TextDim,
     scroll: androidx.compose.foundation.ScrollState,
     onBack: (() -> Unit)?,
+    // 吸顶条（主题页小预览）：浮在顶栏正下方常驻，滚动内容从它下面过；
+    // 高度实测后计入滚动区顶部留白，不遮首组内容。
+    pinned: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         var headerPx by remember { mutableStateOf(with(density) { 84.dp.roundToPx() }) }
+        var pinnedPx by remember { mutableStateOf(with(density) { 71.dp.roundToPx() }) }
         JHeader(
             title = title,
             subtitle = subtitle,
@@ -342,12 +346,34 @@ private fun SettingsPageScaffold(
                 .zIndex(1f)
                 .onSizeChanged { headerPx = it.height },
         )
+        if (pinned != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .zIndex(1f)
+                    .padding(top = with(density) { headerPx.toDp() }),
+            ) {
+                // 内层单独量高：量到的只是吸顶条本身，不含顶栏偏移
+                Box(
+                    Modifier.fillMaxWidth().background(Bg)
+                        // 量高在 padding 之前：含底部 8dp 带，呼吸位口径一致；
+                        // clickable 吞点按，免得盲点被不透明条盖住的控件
+                        .onSizeChanged { pinnedPx = it.height }
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                        ) {}
+                        .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                ) { pinned() }
+            }
+        }
         Column(
-            // 顶部留白 = 实测栏高 + 10dp 呼吸位，与能力页同一口径
+            // 顶部留白 = 实测栏高 + 吸顶条高 + 呼吸位，与能力页同一口径
             Modifier.fillMaxSize().verticalScroll(scroll).padding(
                 PaddingValues(
                     start = 16.dp, end = 16.dp,
-                    top = with(density) { headerPx.toDp() } + 10.dp,
+                    top = with(density) { (headerPx + if (pinned != null) pinnedPx else 0).toDp() } + 10.dp,
                     bottom = 24.dp,
                 )
             ),
@@ -451,6 +477,9 @@ fun SettingsSectionPage(
         onBack = if (sectionId == "model" && host.modelVendorKey != null) {
             { host.modelVendorKey = null }
         } else onBack,
+        // 主题页预览吸顶常驻：原来一张大卡夹在预设与设置之间占位，
+        // 滚到滑块处又看不见了；改紧凑条吸顶，改哪项都即时可见。
+        pinned = if (sectionId == "theme") ({ ThemePreviewStrip() }) else null,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalOpenEditor provides onOpenEditor,
@@ -3992,15 +4021,57 @@ private fun MediaSection(app: AppState) {
     }
 }
 
+/**
+ * 主题页吸顶小预览：助手/用户气泡 + 主按钮 + 标签 + Aa 一行紧凑呈现。
+ * 用户气泡与对话页同口径（AccentStrong 85% + 白字），原大卡预览是白底，
+ * 和真机对不上。所有颜色/圆角/字号都读主题 token，改设置即时反映。
+ */
+@Composable
+private fun ThemePreviewStrip() {
+    Surface(
+        color = Card,
+        shape = CardShape,
+        border = BorderStroke(1.dp, Line),
+        // 纯预览不可操作：清语义，免得读屏把死按钮播报成可点
+        modifier = Modifier.fillMaxWidth().clearAndSetSemantics { },
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                Modifier.weight(1f).background(CardAlt, BubbleShape)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                Text("助手消息", color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text("次级说明", color = TextSub, fontSize = 12.5.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            Box(
+                Modifier.background(AccentStrong.copy(alpha = 0.85f), BubbleShape)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+            ) {
+                Text("用户气泡", color = Color.White, fontSize = 13.sp, maxLines = 1)
+            }
+            JButton("按钮", small = true, onClick = {})
+            // 大字号时先撤标签/Aa 给气泡让宽，免得试字号时预览先被裁
+            if (LocalDensity.current.fontScale <= 1.1f) {
+                JStatusChip("标签", JChipKind.Ok)
+                Text("Aa", color = TextMain, fontSize = 15.sp, maxLines = 1)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ThemeSection(app: AppState) {
     val cfg = app.themeConfig
 
     // 分组白卡（与管理中心一级/子页统一口径）：原来整页一张巨卡、段间只靠
-    // 分割线+小标签，分界不清；现在五组各自成卡落在灰底上。
+    // 分割线+小标签，分界不清；现在四组各自成卡落在灰底上。
     // ① 预设主题放最前：多数人挑一套就走，一键动作不该埋在预览和滑块后面
     JFlatSection(title = "预设主题") {
-        JHint("按「先挑一套 → 看效果 → 微调」排：预设 → 预览 → 颜色 → 栏板玻璃 → 文字布局。")
+        JHint("顶部小预览吸顶常驻，改预设、颜色、圆角、字号都立刻能看到效果。")
         val themePresets = listOf(
             "暗夜" to ThemeConfig(dark = true, accentArgb = 0xFF00A870.toInt()),
             "纸白" to ThemeConfig(dark = false, accentArgb = 0xFF3B82F6.toInt()),
@@ -4046,34 +4117,7 @@ private fun ThemeSection(app: AppState) {
         }
     }
 
-    // ② 实时预览紧跟预设：点完预设立刻在下方看到效果，不用退到聊天页猜
-    JFlatSection(title = "实时预览") {
-        Surface(color = CardAlt, shape = BubbleShape, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                Text("这是一条助手消息预览，标题、正文与强调色的效果。", color = TextMain, fontSize = 13.sp)
-                Text("次级说明文字 · 12.5sp", color = TextSub, fontSize = 12.5.sp)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            horizontalArrangement = Arrangement.End,
-        ) {
-            Box(Modifier.background(Card, BubbleShape).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Text("用户气泡", color = TextMain, fontSize = 13.sp)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            JButton("主要按钮", small = true, onClick = {})
-            JStatusChip("标签", JChipKind.Ok)
-            Text("Aa 字号预览", color = TextMain, fontSize = 15.sp)
-        }
-    }
-
-    // ③ 颜色：明暗与主色是一组决策（先定底再定色），收进同一段
+    // ② 颜色：明暗与主色是一组决策（先定底再定色），收进同一段
     JFlatSection(title = "明暗与主色") {
         JSwitchRow(
             title = "暗色模式",
@@ -4140,7 +4184,7 @@ private fun ThemeSection(app: AppState) {
         )
     }
 
-    // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（无底栏）。
+    // ③ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（无底栏）。
     // 与下面的「卡片高光」是两回事：那个是卡片表面的高光层，这个是栏板的半透明。
     JFlatSection(title = "栏板玻璃") {
         val glass = app.glassCfg
@@ -4169,7 +4213,7 @@ private fun ThemeSection(app: AppState) {
         Spacer(Modifier.height(6.dp))
     }
 
-    // ⑤ 文字与布局：缩放滑块一组；卡片高光属于表面质感，跟圆角放一起。
+    // ④ 文字与布局：缩放滑块一组；卡片高光属于表面质感，跟圆角放一起。
     // 滑块行之间加内缩分割线，行界与开关行一致，不再连成一片。
     JFlatSection(title = "文字与布局") {
         JRangeRow(
