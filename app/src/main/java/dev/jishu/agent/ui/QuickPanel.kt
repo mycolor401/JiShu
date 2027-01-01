@@ -511,6 +511,46 @@ fun QuickPanel(
                         modifier = Modifier.padding(top = 5.dp),
                     )
                     UsageMixBar(snap.todayPrompt, snap.todayCached, snap.todayCompletion, enter.value)
+                    // 本会话 + 累计总用量：顶栏 token 数字与三点菜单入口 1486 已移除，
+                    // 「这一轮/这个会话花了多少」和「一共花了多少」得有地方看（用户 20270101）。
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // 会话一多，「本会话」三个字认不出是哪一个：前缀后面挂当前会话标题（过长省略）
+                        val curTitle = remember(state.sessionMetas, state.session.sessionId) {
+                            state.sessionMetas.firstOrNull { it.id == state.session.sessionId }
+                                ?.title?.takeIf { it.isNotBlank() } ?: "新对话"
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "本会话 · $curTitle",
+                                color = TextSub,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                formatTokens(state.sessionUsage.totalTokens),
+                                color = TextMain,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 1.dp),
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("累计总用量", color = TextSub, fontSize = 11.5.sp)
+                            Text(
+                                formatTokens(snap.totalTokens),
+                                color = TextMain,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(top = 1.dp),
+                            )
+                        }
+                    }
                 }
 
                 /* ---- 近 7 天趋势 ---- */
@@ -533,7 +573,9 @@ fun QuickPanel(
                             if (rest > 0L) add(DonutSlice("其他", rest, palette[5 % palette.size]))
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            DonutChart(slices, formatTokens(totalAll), "累计 tokens", enter.value)
+                            // 中心放全局账本的累计（snap.totalTokens）：totalAll 只是模型桶之和，
+                            // 没带 model 名的记录只进全局不进桶，两个数会对不上。
+                            DonutChart(slices, formatTokens(snap.totalTokens), "累计 tokens", enter.value)
                             Spacer(Modifier.width(16.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                                 slices.forEach { sl ->
