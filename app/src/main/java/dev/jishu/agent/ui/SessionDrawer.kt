@@ -227,6 +227,7 @@ fun SessionDrawer(
                             val s = hit.meta
                             val active = s.id == state.session.sessionId
                             var menuOpen by remember(s.id) { mutableStateOf(false) }
+                            val menuGuard = remember(s.id) { MenuDismissGuard() }
                             Surface(
                                 color = if (active) CardAlt else Color.Transparent,
                                 shape = ChipShape,
@@ -266,7 +267,7 @@ fun SessionDrawer(
                                     }
                                     Box {
                                         IconButton(
-                                            onClick = { menuOpen = true },
+                                            onClick = { if (!menuGuard.shouldIgnoreTrigger()) menuOpen = true },
                                             modifier = Modifier.size(48.dp),
                                             backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp,
                                         ) {
@@ -279,7 +280,7 @@ fun SessionDrawer(
                                         }
                                         JMenu(
                                             expanded = menuOpen,
-                                            onDismissRequest = { menuOpen = false },
+                                            onDismissRequest = { menuOpen = false; menuGuard.markDismissed() },
                                             containerColor = Card,
                                             shape = CardShape,
                                         ) {

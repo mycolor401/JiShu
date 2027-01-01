@@ -4,6 +4,7 @@ import android.app.Activity
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
+import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -87,6 +89,38 @@ fun JiShuApp(state: AppState) {
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    /*
+     * 键盘开合检测必须挂在 App 根部，不能挂在 ChatScreen 里。
+     *
+     * 原来监听在 ChatScreen：键盘开着时从抽屉进全屏会话管理（或中枢/设置），
+     * 转场结束 ChatScreen 被销毁、监听随之注销；输入框没了系统自动收键盘，
+     * 但没人再把 shell.keyboardOpen 翻回 false，它冻结在 true。根级
+     * BackHandler 里「键盘开着先收键盘」排在弹栈前面，于是之后每一次系统
+     * 返回手势都命中收键盘分支（键盘早没了，hide 是空操作、状态也不变），
+     * 永远走不到 nav.back()——表现为会话管理页返回手势全部失效，只能点
+     * 左上箭头出去（回 Home 后 ChatScreen 监听重挂才自愈）。
+     *
+     * 挂根部后任何页面上键盘收起都能翻状态；二级页搜索框弹键盘同理。
+     * 本 Activity 用 adjustResize（窗口被缩小，不是 edge-to-edge），
+     * WindowInsets.ime 恒为 0，只能比较窗口可见区域与根视图高度，见
+     * 文件末尾 keyboardHiddenPx。高度也记下来：选择面板是独立 Dialog
+     * 窗口，读不到 IME inset，只能用实测高度自己让位。
+     */
+    val rootView = LocalView.current
+    fun syncKeyboardState(hiddenPx: Int) {
+        val open = hiddenPx > 0
+        if (open != state.shell.keyboardOpen) state.shell.keyboardOpen = open
+        if (hiddenPx != state.shell.keyboardHeightPx) state.shell.keyboardHeightPx = hiddenPx
+    }
+    DisposableEffect(rootView) {
+        val frame = Rect()
+        val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            syncKeyboardState(rootView.keyboardHiddenPx(frame))
+        }
+        rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
+        onDispose { rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
+    }
     // 延迟切会话的句柄：140ms 内用户改主意点了别的入口，必须能取消，
     // 否则待执行的 switchSession 会把刚做的操作（新对话/进中枢）顶掉
     var pendingSwitch by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -123,6 +157,11 @@ fun JiShuApp(state: AppState) {
     BackHandler(enabled = true) {
         // 800ms 窗口盖住"手指抬起后系统才把返回发出来"这一种时序
         val fromRightEdge = SystemClock.uptimeMillis() - rightEdgeDownAt.get() < 800
+        // 键盘状态现测一次再判，不只信 shell.keyboardOpen：监听靠布局回调，
+        // 个别时序（独立 Dialog 窗口收键盘、ROM 不派布局）可能漏掉一次翻转，
+        // 状态若过期为 true，下面的收键盘分支会把每一次返回都吞掉、永远弹不了栈。
+        // 现测顺带把状态同步回去，抽屉/面板手势的启用条件也跟着自愈。
+        val keyboardOpenNow = rootView.keyboardHiddenPx(Rect()).also { syncKeyboardState(it) } > 0
         when {
             // 右侧常用功能面板开着时，返回先收面板（和左侧抽屉同一口径）。
             // 必须排在右缘开面板分支前面：原来开面板分支先命中、内层
@@ -147,7 +186,8 @@ fun JiShuApp(state: AppState) {
             drawerState.isOpen -> scope.launch { drawerState.close() }
             // 键盘开着先把键盘收掉。手势返回被 App 接管之后，系统不再自动收键盘
             // （以前是系统管的），不自己收的话，在输入框里往里滑一下键盘纹丝不动。
-            state.shell.keyboardOpen -> {
+            // 判据用上面现测的 keyboardOpenNow，不用可能过期的 shell 状态。
+            keyboardOpenNow -> {
                 val imm = context.getSystemService(InputMethodManager::class.java)
                 imm?.hideSoftInputFromWindow(hostActivity?.window?.decorView?.windowToken, 0)
             }
@@ -495,6 +535,22 @@ fun JiShuApp(state: AppState) {
             UpdateCenter.autoCheck(state.prefs, code)
         }
     }
+}
+
+/**
+ * 软键盘当前遮住的高度（px，0 = 没弹出）。
+ *
+ * adjustResize 下 WindowInsets.ime 恒为 0，只能拿根视图高度减窗口可见
+ * 区域底部：差值超过根高 15% 判定键盘弹出（导航栏/手势条的差值远小于
+ * 这个阈值），差值本身就是键盘高度。frame 由调用方传入复用，布局回调
+ * 里不分配新 Rect。根高还没量出来（首帧）时返回 0，不误报键盘开着。
+ */
+private fun View.keyboardHiddenPx(frame: Rect): Int {
+    getWindowVisibleDisplayFrame(frame)
+    val rootH = rootView.height
+    if (rootH <= 0) return 0
+    val hidden = rootH - frame.bottom
+    return if (hidden > rootH * 0.15f) hidden else 0
 }
 
 /**

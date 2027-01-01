@@ -123,7 +123,9 @@ class UiShellState(
      * 软键盘是否弹出。
      *
      * 提升到全局的原因：键盘弹出时要隐藏底部导航（让键盘直接贴在输入框下面），
-     * 而导航在 App.kt、键盘检测在 ChatScreen，只有放到这里两边才都能读到。
+     * 而导航在 App.kt、读它的页面有多处，只有放到这里各处才都能读到。
+     * 检测监听也挂在 App 根部（JiShuApp）：挂 ChatScreen 的话键盘开着离开
+     * 主页后没人翻回 false，二级页系统返回会被收键盘分支永久吞掉。
      */
     var keyboardOpen by mutableStateOf(false)
 
@@ -132,7 +134,7 @@ class UiShellState(
      *
      * 为什么要单独记高度而不是读 WindowInsets.ime：本 App 用 adjustResize，
      * 窗口本身已经被压矮，WindowInsets.ime 恒为 0。选择面板是独立 Dialog 窗口
-     * （还设了 ADJUST_NOTHING），更拿不到 IME inset——只能用 ChatScreen 里
+     * （还设了 ADJUST_NOTHING），更拿不到 IME inset——只能用 App 根部
      * 「根视图高度 - 可见区域底部」实测出来的这个数，自己把面板抬上去。
      */
     var keyboardHeightPx by mutableStateOf(0)
