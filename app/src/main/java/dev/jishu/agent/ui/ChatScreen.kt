@@ -73,14 +73,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import android.graphics.Rect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -262,25 +260,11 @@ fun ChatScreen(
 
     // 键盘弹出时把快捷条收起来：IME + 快捷条 + 输入框一起挤压会话区，
     // 打字时其实不需要快捷条，让出这一行给消息内容。
-    // 注意：本 Activity 用的是 windowSoftInputMode=adjustResize（窗口被缩小，不是 edge-to-edge），
-    // 这种情况下 WindowInsets.ime 恒为 0，只能比较「窗口可见区域高度」和「根视图高度」来判断。
-    val rootView = LocalView.current
+    // 这里只读状态：检测监听挂在 App 根部（JiShuApp），不要搬回来——
+    // 键盘开着离开主页时本页会被销毁，监听若在这里就没人把
+    // shell.keyboardOpen 翻回 false，二级页的系统返回会被根级
+    // BackHandler 的收键盘分支永久吞掉（会话管理页实测）。
     val keyboardOpen = state.shell.keyboardOpen
-    DisposableEffect(rootView) {
-        val r = Rect()
-        val listener = android.view.ViewTreeObserver.OnGlobalLayoutListener {
-            rootView.getWindowVisibleDisplayFrame(r)
-            val rootH = rootView.rootView.height
-            val hidden = rootH - r.bottom
-            val open = hidden > rootH * 0.15f
-            if (open != state.shell.keyboardOpen) state.shell.keyboardOpen = open
-            // 高度也记下来：选择面板是独立窗口，读不到 IME inset，只能用它自己让位
-            val kbh = if (open) hidden else 0
-            if (kbh != state.shell.keyboardHeightPx) state.shell.keyboardHeightPx = kbh
-        }
-        rootView.viewTreeObserver.addOnGlobalLayoutListener(listener)
-        onDispose { rootView.viewTreeObserver.removeOnGlobalLayoutListener(listener) }
-    }
 
     /**
      * 系统分享进来的内容（别的 App 长按分享文本/图片给机枢）。
