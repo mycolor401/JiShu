@@ -268,8 +268,14 @@ class AppState(val ctx: Context) {
     fun applyThemeConfig(cfg: ThemeConfig): Unit = theme.applyThemeConfig(cfg)
     val glassCfg: dev.jishu.agent.core.GlassCfg get() = theme.glassCfg
     fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg): Unit = theme.applyGlass(cfg)
-    val customThemePreset: String get() = theme.customThemePreset
-    fun saveCustomThemePreset(): Unit = theme.saveCustomThemePreset()
+    val savedThemes: List<NamedTheme> get() = theme.savedThemes
+    fun applyPreset(preset: ThemePreset): Unit = theme.applyPreset(preset)
+    fun presetModified(): ThemePreset? = theme.presetModified()
+    fun saveTheme(name: String, overwrite: Boolean = false): Boolean = theme.saveTheme(name, overwrite)
+    fun deleteTheme(name: String): Unit = theme.deleteTheme(name)
+    fun applySavedTheme(t: NamedTheme): Boolean = theme.applySavedTheme(t)
+    fun currentThemeCode(): String = theme.currentThemeCode()
+    fun importThemeCode(code: String): ThemeDecodeResult = theme.importThemeCode(code)
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
 
@@ -924,6 +930,13 @@ class AppState(val ctx: Context) {
          *     所以不再挑 leftThisTurn / autoReturnToChat，只要来了提问就切到 tab 0。
          *  2) 交给 approvalState.applyAsk 成对管理倒计时（它顺手清空草稿）。
          */
+        // 子引擎（团队/委派）审批转发主队列，裁决回填发起引擎
+        dev.jishu.agent.core.ApprovalBus.handler = { req, resolver ->
+            scope.launch(Dispatchers.Main) { chat.showExternalApproval(req, resolver) }
+        }
+        dev.jishu.agent.core.ApprovalBus.cancelSessionHandler = { sid ->
+            scope.launch(Dispatchers.Main) { chat.clearApprovalForSession(sid) }
+        }
         AskBus.listener = { q ->
             scope.launch(Dispatchers.Main) {
                 if (q != null) {

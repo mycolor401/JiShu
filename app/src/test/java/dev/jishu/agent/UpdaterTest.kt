@@ -103,6 +103,54 @@ class UpdaterTest {
     }
 
     @Test
+    fun shouldAutoCheck_throttlesToSixHours() {
+        val now = 1_000_000_000_000L
+        // 开关关掉永不查，哪怕从没查过
+        assertFalse(Updater.shouldAutoCheck(enabled = false, lastCheckAtMs = 0, nowMs = now))
+        // 从没自动查过 → 查
+        assertTrue(Updater.shouldAutoCheck(enabled = true, lastCheckAtMs = 0, nowMs = now))
+        // 距上次不足 6 小时 → 不查（零常驻、零重复请求）
+        assertFalse(
+            Updater.shouldAutoCheck(
+                enabled = true,
+                lastCheckAtMs = now - Updater.AUTO_CHECK_INTERVAL_MS + 1,
+                nowMs = now,
+            )
+        )
+        // 满 6 小时 → 查
+        assertTrue(
+            Updater.shouldAutoCheck(
+                enabled = true,
+                lastCheckAtMs = now - Updater.AUTO_CHECK_INTERVAL_MS,
+                nowMs = now,
+            )
+        )
+        // 时钟回拨 → 按到期处理（查完时间戳写成当前时刻，不会连环触发）
+        assertTrue(Updater.shouldAutoCheck(enabled = true, lastCheckAtMs = now + 60_000, nowMs = now))
+    }
+
+    @Test
+    fun shouldPromptUpdate_respectsDismissedVersion() {
+        // 有新版、没忽略过 → 弹
+        assertTrue(Updater.shouldPromptUpdate(remoteCode = 1483, localCode = 1482, dismissedCode = 0, hasApk = true))
+        // 同一版本点过「稍后」→ 不再弹
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 1483, localCode = 1482, dismissedCode = 1483, hasApk = true))
+        // 下一版发出来 → 照常提醒
+        assertTrue(Updater.shouldPromptUpdate(remoteCode = 1484, localCode = 1482, dismissedCode = 1483, hasApk = true))
+        // 没有安装包 / 不是新版 / 构建号解析不出 → 不弹
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 1483, localCode = 1482, dismissedCode = 0, hasApk = false))
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 1482, localCode = 1482, dismissedCode = 0, hasApk = true))
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 0, localCode = 1482, dismissedCode = 0, hasApk = true))
+        // 严格口径：只有确认远端构建号 > 本机才弹，没新版绝不弹窗。
+        // 远端同版（上面已覆盖）/ 远端更旧 / 本机构建号拿不到 / 忽略的版本比远端还新 → 一律不弹。
+        // 网络失败与解析失败不走这里：fetchLatest 抛异常进 onFailure，弹窗状态根本不会被置位；
+        // 解析不出构建号的发布 code=0，上面已覆盖。
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 1481, localCode = 1482, dismissedCode = 0, hasApk = true))
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 1483, localCode = 0, dismissedCode = 0, hasApk = true))
+        assertFalse(Updater.shouldPromptUpdate(remoteCode = 1483, localCode = 1482, dismissedCode = 1484, hasApk = true))
+    }
+
+    @Test
     fun humanSize_usesReadableUnits() {
         assertEquals("10.0 MB", Updater.humanSize(10 * 1024 * 1024))
         assertEquals("512 KB", Updater.humanSize(512 * 1024))

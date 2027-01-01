@@ -186,7 +186,7 @@ android {
         // versionCode 由 version.properties 单调自增（见文件顶部说明），
         // 杜绝取不到 git 时回退大时间戳导致后续包全部降级装不上。
         versionCode buildCode
-        versionName "1.3.0"
+        versionName "1.3.1"
         // 只打 arm64-v8a：proot 三件套（libproot/libloader/libtalloc）本来就只有
         // arm64-v8a，其它 ABI 的包拿不到 proot 环境，装了也没法用。
         // 现在还要带 ML Kit OCR 的 .so（arm64 单个就 10MB），不设过滤会把

@@ -12,7 +12,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -22,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.suqi8.coui.kmp.window.WindowDialog
 import dev.jishu.agent.core.ApprovalDecision
-import dev.jishu.agent.core.ApprovalPolicy
 import dev.jishu.agent.core.Risk
 
 /**
@@ -47,32 +51,23 @@ fun ApprovalDialog(state: AppState) {
     val isSupervise = req.toolName.startsWith("__supervise")
 
     /*
-     * 三种授权粒度，从窄到宽：
-     *  1) 有命令前缀（npm install …）→ 只放开这一个前缀；
-     *  2) 取不到前缀（复合命令 / 危险命令）→ 放开**这一条命令原文**，
-     *     逐字相同才命中（改一个字符就重新问）；
-     *  3) 其它工具（build_apk / ui_action 没有命令参数）→ 工具级。
+     * 授权范围由引擎算好随请求下发（grantLabel）：类别/前缀/单条/工具级，
+     * 弹窗只负责把范围标清楚，不再自己猜粒度。null = 只能逐次确认。
      */
-    val prefix = req.cmdPrefix?.takeIf { it.isNotBlank() }
-    val exact = req.cmdExact?.takeIf { it.isNotBlank() }
-    val canGrant = prefix != null || exact != null ||
-        ApprovalPolicy.allowToolLevelGrant(req.toolName, req.risk)
-    // 按钮文案要短：现在按钮是半宽（weight 1f），
-    // 「总是允许「npm install -g foo」」这种长串会被挤成两行、把按钮撑高。
-    // 具体前缀放到正文那行说明里讲，按钮只表达「粒度」。
-    val alwaysLabel = when {
-        prefix != null -> "总是允许该前缀"
-        exact != null -> "总是允许这条命令"
-        else -> "总是允许"
-    }
-    val sessionLabel = "本会话"
+    val grantLabel = req.grantLabel?.takeIf { it.isNotBlank() }
+    val canGrant = grantLabel != null && !isSupervise
+    val paused = state.approvalState.approvalPaused
+    // 全文默认展开（审的就是全文）；超长时在框内滚动，截断必须标注总量
+    var fullOpen by remember(req.token) { mutableStateOf(true) }
+    val fullText = req.fullArgs.ifBlank { req.argsPreview }
+    val truncated = req.fullArgsTotal > req.fullArgs.length
 
     // COUI 迁移批3：自绘 Dialog 换 WindowDialog（窗口级、无需 Scaffold 宿主）；
     // 点外部/返回键语义不变，仍是 DENY（不能靠点外绕过审批）。
     WindowDialog(
         show = true,
         backgroundColor = Card,
-        onDismissRequest = { state.answerApproval(ApprovalDecision.DENY) },
+        onDismissRequest = { state.answerApproval(ApprovalDecision.DENY, req.token) },
     ) {
             // 内边距对齐 JAlertDialog 口径（横 24 / 顶 24 / 底 16），不再自成一套 20
             Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 16.dp)) {
@@ -119,9 +114,18 @@ fun ApprovalDialog(state: AppState) {
                             .weight(1f, fill = false)
                             .padding(start = 8.dp),
                     )
-                    if (remainSec > 0) {
+                    if (paused) {
                         Text(
-                            "${remainSec}s 后自动拒绝",
+                            "查看中，不会自动拒绝",
+                            color = TextDim,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(start = 8.dp),
+                        )
+                    } else if (remainSec > 0) {
+                        Text(
+                            "后台 ${remainSec}s 未处理将跳过",
                             color = TextDim,
                             fontSize = 11.sp,
                             maxLines = 1,
@@ -155,18 +159,83 @@ fun ApprovalDialog(state: AppState) {
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    // 结构化摘要：动作/目标/权限/工作目录/来源会话，值全显不省略
+                    if (req.facts.isNotEmpty()) {
+                        Surface(color = CardAlt, shape = ChipShape) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                req.facts.forEach { fact ->
+                                    Row(Modifier.fillMaxWidth()) {
+                                        Text(
+                                            fact.label,
+                                            color = TextDim,
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp,
+                                            modifier = Modifier.padding(end = 8.dp),
+                                        )
+                                        Text(
+                                            fact.value,
+                                            color = TextMain,
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // 完整参数：默认展开、可收起；框内滚动看后半截，截断标注总量
                     Surface(color = CardAlt, shape = ChipShape) {
-                        Text(
-                            req.argsPreview,
-                            color = TextSub,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            lineHeight = 16.sp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 220.dp)
-                                .padding(12.dp),
-                        )
+                        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { fullOpen = !fullOpen }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (isSupervise) "详情" else "完整参数",
+                                    color = TextDim,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    if (fullOpen) "收起" else "展开",
+                                    color = TextDim,
+                                    fontSize = 11.sp,
+                                )
+                            }
+                            if (fullOpen) {
+                                Text(
+                                    fullText,
+                                    color = TextSub,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    lineHeight = 16.sp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .verticalScroll(remember(req.token) { androidx.compose.foundation.ScrollState(0) })
+                                        .padding(top = 6.dp),
+                                )
+                                if (truncated) {
+                                    Text(
+                                        "参数共 ${req.fullArgsTotal} 字符，超出内存上限，" +
+                                            "这里只显示前 ${req.fullArgs.length} 字符；" +
+                                            "拿不准就拒绝，让模型拆小了再发。",
+                                        color = TextDim,
+                                        fontSize = 11.sp,
+                                        lineHeight = 16.sp,
+                                        modifier = Modifier.padding(top = 6.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     // 覆盖已有文件时给出逐行 diff：盲签「写文件」是这套 agent 里代价最高的默认行为。
                     // 新建文件没有对照物，引擎会传空串，这里自然不渲染。
@@ -190,20 +259,20 @@ fun ApprovalDialog(state: AppState) {
                             }
                         }
                     }
-                    // 授权说明：放在正文最后一行，字号比正文小一号、颜色更淡
+                    // 授权说明：放在正文最后一行，把「总是允许/本会话」放开的范围说清
                     if (!isSupervise) {
-                        if (canGrant && exact != null) {
-                            // 逐字授权要说清它有多窄：改命令就会被重新问，避免用户以为「点完就全放开了」
+                        if (grantLabel != null) {
                             Text(
-                                "「总是允许这条命令」只在命令一模一样时自动通过；改任何一个字符都会重新问你。",
+                                "「总是允许 / 本会话」记住的范围：$grantLabel。" +
+                                    "超出这个范围的操作仍会问你；永久授权可在设置「已授权」里撤销。",
                                 color = TextDim,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                        } else if (!canGrant) {
+                        } else {
                             Text(
-                                "这条命令没有可授权的粒度（复合命令或危险命令），只能逐次确认",
+                                "这条没有可记住的授权范围，只能逐次确认。",
                                 color = TextDim,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
@@ -223,18 +292,18 @@ fun ApprovalDialog(state: AppState) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         JButton(
-                            alwaysLabel,
+                            "总是允许",
                             modifier = Modifier.weight(1f),
                             kind = JBtn.Secondary,
                             small = true,
-                            onClick = { state.answerApproval(ApprovalDecision.ALLOW_ALWAYS) },
+                            onClick = { state.answerApproval(ApprovalDecision.ALLOW_ALWAYS, req.token) },
                         )
                         JButton(
-                            sessionLabel,
+                            "本会话",
                             modifier = Modifier.weight(1f),
                             kind = JBtn.Secondary,
                             small = true,
-                            onClick = { state.answerApproval(ApprovalDecision.ALLOW_SESSION) },
+                            onClick = { state.answerApproval(ApprovalDecision.ALLOW_SESSION, req.token) },
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -248,14 +317,14 @@ fun ApprovalDialog(state: AppState) {
                         modifier = Modifier.weight(1f),
                         kind = JBtn.Danger,
                         small = true,
-                        onClick = { state.answerApproval(ApprovalDecision.DENY) },
+                        onClick = { state.answerApproval(ApprovalDecision.DENY, req.token) },
                     )
                     JButton(
                         if (isSupervise) "继续跑" else "允许这一次",
                         modifier = Modifier.weight(1f),
                         kind = JBtn.Primary,
                         small = true,
-                        onClick = { state.answerApproval(ApprovalDecision.ALLOW_ONCE) },
+                        onClick = { state.answerApproval(ApprovalDecision.ALLOW_ONCE, req.token) },
                     )
                 }
             }

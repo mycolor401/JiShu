@@ -83,12 +83,17 @@ object NotifyPolicy {
 
     fun approvalTitle(toolLabel: String): String = "需要你批准：$toolLabel"
 
-    fun approvalBody(sessionTitle: String, argsPreview: String, remainSec: Int): String {
+    /**
+     * 审批通知正文：只带会话名与超时说明，**不带参数/命令**。
+     * 命令可能含 token/路径/输入文本，通知栏与锁屏都不是放它的地方；
+     * 全文只在审批弹窗/中枢卡内存里看。remainSec 是后台未处理额度，
+     * 回到前台查看时倒计时暂停，所以文案写「后台…未处理将跳过」。
+     */
+    fun approvalBody(sessionTitle: String, remainSec: Int): String {
         val parts = ArrayList<String>()
         parts.add(sessionTitle.ifBlank { "未命名会话" })
-        val a = oneLine(argsPreview, 60)
-        if (a.isNotBlank()) parts.add(a)
-        if (remainSec > 0) parts.add("${remainSec}s 后自动拒绝")
+        parts.add("点开查看完整参数再批准")
+        if (remainSec > 0) parts.add("后台 ${remainSec}s 未处理将跳过")
         return parts.joinToString(" · ")
     }
 

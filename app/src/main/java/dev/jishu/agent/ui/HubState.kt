@@ -152,6 +152,12 @@ class HubState(
                 sessionTitle = titleOf(s.sessionId),
                 remainSec = s.remainSec,
                 canAlways = s.canAlways,
+                fullArgs = s.fullArgs,
+                fullArgsTotal = s.fullArgsTotal,
+                facts = s.facts.map { "${it.label}：${it.value}" },
+                grantLabel = s.grantLabel,
+                isHead = s.isHead,
+                paused = s.paused,
             )
         }
         val q = approvalState.ask

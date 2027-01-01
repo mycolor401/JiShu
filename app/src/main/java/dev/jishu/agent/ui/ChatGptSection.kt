@@ -88,7 +88,15 @@ fun ChatGptCard(app: AppState, onProfilesChanged: () -> Unit) {
                             prof.copy(
                                 model = prof.model.takeIf { m -> models.any { it.first == m } }
                                     ?: models.first().first,
-                                models = models.map { it.first },
+                                // models 只存用户启用的几个，不整份塞全量清单；
+                                // 已有启用集合保留，首次登录只启用当前模型，
+                                // 其余去厂商详情「可用模型」里开关挑选。
+                                models = prof.models.ifEmpty {
+                                    listOf(
+                                        prof.model.takeIf { m -> models.any { it.first == m } }
+                                            ?: models.first().first
+                                    )
+                                },
                             )
                         )
                     }
@@ -120,7 +128,20 @@ fun ChatGptCard(app: AppState, onProfilesChanged: () -> Unit) {
     }
 
     JCard {
-        JCardTitle("用你的 ChatGPT 套餐")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            VendorIcon(glyph = "O", colorArgb = 0xFF0D0D0D, size = 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "ChatGPT 订阅", color = TextMain, fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "官方登录 · 套餐额度", color = TextDim, fontSize = 12.5.sp,
+                    lineHeight = 17.sp, modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
         JHint(
             "登录 ChatGPT 后，机枢的请求走官方接口并使用你的套餐额度（Plus / Pro 等），" +
                 "不需要另外买 API 额度，也不用填 API Key。登录在系统浏览器里完成，机枢拿不到你的密码；" +

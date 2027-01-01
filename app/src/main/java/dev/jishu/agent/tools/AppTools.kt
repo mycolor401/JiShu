@@ -51,11 +51,8 @@ clear 清除全部数据，不可撤销，会清登录态/缓存（package + con
     )
 
     /** 按 action 定级：clear 不可撤销，stop 改运行态，launch 会切前台，list 只读。 */
-    override fun riskFor(args: JSONObject): Risk = when (args.optString("action").trim().lowercase()) {
-        "list" -> Risk.LOW
-        "clear" -> Risk.HIGH
-        else -> Risk.MEDIUM
-    }
+    override fun riskFor(args: JSONObject): Risk =
+        dev.jishu.agent.core.ToolRiskPolicy.appRisk(args.optString("action"))
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val action = args.optString("action").trim().lowercase()

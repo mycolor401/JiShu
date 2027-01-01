@@ -138,10 +138,11 @@ fun JDialogTextButton(
         enabled = enabled,
         modifier = if (LocalDialogButtonFill.current) modifier.fillMaxWidth() else modifier,
         cornerRadius = ButtonDefaults.CornerRadiusSmall,
-        // COUI 默认 minWidth=132dp 是大档值，small 档必须压小，否则三按钮行挤爆
-        minWidth = 72.dp,
-        minHeight = ButtonDefaults.MinHeightSmall,
-        insideMargin = ButtonDefaults.InsideMarginSmall,
+        // 与 JButton(small=true) 同口径显式钉尺寸（56×30dp），不用 COUI
+        // Small 默认档，保证弹窗钮与页内 small 钮同高同基线
+        minWidth = 56.dp,
+        minHeight = 30.dp,
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
         colors = ButtonDefaults.buttonColors(
             color = ControlSoft,
             disabledColor = ControlSoft,

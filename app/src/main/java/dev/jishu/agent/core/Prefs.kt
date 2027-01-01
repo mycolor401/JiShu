@@ -194,9 +194,43 @@ class Prefs(private val ctx: Context) {
      * 表现为「设置页改了模型，对话页还在用旧的」，要杀进程才恢复。
      * 与同文件里 LOCK 的理由完全一致：跨实例共享的东西就必须全局。
      */
+    @Volatile
+    private var deepSeekMigrated = false
+
+    /**
+     * DeepSeek 旧模型名一次性迁移：deepseek-chat / deepseek-reasoner 已退役，
+     * 已有档案里存着它们升级后照样报错。只动官方地址 + 精确旧名的档案，
+     * 中转站同名模型不受影响。跑完置位，用户以后手填什么都不再改。
+     */
+    private fun ensureDeepSeekModelMigrated() {
+        if (deepSeekMigrated) return
+        deepSeekMigrated = true
+        if (sp.getBoolean("deepseek_flash_migrated", false)) return
+        val raw = sp.getString("profiles", "") ?: ""
+        if (raw.isNotBlank() && raw != "[]") {
+            val retired = setOf("deepseek-chat", "deepseek-reasoner")
+            val list = ModelProfile.listFromJson(raw)
+            val fixed = list.map { prof ->
+                if (!prof.baseUrl.contains("api.deepseek.com")) prof
+                else prof.copy(
+                    model = if (prof.model in retired) "deepseek-flash" else prof.model,
+                    models = prof.models.map {
+                        if (it in retired) "deepseek-flash" else it
+                    }.distinct(),
+                )
+            }
+            if (fixed != list) {
+                sp.edit().putString("profiles", ModelProfile.listToJson(fixed)).apply()
+                profilesCache = null
+            }
+        }
+        sp.edit().putBoolean("deepseek_flash_migrated", true).apply()
+    }
+
     var profiles: List<ModelProfile>
         get() {
             migrateIfNeeded()
+            ensureDeepSeekModelMigrated()
             profilesCache?.let { return it }
             val list = ModelProfile.listFromJson(sp.getString("profiles", "[]") ?: "[]")
             profilesCache = list
@@ -237,7 +271,11 @@ class Prefs(private val ctx: Context) {
     }
 
     fun deleteProfile(id: String) {
-        val list = profiles.filterNot { it.id == id }
+        // 指向被删档案的备用引用一并清掉，否则编辑页会显示一个不存在的备用名、
+        // 故障转移时又静默不切，用户以为配了保险其实没有
+        val list = profiles.filterNot { it.id == id }.map {
+            if (it.fallbackProfileId == id) it.copy(fallbackProfileId = "") else it
+        }
         profiles = list
         if (activeProfileId == id) activeProfileId = list.firstOrNull()?.id ?: ""
     }
@@ -357,6 +395,24 @@ class Prefs(private val ctx: Context) {
         val cur = reasoningEchoUnsupportedProfiles
         if (key in cur) return
         sp.edit().putStringSet("reasoning_echo_unsupported", cur + key).apply()
+    }
+
+    /**
+     * 不接受 temperature 字段的档案指纹（推理类模型常见）。
+     *
+     * 键里带上温度值（profileKey|温度）：用户改了温度值就重新试探一次，
+     * 不会因为旧值被拒就把新值也永久吞掉。与思考黑名单同一套
+     * 「一次 400 换永久安静」——工具循环每轮都先撞一遍 400 的代价
+     * 是每轮多一个往返加一条重试提示。
+     */
+    val temperatureUnsupportedProfiles: Set<String>
+        get() = sp.getStringSet("temperature_unsupported", emptySet()) ?: emptySet()
+
+    fun markTemperatureUnsupported(key: String) {
+        if (key.isBlank()) return
+        val cur = temperatureUnsupportedProfiles
+        if (key in cur) return
+        sp.edit().putStringSet("temperature_unsupported", cur + key).apply()
     }
 
     /* ---------------- MCP 服务器 ---------------- */
@@ -719,6 +775,94 @@ class Prefs(private val ctx: Context) {
         get() = sp.getString("theme_custom_preset", "") ?: ""
         set(v) = sp.edit().putString("theme_custom_preset", v).apply()
 
+    /**
+     * 明暗模式三档（light/dark/system）。null = 旧存档还没有这个键，
+     * ThemeState 据此按旧 theme_dark 布尔迁移并回写，迁移只发生一次。
+     */
+    var themeModeRaw: String?
+        get() = sp.getString("theme_mode", null)
+        set(v) = sp.edit().putString("theme_mode", v).apply()
+
+    /** 浅色主色。null = 旧存档，迁移时与深色槽一起填旧 theme_accent_argb。 */
+    var themeAccentLightArgb: Int?
+        get() = if (sp.contains("theme_accent_light_argb")) sp.getInt("theme_accent_light_argb", 0) else null
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("theme_accent_light_argb") else e.putInt("theme_accent_light_argb", v)
+            e.apply()
+        }
+
+    /** 深色主色。null = 旧存档，迁移口径同浅色槽。 */
+    var themeAccentDarkArgb: Int?
+        get() = if (sp.contains("theme_accent_dark_argb")) sp.getInt("theme_accent_dark_argb", 0) else null
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("theme_accent_dark_argb") else e.putInt("theme_accent_dark_argb", v)
+            e.apply()
+        }
+
+    /**
+     * 「我的主题」多槽存档（encodeSavedThemes 格式）。
+     * null = 还没迁移过旧单槽；空串 = 迁移过且槽已删空——两者必须分清，
+     * 否则删光后下次启动会把旧单槽重新迁回来。
+     */
+    var themeSavedThemesRaw: String?
+        get() = sp.getString("theme_saved_themes", null)
+        set(v) = sp.edit().putString("theme_saved_themes", v).apply()
+
+    /** 上次套用的预设名（空串=没套过/已改走存档主题），「已修改」提示靠它跨重启保留。 */
+    var themeLastPreset: String
+        get() = sp.getString("theme_last_preset", "") ?: ""
+        set(v) = sp.edit().putString("theme_last_preset", v).apply()
+
+    /**
+     * 整套主题一次写入（单个 editor）：滑块拖动每 tick 都走这里，
+     * 不能拆成十几个 edit().apply() 排队写盘。数值钳制与各单项 setter 同口径。
+     * [legacyDark] 为 null 表示跟随系统、旧布尔键保持不动（降级兼容，见 ThemeState）。
+     */
+    fun saveThemeState(
+        mode: String,
+        accentLightArgb: Int,
+        accentDarkArgb: Int,
+        radiusScale: Float,
+        fontScale: Float,
+        lineHeightScale: Float,
+        codeFontScale: Float,
+        glassAlpha: Float,
+        chatFontScale: Float,
+        barGlassTop: Boolean,
+        barGlassChat: Boolean,
+        barGlassAlpha: Float,
+        legacyDark: Boolean?,
+        legacyAccentArgb: Int,
+    ) {
+        val e = sp.edit()
+            .putString("theme_mode", mode)
+            .putInt("theme_accent_light_argb", accentLightArgb)
+            .putInt("theme_accent_dark_argb", accentDarkArgb)
+            .putFloat("theme_radius_scale", radiusScale.coerceIn(0.5f, 1.6f))
+            .putFloat("theme_font_scale", fontScale.coerceIn(0.85f, 1.3f))
+            .putFloat("theme_line_height_scale", lineHeightScale.coerceIn(0.9f, 1.5f))
+            .putFloat("theme_code_font_scale", codeFontScale.coerceIn(0.8f, 1.5f))
+            .putFloat("theme_glass_alpha", glassAlpha.coerceIn(0f, 0.4f))
+            .putFloat("theme_chat_font_scale", chatFontScale.coerceIn(0.8f, 1.6f))
+            .putBoolean("glass_top_bar", barGlassTop)
+            .putBoolean("glass_chat_bar", barGlassChat)
+            .putFloat("glass_bar_alpha", clampGlassAlpha(barGlassAlpha))
+            .putInt("theme_accent_argb", legacyAccentArgb)
+        if (legacyDark != null) e.putBoolean("theme_dark", legacyDark)
+        e.apply()
+    }
+
+    /**
+     * 多槽存档写入用 commit 同步落盘：这是低频用户动作，同步写无感；
+     * 若用 apply 异步写，用户删空槽后立刻杀进程，迁移哨兵可能没落盘、
+     * 旧单槽下次启动被重新迁回——正是哨兵要防的事。
+     */
+    fun writeThemeSavedThemes(raw: String) {
+        sp.edit().putString("theme_saved_themes", raw).commit()
+    }
+
     /* ---------------- 角色卡（模块四） ---------------- */
 
     /**
@@ -1058,7 +1202,7 @@ class Prefs(private val ctx: Context) {
             },
             baseUrl = oldBase.ifBlank { "https://api.deepseek.com/v1" },
             apiKey = oldKey,
-            model = oldModel.ifBlank { "deepseek-chat" },
+            model = oldModel.ifBlank { "deepseek-flash" },
             vision = false,
         )
         // 搬完必须删掉三个老字段：否则 api_key 明文会一直留在 jishu.xml 里，
@@ -1135,6 +1279,38 @@ class Prefs(private val ctx: Context) {
     var lastSeenCode: Int
         get() = sp.getInt("last_seen_code", 0)
         set(v) = sp.edit().putInt("last_seen_code", v).apply()
+
+    /**
+     * 启动后自动检查更新（默认开，「关于」页可关）。
+     *
+     * 只在冷启动延迟几秒后静默查一次、最多 6 小时一次（见
+     * [Updater.shouldAutoCheck]），没有后台常驻、没有定时唤醒；
+     * 关掉后「关于」页的手动「在线更新」照旧可用。
+     */
+    var autoUpdateCheck: Boolean
+        get() = sp.getBoolean("auto_update_check", true)
+        set(v) = sp.edit().putBoolean("auto_update_check", v).apply()
+
+    /**
+     * 上次自动检查更新的时刻（毫秒，0 = 从没自动查过）。
+     *
+     * 记的是「发起检查」的时刻而不是成功时刻：失败也算查过，
+     * 否则断网时每次冷启动都发一次注定失败的请求；
+     * 代价是刚好在没网时启动要等满 6 小时才再自动查，手动检查不受影响。
+     */
+    var lastAutoUpdateCheckAt: Long
+        get() = sp.getLong("auto_update_last_check_at", 0L)
+        set(v) = sp.edit().putLong("auto_update_last_check_at", v).apply()
+
+    /**
+     * 用户在更新弹窗点过「稍后」的构建号（0 = 没忽略过任何版本）。
+     *
+     * 自动提示只对「比这个更新的版本」再弹：同一版本关掉不再打扰，
+     * 下一版发出来照常提醒。手动点「在线更新」不受这个值影响。
+     */
+    var dismissedUpdateCode: Int
+        get() = sp.getInt("dismissed_update_code", 0)
+        set(v) = sp.edit().putInt("dismissed_update_code", v).apply()
 
     /* ---------------- 项目绑定（git 分支隔离） ---------------- */
 

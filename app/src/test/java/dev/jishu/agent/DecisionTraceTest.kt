@@ -41,13 +41,24 @@ class DecisionTraceTest {
 
     @Test
     fun approval_whitelistExempts() {
-        // 工具级白名单只对「能给工具级授权」的工具生效：高危 shell 已被 1432 收紧
-        // （allowToolLevelGrant 为 false），所以拿 build_apk 验证这条路径。
-        val always = DecisionTrace.approval("build_apk", Risk.HIGH, 0, alwaysAllowed = true, sessionAllowed = false)
+        // 工具级白名单只对「能给工具级授权」的工具生效：高危 shell 已被 1432 收紧，
+        // build_apk 等类别授权工具 2026-12-31 起整工具裸 key 也失效（改按项目类别记），
+        // 所以拿未被收窄的工具验证整工具白名单路径。
+        val always = DecisionTrace.approval("write_file", Risk.HIGH, 0, alwaysAllowed = true, sessionAllowed = false)
         assertEquals("allow", always.verdict)
         assertEquals("ALWAYS_WHITELIST", always.reason)
-        val session = DecisionTrace.approval("build_apk", Risk.HIGH, 0, alwaysAllowed = false, sessionAllowed = true)
+        val session = DecisionTrace.approval("write_file", Risk.HIGH, 0, alwaysAllowed = false, sessionAllowed = true)
         assertEquals("SESSION_ALLOWED", session.reason)
+        // build_apk 旧整工具记录失效：日志与真实行为一致（要弹窗），类别命中才放行。
+        val scoped = DecisionTrace.approval("build_apk", Risk.HIGH, 0, alwaysAllowed = true, sessionAllowed = false)
+        assertEquals("ask", scoped.verdict)
+        assertEquals("HIGH_TOOL_GRANT_BLOCKED", scoped.reason)
+        val byScope = DecisionTrace.approval(
+            "build_apk", Risk.HIGH, 0,
+            alwaysAllowed = false, sessionAllowed = false, scopeAllowed = true,
+        )
+        assertEquals("allow", byScope.verdict)
+        assertEquals("SCOPE_WHITELIST", byScope.reason)
     }
 
     @Test

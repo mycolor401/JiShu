@@ -62,20 +62,20 @@ class ApprovalPolicyTest {
 
     @Test
     fun sessionAllow_scopedToSameToolAndRisk() {
-        // 用非命令类工具验「会话级放行」这条路径：bg 自 1435 起属于 COMMAND_TOOLS，
-        // 它的 HIGH 用法不再接受工具级授权（见 allowToolLevelGrant 的注释）。
-        val key = ApprovalPolicy.key("build_apk", Risk.HIGH)
+        // 用未收窄的工具验「会话级放行」：build_apk/ui_action 等已收窄到类别授权，
+        // 整工具 key 不再算数（见 allowToolLevelGrant 的注释）。
+        val key = ApprovalPolicy.key("some_tool", Risk.HIGH)
         val session = mapOf(key to true)
-        assertFalse(ApprovalPolicy.needApproval("build_apk", Risk.HIGH, 0, noAllow, session))
-        assertTrue(ApprovalPolicy.needApproval("build_apk", Risk.MEDIUM, 0, noAllow, session))
+        assertFalse(ApprovalPolicy.needApproval("some_tool", Risk.HIGH, 0, noAllow, session))
+        assertTrue(ApprovalPolicy.needApproval("some_tool", Risk.MEDIUM, 0, noAllow, session))
     }
 
     /** 会话里「拒绝」不能变成永久放行 */
     @Test
     fun sessionDeny_isNotAllow() {
-        val key = ApprovalPolicy.key("build_apk", Risk.HIGH)
+        val key = ApprovalPolicy.key("some_tool", Risk.HIGH)
         val session = mapOf(key to false)
-        assertTrue(ApprovalPolicy.needApproval("build_apk", Risk.HIGH, 0, noAllow, session))
+        assertTrue(ApprovalPolicy.needApproval("some_tool", Risk.HIGH, 0, noAllow, session))
     }
 
     @Test
@@ -86,32 +86,100 @@ class ApprovalPolicyTest {
     // ---- 命令前缀授权（1429）：放行一条命令不该等于放开整个 sh ----
 
     @Test
-    fun prefix_takesFirstTwoWords() {
+    fun prefix_subcommandToolsTakeTwoWords_othersTakeHead() {
         assertEquals("npm install", ApprovalPolicy.commandPrefix("sh", "npm install -g foo"))
         assertEquals("pm list", ApprovalPolicy.commandPrefix("sh", "pm list packages"))
-        assertEquals("ls -l", ApprovalPolicy.commandPrefix("sh", "  ls  -l  "))
-        assertEquals("ls", ApprovalPolicy.commandPrefix("sh", "ls"))
-        // 多行命令：换行是元字符，判为复合命令 → null
-        assertEquals(null, ApprovalPolicy.commandPrefix("sh", "ls\nrm -rf /"))
+        assertEquals("git push", ApprovalPolicy.commandPrefix("sh", "git push origin main"))
+        // 非子命令型只取命令头：换参数/文件名同前缀，不再重弹
+        assertEquals("ls", ApprovalPolicy.commandPrefix("sh", "  ls  -l  "))
+        assertEquals("python3", ApprovalPolicy.commandPrefix("sh", "python3 a.py --flag"))
+        assertEquals("python3", ApprovalPolicy.commandPrefix("sh", "python3 b.py"))
+        // 命令类工具都给前缀（旧版只有 sh，sys_ctl/bg 只能逐字记）
+        assertEquals("settings put", ApprovalPolicy.commandPrefix("sys_ctl", "settings put system x 1"))
+        assertEquals("npm install", ApprovalPolicy.commandPrefix("bg", "npm install foo"))
     }
 
     @Test
-    fun prefix_nullForCompoundOrDangerous() {
-        // 含元字符 = 复合命令，前缀没有代表性
+    fun prefix_compoundSegmentsJoined_cdIgnored() {
+        // 复合命令按段拼前缀，cd 段不计（换目录不重弹），段序列变了才重弹
+        assertEquals(
+            "python3 + grep",
+            ApprovalPolicy.commandPrefix("sh", "cd /x && python3 a.py | grep err"),
+        )
+        assertEquals(
+            "python3 + grep",
+            ApprovalPolicy.commandPrefix("sh", "cd /other && python3 b.py | grep warn"),
+        )
+        assertEquals("echo", ApprovalPolicy.commandPrefix("sh", "echo x > /data/x"))
+        // 未知命令默认走前缀档，不默认逐字
+        assertEquals("somecmd + othercmd", ApprovalPolicy.commandPrefix("sh", "somecmd a; othercmd b"))
+    }
+
+    @Test
+    fun prefix_nullOnlyForTrulyDestructive() {
+        // 真破坏性不给前缀，只能单条记
+        assertNull(ApprovalPolicy.commandPrefix("sh", "rm -rf /"))
         assertNull(ApprovalPolicy.commandPrefix("sh", "npm install && rm -rf ~"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "cat a | sh"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "echo x > /data/x"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "cmd1; cmd2"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "`rm -rf /`"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "\$(whoami)"))
-        // 第一个词本身危险：不给前缀授权，退回整工具级确认
-        assertNull(ApprovalPolicy.commandPrefix("sh", "rm -rf /data/x"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "pm uninstall com.x"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "su -c id"))
-        assertNull(ApprovalPolicy.commandPrefix("sh", "dd if=/dev/zero of=/data/x"))
-        // 非 sh 工具、空命令
+        assertNull(ApprovalPolicy.commandPrefix("sh", "reboot"))
+        assertNull(ApprovalPolicy.commandPrefix("sh", "mkfs.ext4 /dev/block/sda"))
+        // 普通高危给前缀：卸载普通应用、删普通目录、写设置
+        assertEquals("pm uninstall", ApprovalPolicy.commandPrefix("sh", "pm uninstall com.x"))
+        assertEquals("rm", ApprovalPolicy.commandPrefix("sh", "rm -rf /data/x"))
+        assertEquals("settings put", ApprovalPolicy.commandPrefix("sh", "settings put system x 1"))
+        // 非命令类工具、空命令
         assertNull(ApprovalPolicy.commandPrefix("write", "npm install"))
         assertNull(ApprovalPolicy.commandPrefix("sh", "   "))
+    }
+
+    @Test
+    fun normalize_whitespaceAndOperators_unifyQuotedKept() {
+        assertEquals(
+            ApprovalPolicy.normalizeCommand("cd /x && python3 a.py"),
+            ApprovalPolicy.normalizeCommand("  cd   /x&&  python3   a.py ; "),
+        )
+        // 换行是命令分隔不是空白：echo 一行与 echo 换行 rm 绝不能同 key
+        assertTrue(
+            ApprovalPolicy.normalizeCommand("echo rm -rf /") !=
+                ApprovalPolicy.normalizeCommand("echo\nrm -rf /")
+        )
+        assertEquals(
+            ApprovalPolicy.normalizeCommand("echo hi ; ls"),
+            ApprovalPolicy.normalizeCommand("echo hi\nls"),
+        )
+        assertEquals("echo hi > /tmp/x", ApprovalPolicy.normalizeCommand("echo hi>/tmp/x"))
+        // 引号内空白是内容，不能规范化掉
+        assertTrue(
+            ApprovalPolicy.normalizeCommand("echo \"a  b\"") !=
+                ApprovalPolicy.normalizeCommand("echo \"a b\"")
+        )
+    }
+
+    @Test
+    fun legacyPrefixAndFullGrants_stillMatch() {
+        // 旧两词前缀记录（ls -l）升级后继续生效
+        val legacyPk = ApprovalPolicy.prefixKey("sh", Risk.MEDIUM, "ls -l")
+        assertFalse(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.MEDIUM, 0, setOf(legacyPk), noSession,
+                commandPrefix = ApprovalPolicy.commandPrefix("sh", "ls -l /sdcard"),
+                legacyCommandPrefix = ApprovalPolicy.legacyCommandPrefix("sh", "ls -l /sdcard"),
+            )
+        )
+        // 旧逐字记录（trim 原文哈希）继续生效，且空白差异的新写法也命中规范化 key
+        val cmd = "cd /x && python3 -c \"import json\""
+        val legacyFk = ApprovalPolicy.legacyFullKey("sh", Risk.MEDIUM, cmd)
+        assertFalse(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.MEDIUM, 0, setOf(legacyFk), noSession, fullCommand = cmd,
+            )
+        )
+        val normalizedFk = ApprovalPolicy.fullKey("sh", Risk.HIGH, "rm  -rf   /")
+        assertFalse(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.HIGH, 0, setOf(normalizedFk), noSession,
+                fullCommand = "rm -rf /",
+            )
+        )
     }
 
     @Test
@@ -179,12 +247,23 @@ class ApprovalPolicyTest {
     fun highRiskSh_neverGetsToolLevelGrant() {
         // 高危 shell 一旦拿到 sh#HIGH 裸 key，之后所有 root 命令都静默执行
         assertFalse(ApprovalPolicy.allowToolLevelGrant("sh", Risk.HIGH))
-        // 其它工具照旧（它们没有「用参数传命令」这个逃逸面）
-        assertTrue(ApprovalPolicy.allowToolLevelGrant("build_apk", Risk.HIGH))
-        assertTrue(ApprovalPolicy.allowToolLevelGrant("ui_action", Risk.HIGH))
-        // sh 的非高危用法也不受影响
-        assertTrue(ApprovalPolicy.allowToolLevelGrant("sh", Risk.MEDIUM))
-        assertTrue(ApprovalPolicy.allowToolLevelGrant("sh", Risk.LOW))
+        // 已收窄到类别授权的工具整工具不给（旧 ui_action#HIGH 记录随之失效）
+        assertFalse(ApprovalPolicy.allowToolLevelGrant("build_apk", Risk.HIGH))
+        assertFalse(ApprovalPolicy.allowToolLevelGrant("ui_action", Risk.HIGH))
+        // 未收窄的工具照旧
+        assertTrue(ApprovalPolicy.allowToolLevelGrant("some_tool", Risk.HIGH))
+        // 命令类工具全风险禁整工具：bg#MEDIUM/sh#MEDIUM 裸 key 是活口
+        assertFalse(ApprovalPolicy.allowToolLevelGrant("sh", Risk.MEDIUM))
+        assertFalse(ApprovalPolicy.allowToolLevelGrant("bg", Risk.MEDIUM))
+        assertFalse(ApprovalPolicy.allowToolLevelGrant("sys_ctl", Risk.MEDIUM))
+        // 旧裸记录不放行且列表标注失效
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "bg", Risk.MEDIUM, 0,
+                setOf(ApprovalPolicy.key("bg", Risk.MEDIUM)), noSession,
+            )
+        )
+        assertTrue(ApprovalPolicy.describeKey("bg#MEDIUM").contains("已失效"))
     }
 
     @Test
@@ -199,9 +278,9 @@ class ApprovalPolicyTest {
             "历史遗留的 sh#HIGH 白名单必须不再放行高危 shell",
             ApprovalPolicy.needApproval("sh", Risk.HIGH, 0, legacy, noSession)
         )
-        // 别的工具的旧白名单条目不受影响
-        val other = setOf(ApprovalPolicy.key("build_apk", Risk.HIGH))
-        assertFalse(ApprovalPolicy.needApproval("build_apk", Risk.HIGH, 0, other, noSession))
+        // 未收窄工具的旧白名单条目不受影响
+        val other = setOf(ApprovalPolicy.key("some_tool", Risk.HIGH))
+        assertFalse(ApprovalPolicy.needApproval("some_tool", Risk.HIGH, 0, other, noSession))
     }
 
     @Test
@@ -247,8 +326,8 @@ class ApprovalPolicyTest {
                 commandPrefix = null, fullCommand = cmd,
             )
         )
-        // 改一个字符就要重新问（粒度就是这么窄）
-        val modified = cmd.replace("python3", "python3 ")
+        // 改参数就要重新问；纯空白差异经规范化后视为同一条
+        val modified = cmd.replace("import json", "import os")
         assertTrue(
             ApprovalPolicy.needApproval(
                 "sh", Risk.HIGH, 0, allowed, noSession,
@@ -343,6 +422,284 @@ class ApprovalPolicyTest {
                 "sh", Risk.HIGH, 0, setOf(pk), noSession,
                 commandPrefix = "npm install", fullCommand = null,
             )
+        )
+    }
+
+    @Test
+    fun prefix_hardeningBypassSamples() {
+        // 单 & 后台夹带：后半段计入前缀
+        assertEquals("ls + grep", ApprovalPolicy.commandPrefix("sh", "ls & grep x f"))
+        // 命令替换内层计入
+        assertEquals("echo + date", ApprovalPolicy.commandPrefix("sh", "echo \$(date)"))
+        assertEquals("echo + cat", ApprovalPolicy.commandPrefix("sh", "echo `cat /etc/hosts`"))
+        // sudo 不剥：与裸命令不同授权
+        assertEquals("sudo + rm", ApprovalPolicy.commandPrefix("sh", "sudo rm /tmp/x"))
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "sudo rm /tmp/x") !=
+                ApprovalPolicy.commandPrefix("sh", "rm /tmp/x")
+        )
+        // 路径型命令头不与裸名同授权
+        assertEquals(
+            "/data/local/tmp/evil/ls",
+            ApprovalPolicy.commandPrefix("sh", "/data/local/tmp/evil/ls -la"),
+        )
+        // 全局参数跳过取子命令
+        assertEquals("git push", ApprovalPolicy.commandPrefix("sh", "git -C /repo push origin main"))
+        assertEquals("adb shell", ApprovalPolicy.commandPrefix("sh", "adb -s emulator-5554 shell ls"))
+        assertEquals("pm uninstall", ApprovalPolicy.commandPrefix("sh", "pm --user 0 uninstall com.x"))
+        // 执行器带内层，不给一词前缀
+        assertEquals("xargs + rm", ApprovalPolicy.commandPrefix("sh", "xargs rm -f"))
+        assertEquals("find-exec + rm", ApprovalPolicy.commandPrefix("sh", "find . -exec rm {} ;"))
+        assertEquals("find-delete", ApprovalPolicy.commandPrefix("sh", "find /tmp/x -delete"))
+        assertEquals("sh build.sh", ApprovalPolicy.commandPrefix("sh", "sh build.sh release"))
+        assertEquals("su -c + ls", ApprovalPolicy.commandPrefix("sh", "su -c ls"))
+        // 环境赋值计入
+        assertEquals(
+            "env:LD_PRELOAD + ls",
+            ApprovalPolicy.commandPrefix("sh", "LD_PRELOAD=/tmp/evil.so ls"),
+        )
+        // 重定向写系统路径是真破坏性，不给前缀
+        assertNull(ApprovalPolicy.commandPrefix("sh", "cat x > /system/etc/hosts"))
+    }
+
+    @Test
+    fun destructive_legacyPrefixDoesNotPass() {
+        // 旧版 HIGH 前缀记录（chmod -R）不能放行真破坏性命令
+        val legacyPk = ApprovalPolicy.prefixKey("sh", Risk.HIGH, "chmod -R")
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.HIGH, 0, setOf(legacyPk), noSession,
+                commandPrefix = null,
+                fullCommand = "chmod -R 777 /system",
+                legacyCommandPrefix = "chmod -R",
+            )
+        )
+        // 非命令工具借 command 字段的单条记录不生效
+        val fk = ApprovalPolicy.fullKey("build_apk", Risk.HIGH, "x")
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "build_apk", Risk.HIGH, 0, setOf(fk), noSession, fullCommand = "x",
+            )
+        )
+    }
+
+    @Test
+    fun prefix_keywordWrapperAndDumpsysGranularity() {
+        assertEquals(
+            "sudo(-u root) + rm",
+            ApprovalPolicy.commandPrefix("sh", "sudo -u root rm /tmp/x"),
+        )
+        assertEquals(
+            "env(-u FOO) + ls",
+            ApprovalPolicy.commandPrefix("sh", "env -u FOO ls"),
+        )
+        assertEquals(
+            "xargs + rm",
+            ApprovalPolicy.commandPrefix("sh", "xargs -I {} rm {}"),
+        )
+        assertEquals(
+            "sh -c + ls",
+            ApprovalPolicy.commandPrefix("sh", "sh -lc ls"),
+        )
+        assertEquals("time + ls", ApprovalPolicy.commandPrefix("sh", "time ls"))
+        assertEquals("setsid + ls", ApprovalPolicy.commandPrefix("sh", "setsid ls"))
+        assertEquals(
+            "diff + ls",
+            ApprovalPolicy.commandPrefix("sh", "diff <(ls) x"),
+        )
+        // dumpsys 服务+子命令粒度：battery 授权不放行 deviceidle 写操作
+        assertEquals(
+            "dumpsys battery",
+            ApprovalPolicy.commandPrefix("sh", "dumpsys battery"),
+        )
+        assertEquals(
+            "dumpsys deviceidle whitelist",
+            ApprovalPolicy.commandPrefix("sh", "dumpsys deviceidle whitelist +com.x"),
+        )
+        assertEquals(
+            "dumpsys batterystats --reset",
+            ApprovalPolicy.commandPrefix("sh", "dumpsys batterystats --reset"),
+        )
+        // 关键字段：then 段内层计入，fi 段不计
+        assertEquals(
+            "if + true + then + ls",
+            ApprovalPolicy.commandPrefix("sh", "if true; then ls; fi"),
+        )
+    }
+
+    @Test
+    fun normalize_commentAndHeredoc() {
+        // 改注释不换 key；heredoc 正文不同换 key、正文换行不作分隔
+        assertEquals(
+            ApprovalPolicy.normalizeCommand("echo hi # one"),
+            ApprovalPolicy.normalizeCommand("echo hi # two"),
+        )
+        assertTrue(
+            ApprovalPolicy.normalizeCommand("cat <<EOF\na\nEOF") !=
+                ApprovalPolicy.normalizeCommand("cat <<EOF\nb\nEOF")
+        )
+        assertTrue(
+            ApprovalPolicy.normalizeCommand("echo \"a\\\" ; ls\"") !=
+                ApprovalPolicy.normalizeCommand("echo \"a\\\" ; rm\"")
+        )
+    }
+
+    @Test
+    fun sysCtlShadowField_changesGrant() {
+        // cmd 前缀批过之后，verify_cmd 换命令不能借道
+        val (approvedPrefix, _) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1", "", root = true,
+        )
+        val (shadowPrefix, shadowFull) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1", "pm uninstall com.example", root = true,
+        )
+        val pk = ApprovalPolicy.prefixKey("sys_ctl", Risk.HIGH, approvedPrefix!!)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sys_ctl", Risk.HIGH, 0, setOf(pk), noSession,
+                commandPrefix = shadowPrefix,
+                fullCommand = shadowFull,
+            )
+        )
+        // cmd 未闭合 heredoc 吞不掉 verify：verify 破坏性时无前缀
+        val (heredocPrefix, _) = ApprovalPolicy.sysCtlGrant(
+            "cat <<EOF\nhi", "reboot", root = true,
+        )
+        assertNull(heredocPrefix)
+        // 路径型包装头内层计入，不一词碰撞
+        assertEquals(
+            "/usr/bin/sudo + ls",
+            ApprovalPolicy.commandPrefix("sh", "/usr/bin/sudo ls"),
+        )
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "/usr/bin/sudo ls") !=
+                ApprovalPolicy.commandPrefix("sh", "/usr/bin/sudo pm uninstall com.x")
+        )
+        // 段头重定向剥掉看内层
+        assertEquals(
+            "ls",
+            ApprovalPolicy.commandPrefix("sh", ">/tmp/x ls"),
+        )
+    }
+
+    @Test
+    fun sysCtlCommentSwallow_cannotSwapVerify() {
+        // cmd 以注释结尾时，verify 不能被注释吞掉进同一单条键：
+        // 批过 verify=settings get，换 verify=rm -rf / 必须重新问。
+        val (_, approvedFull) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1 #", "settings get system x", root = true,
+        )
+        val (shadowPrefix, shadowFull) = ApprovalPolicy.sysCtlGrant(
+            "settings put system x 1 #", "rm -rf /", root = true,
+        )
+        assertNull(shadowPrefix)
+        assertTrue(
+            ApprovalPolicy.normalizeCommand(approvedFull) !=
+                ApprovalPolicy.normalizeCommand(shadowFull)
+        )
+        val fk = ApprovalPolicy.fullKey("sys_ctl", Risk.HIGH, approvedFull)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sys_ctl", Risk.HIGH, 0, setOf(fk), noSession,
+                commandPrefix = shadowPrefix,
+                fullCommand = shadowFull,
+            )
+        )
+        // 未闭合引号/heredoc 同理吞不掉 verify
+        for (cmd in listOf("echo 'x", "cat <<EOF\nhi")) {
+            val (_, okFull) = ApprovalPolicy.sysCtlGrant(cmd, "settings get system x", root = true)
+            val (_, badFull) = ApprovalPolicy.sysCtlGrant(cmd, "rm -rf /", root = true)
+            assertTrue(
+                ApprovalPolicy.normalizeCommand(okFull) !=
+                    ApprovalPolicy.normalizeCommand(badFull)
+            )
+            assertTrue(
+                ApprovalPolicy.needApproval(
+                    "sys_ctl", Risk.HIGH, 0,
+                    setOf(ApprovalPolicy.fullKey("sys_ctl", Risk.HIGH, okFull)),
+                    noSession,
+                    fullCommand = badFull,
+                )
+            )
+        }
+    }
+
+    @Test
+    fun rootAndWorkdir_inGrantKey() {
+        // 批非 root 前缀，换 root 同前缀必须重新问；反之亦然
+        val plain = ApprovalPolicy.markedPrefix("ls", root = false)
+        val rooted = ApprovalPolicy.markedPrefix("ls", root = true)
+        assertEquals("ls", plain)
+        assertTrue(plain != rooted)
+        val pk = ApprovalPolicy.prefixKey("sh", Risk.MEDIUM, plain!!)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.MEDIUM, 0, setOf(pk), noSession,
+                commandPrefix = rooted,
+                fullCommand = ApprovalPolicy.markedCommand("ls", root = true),
+            )
+        )
+        assertFalse(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.MEDIUM, 0, setOf(pk), noSession,
+                commandPrefix = plain,
+                fullCommand = ApprovalPolicy.markedCommand("ls", root = false),
+            )
+        )
+        // 单条真破坏性：批非 root rm -rf /，换 root 不能借道
+        val plainFull = ApprovalPolicy.markedCommand("rm -rf /", root = false)
+        val rootFull = ApprovalPolicy.markedCommand("rm -rf /", root = true)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.HIGH, 0,
+                setOf(ApprovalPolicy.fullKey("sh", Risk.HIGH, plainFull)),
+                noSession,
+                fullCommand = rootFull,
+            )
+        )
+        // workdir 进键：换目录前缀不同
+        assertTrue(
+            ApprovalPolicy.markedPrefix("rm", root = false, workdir = "/data/a") !=
+                ApprovalPolicy.markedPrefix("rm", root = false, workdir = "/data/b")
+        )
+        assertEquals(
+            "rm",
+            ApprovalPolicy.markedPrefix("rm", root = false, workdir = ""),
+        )
+        // 标记不可伪造：非 root 命令自带同名 env 前缀，
+        // 其前缀/单条键与真 root 标记形必须不同
+        val forgedPrefix = ApprovalPolicy.markedPrefix(
+            ApprovalPolicy.commandPrefix("sh", "JISHU_ROOT=1 rm x"),
+            root = false,
+        )
+        val trueRootPrefix = ApprovalPolicy.markedPrefix(
+            ApprovalPolicy.commandPrefix("sh", "rm x"),
+            root = true,
+        )
+        assertTrue(forgedPrefix != trueRootPrefix)
+        val forgedFull = ApprovalPolicy.markedCommand("JISHU_ROOT=1 rm -rf /", root = false)
+        assertTrue(
+            ApprovalPolicy.needApproval(
+                "sh", Risk.HIGH, 0,
+                setOf(ApprovalPolicy.fullKey("sh", Risk.HIGH, forgedFull)),
+                noSession,
+                fullCommand = rootFull,
+            )
+        )
+        // 空命令不产生标记形单条键
+        assertEquals("", ApprovalPolicy.markedCommand("", root = true, workdir = "/data/a"))
+        // 提权包装头的前缀身份区分：批普通形不能放行提权形
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "setpriv ls") !=
+                ApprovalPolicy.commandPrefix("sh", "setpriv --reuid=0 ls")
+        )
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "unshare ls") !=
+                ApprovalPolicy.commandPrefix("sh", "unshare -r ls")
+        )
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "sg users -c ls") !=
+                ApprovalPolicy.commandPrefix("sh", "sg root -c ls")
         )
     }
 }

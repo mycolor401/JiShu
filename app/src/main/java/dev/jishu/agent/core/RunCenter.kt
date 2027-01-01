@@ -34,6 +34,15 @@ data class ApprovalSnap(
     val sessionTitle: String,
     val remainSec: Int,
     val canAlways: Boolean,
+    /** 完整参数（与弹窗同口径，中枢卡展开看全文） */
+    val fullArgs: String = "",
+    val fullArgsTotal: Int = 0,
+    /** 摘要行（已格式化「标签：值」） */
+    val facts: List<String> = emptyList(),
+    /** 「总是允许」实际放开的范围 */
+    val grantLabel: String? = null,
+    val isHead: Boolean = false,
+    val paused: Boolean = false,
 )
 
 data class AskSnap(
@@ -109,6 +118,13 @@ data class RunCard(
     val stopped: Boolean = false,
     val canAlways: Boolean = false,
     val token: Long = 0L,
+    /** 审批卡专用：完整参数 / 摘要行 / 授权范围 / 排队与暂停状态 */
+    val detail: String = "",
+    val detailTotal: Int = 0,
+    val facts: List<String> = emptyList(),
+    val grantLabel: String? = null,
+    val queued: Boolean = false,
+    val paused: Boolean = false,
     val durationMs: Long = 0L,
 )
 
@@ -150,6 +166,12 @@ object RunCenter {
                     remainSec = a.remainSec,
                     canAlways = a.canAlways,
                     token = a.token,
+                    detail = a.fullArgs,
+                    detailTotal = a.fullArgsTotal,
+                    facts = a.facts,
+                    grantLabel = a.grantLabel,
+                    queued = !a.isHead,
+                    paused = a.paused,
                 )
             )
         }

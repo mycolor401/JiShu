@@ -14,8 +14,9 @@ import org.json.JSONObject
  * 与 CodeForge / Termux 无关：proot 二进制随 APK 内置，rootfs 常驻 /data/local/tmp，
  * 全程离线，构建速度取决于 SoC（8 核机型约 4 分钟出 debug 包）。
  *
- * 风险设为 HIGH：Gradle 会执行工程内的 build.gradle 脚本，等价于任意代码执行，
- * 必须走人工审批。
+ * 风险恒 HIGH（见 ToolRiskPolicy.buildApkRisk）：没有只读 action，任何 Gradle
+ * 任务都会求值工程脚本，等价于容器内任意代码执行。授权粒度按项目目录收窄，
+ * 不再给整工具永久放行。
  */
 class BuildTool(
     private val nativeLibDir: String,

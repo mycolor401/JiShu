@@ -7,10 +7,9 @@ package dev.jishu.agent.core
  * 最后才查白名单 —— 这样「总是允许」只对同风险等级生效，
  * 不会因为一次 LOW 的放行连带放开同名工具的 HIGH 用法。
  *
- * 1429 起白名单多一档粒度：**命令前缀**。
- * 之前点「总是允许」只能放行整个 `sh#HIGH`，放行一次 `npm install` 就等于
- * 放开任意 shell 命令 —— 要么每次重复点确认，要么一次放开整个 shell，都不合理。
- * 现在可以为单条命令前缀（如 `npm install`）单独授权，其它命令照旧要确认。
+ * 授权粒度从窄到宽：单条命令（规范化匹配，仅真破坏性）→ 命令前缀 →
+ * 类别 scope → 工具级。默认档是前缀/类别：同一意图改参数不再重弹；
+ * 真破坏性那一小撮（CommandRiskPolicy.isTrulyDestructive）才配单条记。
  */
 object ApprovalPolicy {
 
@@ -22,18 +21,124 @@ object ApprovalPolicy {
         "${key(toolName, risk)}#cmd:$prefix"
 
     /**
-     * 整条命令的白名单 key：工具名 + 风险等级 + **命令原文的哈希**。
+     * 类别授权的 key：工具名 + 风险等级 + 类别 scope（见 ToolRiskPolicy.grantScope）。
+     * scope 里不放明文路径（build 项目目录先哈希）。
+     */
+    fun scopeKey(toolName: String, risk: Risk, scope: String): String =
+        "${key(toolName, risk)}#scope:$scope"
+
+    /**
+     * 整条命令的白名单 key：工具名 + 风险等级 + **规范化后命令的哈希**。
      *
-     * 给「取不到命令前缀」的那类命令用（复合命令 `cd x && python3 -c "..."`、
-     * 带管道重定向的、首词是 rm/su 等危险命令的）。
+     * 只给真破坏性命令用（见 CommandRiskPolicy.isTrulyDestructive）：
+     * 那一小撮不给前缀/类别授权，只能记这一条。但匹配不再逐字：
+     * 先 [normalizeCommand]（空白/换行/运算符两侧空格规范化）再哈希，
+     * 改个空格不再重弹；换行是分隔符不算空白，改参数/目标仍然是另一条。
      *
-     * 口径是**逐字相同才命中**：用户点一次「总是允许这条命令」，只放开这一条原文；
-     * 改一个字符就重新问。这是粒度上唯一安全的中间档 ——
-     * 退到工具级（`sh#HIGH`）等于永久放开所有 root 命令（1432 修掉的旧漏洞），
-     * 而完全不给授权就是用户现在踩的坑：几十次同样的弹窗只能一次一次点。
+     * 旧记录兼容：旧版哈希是「trim 后原文」的哈希，[needApproval] 会同时
+     * 查新规范化 key 与旧 key（[legacyFullKey]），已给的授权不会失效重弹。
      */
     fun fullKey(toolName: String, risk: Risk, command: String): String =
+        "${key(toolName, risk)}#full:${commandHash(normalizeCommand(command))}"
+
+    /** 旧版逐字 key（trim 后原文哈希），仅用于兼容已存的授权记录。 */
+    fun legacyFullKey(toolName: String, risk: Risk, command: String): String =
         "${key(toolName, risk)}#full:${commandHash(command)}"
+
+    /**
+     * 命令规范化：引号外连续空白压成单个空格、**换行规范化为分隔符 ` ; `**
+     * （换行是命令分隔不是空白：`echo rm -rf /` 与 `echo\nrm -rf /` 绝不能同 key）、运算符
+     * （&& || ; | > >> <）两侧统一加空格、去掉尾部分号与首尾空白。
+     * 引号内原文不动——`echo "a  b"` 与 `echo "a b"` 是两条不同命令，
+     * 不能因为规范化就互相命中。
+     */
+    fun normalizeCommand(command: String): String {
+        // 注释不是命令内容：改注释不重弹；heredoc 正文是数据内容，
+        // 以哈希附在末尾区分（正文不同 = 不同命令），正文换行不作分隔符。
+        val bodies = ArrayList<String>()
+        val stripped = CommandRiskPolicy.stripNonExecutable(command, bodies)
+        val sb = StringBuilder()
+        var quote: Char? = null
+        var pendingSpace = false
+        var i = 0
+        fun space() {
+            if (sb.isNotEmpty() && !sb.endsWith(' ')) sb.append(' ')
+            pendingSpace = false
+        }
+        while (i < stripped.length) {
+            val c = stripped[i]
+            when {
+                quote == '\'' -> {
+                    sb.append(c)
+                    if (c == '\'') quote = null
+                    i++
+                }
+                quote == '"' -> {
+                    // 双引号内反斜杠只转义 $ ` " \ 换行：\" 不闭合引号，
+                    // \\ 之后的 " 才闭合——旧实现只看前一字符会判反
+                    if (c == '\\' && i + 1 < stripped.length &&
+                        stripped[i + 1] in "$`\"\\\n"
+                    ) {
+                        sb.append(c).append(stripped[i + 1]); i += 2
+                    } else {
+                        sb.append(c)
+                        if (c == '"') quote = null
+                        i++
+                    }
+                }
+                c == '\\' && i + 1 < stripped.length -> {
+                    if (pendingSpace) space()
+                    sb.append(c).append(stripped[i + 1]); i += 2
+                }
+                c == '\'' || c == '"' -> {
+                    if (pendingSpace) space()
+                    quote = c
+                    sb.append(c)
+                    i++
+                }
+                c == '\n' || c == '\r' -> {
+                    // 换行 = 命令分隔符，与分号同权；连续换行只留一个
+                    if (sb.isNotEmpty() && !sb.toString().trimEnd().endsWith(";")) {
+                        space(); sb.append(";")
+                    }
+                    pendingSpace = true
+                    i++
+                }
+                c.isWhitespace() -> {
+                    pendingSpace = true
+                    i++
+                }
+                c == '&' && stripped.getOrNull(i + 1) == '&' -> {
+                    space(); sb.append("&&"); pendingSpace = true; i += 2
+                }
+                c == '|' && stripped.getOrNull(i + 1) == '|' -> {
+                    space(); sb.append("||"); pendingSpace = true; i += 2
+                }
+                c == ';' || c == '|' -> {
+                    space(); sb.append(c); pendingSpace = true; i++
+                }
+                c == '>' || c == '<' -> {
+                    space()
+                    sb.append(c)
+                    if (stripped.getOrNull(i + 1) == c) {
+                        sb.append(c); i++
+                    }
+                    pendingSpace = true
+                    i++
+                }
+                else -> {
+                    if (pendingSpace) space()
+                    sb.append(c)
+                    i++
+                }
+            }
+        }
+        var result = sb.toString().trim().removeSuffix(";").trim()
+        if (bodies.isNotEmpty()) {
+            result += " <<heredoc:" + bodies.joinToString(",") { "${it.length}:${commandHash(it)}" }
+        }
+        return result
+    }
 
     /**
      * 把白名单 key 翻成人类可读的一行（设置页「已授权」列表用）。
@@ -60,10 +165,20 @@ object ApprovalPolicy {
         }
         return when {
             tail.startsWith("cmd:") ->
-                "$tool · $riskLabel · 命令前缀「${tail.removePrefix("cmd:")}」"
+                "$tool · $riskLabel · 命令前缀「${tail.removePrefix("cmd:").replace("\u0000", "")}」"
             tail.startsWith("full:") ->
-                "$tool · $riskLabel · 逐字命令 ${tail.removePrefix("full:").take(8)}…"
-            else -> "$tool · $riskLabel · 整个工具"
+                "$tool · $riskLabel · 单条命令（规范化匹配）指纹 ${tail.removePrefix("full:").take(8)}…"
+            tail.startsWith("scope:") ->
+                "$tool · $riskLabel · " +
+                    ToolRiskPolicy.scopeLabel(tool, tail.removePrefix("scope:"))
+            else -> {
+                // 旧版整工具授权里有一批已被收窄失效（ui_action/git_remote/
+                // vdisplay/build_apk 的整工具 key、命令类工具的 HIGH 裸 key）：
+                // 列表里要明说已失效，用户才知道可以删，而不是以为还生效。
+                val riskEnum = runCatching { Risk.valueOf(risk) }.getOrNull()
+                val dead = riskEnum != null && !allowToolLevelGrant(tool, riskEnum)
+                "$tool · $riskLabel · 整个工具" + if (dead) "（旧版授权，已失效，可删除）" else ""
+            }
         }
     }
 
@@ -78,48 +193,278 @@ object ApprovalPolicy {
     }
 
     /**
-     * 从 shell 命令里取出「可授权的命令前缀」；取不到（或不适合按前缀授权）返回 null。
+     * 从 shell 命令里取出「可授权的命令前缀」；真破坏性命令返回 null（只能单条记）。
      *
-     * 保守规则（任一命中就返回 null，退回工具级授权）：
-     *  - 不是 sh 工具；
-     *  - 命令含 shell 元字符（; | & > < ` $ ( ) 换行）—— 前两个词不能代表整条命令，
-     *    例如 `npm install && rm -rf ~` 授权前缀等于把后半条也放过去了；
-     *  - 第一个词命中危险命令（rm / dd / mkfs / pm / settings / reboot / su …）。
+     * 新口径（默认档）：同一意图改参数/路径/文件名不再重弹。
+     *  - 适用工具扩到全部命令类：sh / bg / sys_ctl（旧版只有 sh，
+     *    sys_ctl/bg 永远只能逐字记）；
+     *  - 复合命令按段取前缀再拼：`cd /x && python3 a.py | grep err`
+     *    → `python3 + grep`（cd 段不计，换目录不重弹；段序列变了才重弹）；
+     *  - 子命令型工具取两词（npm install / git push / pm uninstall /
+     *    settings put），其余取命令头一词（python3 a.py 与 python3 b.py 同前缀）；
+     *  - 未知命令同样走前缀档，不默认逐字；
+     *  - 唯一例外：真破坏性命令（rm -rf /、mkfs、reboot、改 /system…）
+     *    返回 null，退回单条规范化授权，每条都要用户点头。
      *
-     * 其余情况取「第一行的前两个词」：`npm install -g foo` → `npm install`；
-     * 单词语句取该词：`ls` → `ls`。
+     * 旧前缀记录兼容见 [legacyCommandPrefix]。
      */
     fun commandPrefix(toolName: String, command: String): String? {
-        if (toolName != "sh") return null
+        if (toolName !in COMMAND_TOOLS) return null
         val cmd = command.trim()
         if (cmd.isEmpty()) return null
-        // 含元字符 = 复合命令，前缀没有代表性
-        if (cmd.any { it in ";|&><`$()\n" }) return null
-        val tokens = cmd.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return null
-        if (tokens[0].lowercase() in DANGEROUS_HEADS) return null
-        val two = tokens.take(2).joinToString(" ").lowercase()
-        if (two in DANGEROUS_PAIRS) return null
-        return tokens.take(2).joinToString(" ")
+        if (CommandRiskPolicy.isTrulyDestructive(cmd)) return null
+        // 命令替换内层命令的前缀一并计入：echo $(date) 与 echo $(cat x) 不同授权
+        val allSegments = CommandRiskPolicy.shellSegments(cmd) +
+            CommandRiskPolicy.substitutions(cmd)
+                .flatMap { CommandRiskPolicy.shellSegments(it, alreadyStripped = true) }
+        val segments = allSegments
+            .map { segmentPrefix(it) }
+            .filter { it.isNotEmpty() }
+        // cd 段不计入前缀：工作目录是参数不是意图；但整条只有 cd 时保留
+        val meaningful = segments.filter { it != "cd" }
+        val use = meaningful.ifEmpty { segments }
+        if (use.isEmpty()) return null
+        return use.joinToString(" + ")
     }
 
     /**
-     * 第一个词命中这些就不给前缀授权：这些命令本身（不看参数）就足以造成不可逆后果。
-     * 只收「怎么用都危险」的：rm/dd/mkfs/su/reboot/wipe/flash 之类。
-     * 刻意不收 pm / settings / chmod —— 它们的危险用法和只读用法靠第二个词就能区分
-     * （pm list vs pm uninstall、settings get vs settings put），
-     * 收进来会让「pm list」这类只读命令也被迫整工具授权，白丢粒度。
+     * sh/bg 的 root 字段进授权键：批非 root 前缀不能静默放行同前缀
+     * root 执行，批非 root 单条（真破坏性）也不能换 root 执行。
+     * 非 root 不加标记，旧授权继续生效；root 加标记与旧记录隔离，
+     * 旧记录（不分 root）只剩非 root 能命中。
+     * workdir 同理：显式工作目录按哈希进键，换目录重新问；
+     * 未指定（默认目录）不加标记。
+     *
+     * 标记带 \u0000 且先剥掉输入里的 \u0000：纯文本标记可伪造——
+     * 非 root 命令 `JISHU_ROOT=1 rm x` 的前缀与 root `rm x` 的标记形
+     * 同形，批前者等于批后者。\u0000 进不了真命令（execve 截断），
+     * 剥掉输入侧的之后只有真标记能带它，撞键不可能。
      */
-    private val DANGEROUS_HEADS = setOf(
+    fun markedPrefix(prefix: String?, root: Boolean, workdir: String = ""): String? {
+        if (prefix == null) return null
+        val clean = prefix.replace("\u0000", "")
+        val marks = ArrayList<String>()
+        if (root) marks += "env:JISHU_ROOT\u0000"
+        val wd = workdir.trim()
+        if (wd.isNotEmpty()) marks += "wd:${commandHash(wd)}\u0000"
+        return if (marks.isEmpty()) clean else marks.joinToString(" + ") + " + " + clean
+    }
+
+    /** 单条命令的 root/workdir 标记形（与 [markedPrefix] 同口径）。 */
+    fun markedCommand(command: String, root: Boolean, workdir: String = ""): String {
+        val clean = command.replace("\u0000", "")
+        if (clean.isBlank()) return clean
+        val marks = ArrayList<String>()
+        if (root) marks += "JISHU_ROOT=1\u0000"
+        val wd = workdir.trim()
+        if (wd.isNotEmpty()) marks += "JISHU_WD=${commandHash(wd)}\u0000"
+        return if (marks.isEmpty()) clean else marks.joinToString(" ") + " " + clean
+    }
+
+    /**
+     * sys_ctl 授权粒度：cmd 与 verify_cmd **按字段分别**算前缀/破坏性再组合。
+     *
+     * 不能把两字段拼成一段文本再算：cmd 以未闭合 heredoc 或尾部续行结尾时，
+     * 拼在后面的 verify 行会被当正文/参数吞掉，影子字段借道复活。
+     * 任一字段真破坏性 → 前缀 null（只能单条记，单条键含两字段全文+root）。
+     * 返回 (前缀或 null, 单条匹配用的复合全文)。
+     */
+    fun sysCtlGrant(
+        cmd: String,
+        verifyCmd: String,
+        root: Boolean,
+    ): Pair<String?, String> {
+        // 字段自带 \u0000 先剥：分隔符只能由拼接处产生，
+        // 否则 cmd 里埋一个就能与另一组 (cmd, verify) 拼出同一单条键。
+        val cleanCmd = cmd.replace("\u0000", "")
+        val cleanVerify = verifyCmd.replace("\u0000", "")
+        val verify = cleanVerify.trim().ifBlank { ToolRiskPolicy.inferVerifyCmd(cleanCmd) }
+        val full = ToolRiskPolicy.sysCtlApprovalCommand(cleanCmd, cleanVerify, root)
+        val destructive = CommandRiskPolicy.isTrulyDestructive(cleanCmd) ||
+            (verify.isNotBlank() && CommandRiskPolicy.isTrulyDestructive(verify))
+        if (destructive) return null to full
+        val cmdPrefix = commandPrefix("sys_ctl", cleanCmd) ?: return null to full
+        val verifyPrefix = if (verify.isBlank()) {
+            "noverify"
+        } else {
+            commandPrefix("sys_ctl", verify) ?: return null to full
+        }
+        val rootMark = if (root) "env:JISHU_ROOT" else "env:JISHU_NOROOT"
+        return "$rootMark + $cmdPrefix + verify:$verifyPrefix" to full
+    }
+
+    /**
+     * 单段命令的前缀。
+     *
+     * 收窄规则（审查必修，防一词前缀夹带）：
+     *  - 环境赋值计入前缀（LD_PRELOAD=x ls 与 ls 不同授权）；
+     *  - sudo 不剥：sudo rm 与 rm 不同授权；
+     *  - 路径型命令头用全路径（/data/local/tmp/evil/ls 不命中 ls 的授权）；
+     *  - 通用执行器（sh/bash/eval/xargs/find/su/busybox…）不给一词前缀，
+     *    必须带内层命令（xargs + rm、find-exec + rm、sh + 脚本名），
+     *    内层识别不了返回空（退回单条授权）；
+     *  - 子命令型工具跳过全局参数取子命令（git -C path push → git push，
+     *    adb -s x shell → adb shell，pm --user 0 uninstall → pm uninstall），
+     *    取不到子命令时带首个 flag 区分（git --version ≠ git）。
+     * python3/rm 一词前缀是明示设计（改参数不重弹），保留。
+     */
+    private fun segmentPrefix(segment: String): String {
+        val tokens = CommandRiskPolicy.shellTokens(segment)
+        if (tokens.isEmpty()) return ""
+        var i = 0
+        val envNames = ArrayList<String>()
+        while (i < tokens.size && tokens[i].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) {
+            envNames += tokens[i].substringBefore('=')
+            i++
+        }
+        if (i >= tokens.size) return ""
+        val envPart = if (envNames.isEmpty()) "" else "env:${envNames.joinToString(",")} + "
+        return envPart + tokensPrefix(CommandRiskPolicy.stripLeadingRedirects(tokens.drop(i)))
+    }
+
+    private fun tokensPrefix(tokens: List<String>): String {
+        if (tokens.isEmpty()) return ""
+        val headToken = tokens[0]
+        val head = headToken.substringAfterLast('/').lowercase()
+        val rest = tokens.drop(1)
+        // 路径型包装头（/usr/bin/sudo、bin/sh -c）先 unwrap 再记内层，
+        // 不能一词全路径放行任意内层；非包装的路径命令全路径即身份
+        if (headToken.contains('/') &&
+            CommandRiskPolicy.unwrapHead(tokens) == null
+        ) return headToken
+        // 关键字/包装头与破坏性判定共用 unwrapHead 一份口径：
+        // sudo -u root rm、env -u FOO ls、xargs -I {} rm、sh -lc '…'、
+        // time/setsid/then/do 包裹的内层都计入前缀，包装身份也区分。
+        CommandRiskPolicy.unwrapHead(tokens)?.let { u ->
+            if (u.innerShell != null) {
+                val inner = (CommandRiskPolicy.shellSegments(u.innerShell) +
+                    CommandRiskPolicy.substitutions(u.innerShell)
+                        .flatMap {
+                            CommandRiskPolicy.shellSegments(it, alreadyStripped = true)
+                        })
+                    .map { segmentPrefix(it) }
+                    .filter { it.isNotEmpty() }
+                val label = if (headToken.contains('/')) {
+                    headToken + u.label.removePrefix(head)
+                } else {
+                    u.label
+                }
+                return if (inner.isEmpty()) "" else
+                    "$label + ${inner.joinToString(" + ")}"
+            }
+            if (u.inner.isEmpty()) return ""
+            val innerPrefix = segmentPrefix(u.inner.joinToString(" "))
+            val label = if (headToken.contains('/')) {
+                headToken + u.label.removePrefix(head)
+            } else {
+                u.label
+            }
+            return if (innerPrefix.isEmpty()) "" else "$label + $innerPrefix"
+        }
+        return when (head) {
+            "su" -> {
+                // su / su root：切用户本身即意图，按目标用户区分
+                "su ${rest.firstOrNull { !it.startsWith("-") } ?: "root"}"
+            }
+            "sh", "bash", "zsh", "mksh", "ash", "dash", "ksh" -> {
+                // sh script.sh：脚本名即身份，换脚本重新问
+                val script = rest.firstOrNull { !it.startsWith("-") }
+                if (script == null) "" else "$head $script"
+            }
+            "find" -> {
+                val lower = rest.map { it.lowercase() }
+                val eIdx = lower.indexOfFirst { it == "-exec" || it == "-execdir" }
+                when {
+                    eIdx >= 0 && eIdx + 1 < rest.size -> {
+                        val inner = rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" }
+                        if (inner.isEmpty()) "" else "find-exec + ${tokensPrefix(inner)}"
+                    }
+                    lower.contains("-delete") -> "find-delete"
+                    else -> "find"
+                }
+            }
+            "dumpsys" -> {
+                // dumpsys 按服务+子命令记：dumpsys battery 的授权不能放行
+                // dumpsys deviceidle whitelist +pkg 这类写操作。
+                // 第三词只收纯词子命令（activities/whitelist…）或写标志
+                // （--reset），包名/数值等参数不计入。
+                val svc = rest.firstOrNull { !it.startsWith("-") }?.lowercase()
+                if (svc == null) {
+                    val first = rest.firstOrNull()?.lowercase()
+                    if (first == null) "dumpsys" else "dumpsys $first"
+                } else {
+                    val after = rest.drop(rest.indexOfFirst { !it.startsWith("-") } + 1)
+                    val sub = after.firstOrNull()?.lowercase()
+                    val takeSub = sub != null &&
+                        (sub.matches(Regex("[a-z][a-z0-9_-]*")) ||
+                            sub.startsWith("--"))
+                    if (takeSub) "dumpsys $svc $sub" else "dumpsys $svc"
+                }
+            }
+            in SUBCOMMAND_HEADS -> {
+                val sub = subcommandOf(rest)
+                if (sub != null) {
+                    "$head $sub"
+                } else {
+                    // 没有子命令（如 git --version）：带首个参数区分，不能退化成裸 head
+                    val first = rest.firstOrNull()?.lowercase()
+                    if (first == null) head else "$head $first"
+                }
+            }
+            else -> head
+        }
+    }
+
+    /** 带值的全局参数：跳过时要连值一起跳（git -C path、adb -s serial、pm --user 0）。 */
+    private val VALUE_FLAGS = setOf(
+        "-C", "-c", "-s", "-H", "-P", "--user", "--prefix", "--git-dir",
+        "--work-tree", "--index-url", "--registry", "-t", "--target",
+    )
+
+    /** 跳过全局参数后取子命令；取不到返回 null。 */
+    private fun subcommandOf(rest: List<String>): String? {
+        var i = 0
+        while (i < rest.size) {
+            val t = rest[i]
+            when {
+                t in VALUE_FLAGS -> i += 2
+                t.startsWith("-") -> i++
+                else -> return t.lowercase().takeIf { !it.contains('/') }
+            }
+        }
+        return null
+    }
+
+    /** 第二个词是子命令、能代表意图的工具：前缀取两词，换子命令要重新问。 */
+    private val SUBCOMMAND_HEADS = setOf(
+        "npm", "pnpm", "yarn", "pip", "pip3", "git", "cargo", "go", "gradle",
+        "pm", "settings", "am", "cmd", "svc", "apt", "apt-get", "dnf", "brew",
+        "docker", "kubectl", "adb", "fastboot",
+    )
+
+    /**
+     * 旧版前缀算法（单条无元字符、前两词、危险词开头不给），仅用于匹配
+     * 已存的旧前缀授权记录，避免升级后用户已给的授权失效重弹一遍。
+     */
+    fun legacyCommandPrefix(toolName: String, command: String): String? {
+        if (toolName != "sh") return null
+        val cmd = command.trim()
+        if (cmd.isEmpty()) return null
+        if (cmd.any { it in ";|&><`$()\n" }) return null
+        val tokens = cmd.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        if (tokens[0].lowercase() in LEGACY_DANGEROUS_HEADS) return null
+        val two = tokens.take(2).joinToString(" ").lowercase()
+        if (two in LEGACY_DANGEROUS_PAIRS) return null
+        return tokens.take(2).joinToString(" ")
+    }
+
+    private val LEGACY_DANGEROUS_HEADS = setOf(
         "rm", "dd", "mkfs", "su", "sudo", "reboot", "shutdown",
         "wipe", "fastboot", "flash",
     )
 
-    /**
-     * 「危险用法靠第二个词区分」的那几个命令：只有这两词组合才不许前缀授权
-     * （pm list 允许前缀授权，pm uninstall 不允许）。
-     */
-    private val DANGEROUS_PAIRS = setOf(
+    private val LEGACY_DANGEROUS_PAIRS = setOf(
         "pm uninstall", "pm clear", "settings put", "am force-stop",
         "chmod 777", "chown root",
     )
@@ -136,13 +481,24 @@ object ApprovalPolicy {
      * 口径：
      *  - 有命令前缀 → 走 [prefixKey]（只放开这一条命令），不受本函数限制；
      *  - 无前缀 → 走 [fullKey]（逐字相同才命中）；
-     *  - 其余工具（build_apk / ui_action / vdisplay 等）→ 照旧可以工具级授权。
+     *  - 按类别授权的工具（ui_action / git_remote / vdisplay / build_apk / sys_ctl）
+     *    → 走 [scopeKey]，整工具 key 一律不算数：旧版本点「总是允许」写下的
+     *    `ui_action#HIGH` 这类条目随之失效，不会悄悄放行输入/点击/push/销毁虚拟屏；
+     *  - 其余工具照旧可以工具级授权。
      */
     fun allowToolLevelGrant(toolName: String, risk: Risk): Boolean =
-        !(risk == Risk.HIGH && toolName in COMMAND_TOOLS)
+        toolName !in SCOPED_TOOLS && toolName !in COMMAND_TOOLS
 
-    /** 能用参数执行任意 shell 的工具（工具级授权对它们的 HIGH 用法无效）。 */
+    /**
+     * 能用参数执行任意 shell 的工具：**全风险**禁整工具授权。
+     * 只禁 HIGH 时 bg kill 点一次「总是允许」拿到 bg#MEDIUM 裸 key，
+     * 之后 bg start 任意 root 命令（MEDIUM）严格档都不再问——活口必须堵死。
+     * 旧 bg#MEDIUM/sh#MEDIUM 裸记录随之失效并在设置页标注。
+     */
     private val COMMAND_TOOLS = setOf("sh", "bg", "sys_ctl")
+
+    /** 授权粒度已收窄到类别/逐字命令的工具：整工具永久授权对它们全部失效。 */
+    private val SCOPED_TOOLS = setOf("ui_action", "git_remote", "vdisplay", "build_apk", "sys_ctl", "build_env", "app")
 
     /**
      * 是否需要弹审批。
@@ -152,6 +508,8 @@ object ApprovalPolicy {
      * @param sessionAllowed 本次会话内放行（切会话清空）
      * @param commandPrefix 本次调用的命令前缀（来自 [commandPrefix]）；null = 不按前缀授权
      * @param fullCommand 整条命令原文（用于 [fullKey] 的逐字授权）；null/空 = 不按整条授权
+     * @param scope 本次调用的授权类别（ToolRiskPolicy.grantScope）；null = 不按类别授权
+     * @param legacyCommandPrefix 旧版算法算出的前缀，仅匹配已存旧记录
      */
     fun needApproval(
         toolName: String,
@@ -161,6 +519,8 @@ object ApprovalPolicy {
         sessionAllowed: Map<String, Boolean>,
         commandPrefix: String? = null,
         fullCommand: String? = null,
+        scope: String? = null,
+        legacyCommandPrefix: String? = null,
     ): Boolean {
         // 只读工具永不打扰用户
         if (risk == Risk.LOW) return false
@@ -177,17 +537,36 @@ object ApprovalPolicy {
             if (alwaysAllow.contains(k)) return false
             if (sessionAllowed[k] == true) return false
         }
-        // 命令前缀白名单：只对「同工具 + 同风险 + 同前缀」生效
-        if (commandPrefix != null) {
-            val pk = prefixKey(toolName, risk, commandPrefix)
+        // 真破坏性命令不查任何前缀白名单：旧版 chmod -R/mount -o 这类
+        // HIGH 前缀记录不能放行现在的真破坏性命令，只能单条规范化匹配。
+        val destructive = !fullCommand.isNullOrBlank() &&
+            CommandRiskPolicy.isTrulyDestructive(fullCommand)
+        // 命令前缀白名单：只对「同工具 + 同风险 + 同前缀」生效。
+        // 新旧两种前缀算法都查：旧记录（如 `ls -l` 两词前缀）升级后继续生效。
+        for (prefix in if (destructive) {
+            emptyList()
+        } else {
+            listOfNotNull(commandPrefix, legacyCommandPrefix).distinct()
+        }) {
+            val pk = prefixKey(toolName, risk, prefix)
             if (alwaysAllow.contains(pk)) return false
             if (sessionAllowed[pk] == true) return false
         }
-        // 整条命令白名单：逐字相同才命中（给「取不到前缀」的复合命令一个授权粒度）
-        if (!fullCommand.isNullOrBlank()) {
-            val fk = fullKey(toolName, risk, fullCommand)
-            if (alwaysAllow.contains(fk)) return false
-            if (sessionAllowed[fk] == true) return false
+        // 类别白名单：只对「同工具 + 同风险 + 同类别」生效
+        // （导航类授权不会放行输入类——两者风险等级也不同，双重隔离）
+        if (!scope.isNullOrBlank()) {
+            val sk = scopeKey(toolName, risk, scope)
+            if (alwaysAllow.contains(sk)) return false
+            if (sessionAllowed[sk] == true) return false
+        }
+        // 整条命令白名单：规范化后相同才命中（真破坏性命令的单条粒度）。
+        // 旧版逐字 key 一并查，已存授权不失效。
+        if (!fullCommand.isNullOrBlank() && toolName in COMMAND_TOOLS) {
+            for (fk in listOf(fullKey(toolName, risk, fullCommand),
+                legacyFullKey(toolName, risk, fullCommand)).distinct()) {
+                if (alwaysAllow.contains(fk)) return false
+                if (sessionAllowed[fk] == true) return false
+            }
         }
         return true
     }

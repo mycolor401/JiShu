@@ -1,0 +1,14 @@
+<!-- stepfun 原版品牌标志：Lobe Icons (@lobehub/icons-static-svg 1.107.0, MIT) stepfun.svg（路径）+ stepfun-color.svg（渐变） 转 Android vector，路径未改绘。品牌商标归各厂商所有。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+  <path android:pathData="M12 0C5.372 0 0 5.372 0 12s5.372 12 12 12 12-5.372 12-12S18.628 0 12 0zM8.762 19.614H4.376v-4.386h4.386v4.386zm5.423 0H9.798v-4.386h4.387v4.386zm0-5.42H9.798V9.81h4.387v4.386zm0-5.418H9.798V4.39h4.387v4.386zm5.422-.004h-4.386V4.386h4.386v4.386z" android:fillType="evenOdd">
+    <aapt:attr name="android:fillColor">
+      <gradient android:type="linear" android:startX="1.646" android:startY="1.916" android:endX="18.342" android:endY="22.091">
+                    <item android:offset="0" android:color="#01A9FF"/>
+                    <item android:offset="1" android:color="#0160FF"/>
+      </gradient>
+    </aapt:attr>
+  </path>
+</vector>

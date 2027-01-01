@@ -297,9 +297,31 @@ data class ApprovalRequest(
      * 为空且 [cmdPrefix] 也为空时，说明只能逐次确认（高危 shell 的工具级授权已禁用）。
      */
     val cmdExact: String? = null,
+    /**
+     * 完整参数文本（命令/正文原文 + 其余参数逐行），审批弹窗与中枢卡共用。
+     *
+     * [argsPreview] 只有 150 字符，长命令后半截看不见就要批——全文就是补这个。
+     * 只活在审批 UI 内存里：不落日志、不进通知正文。超 32k 字符截断，
+     * [fullArgsTotal] 记原始总长，UI 必须把截断标注出来。
+     */
+    val fullArgs: String = "",
+    /** [fullArgs] 截断前的总字符数；大于 fullArgs.length 表示发生截断。 */
+    val fullArgsTotal: Int = 0,
+    /** 结构化摘要（动作/目标/权限/工作目录/来源会话），解析不到的行不出现。 */
+    val facts: List<ApprovalFact> = emptyList(),
+    /**
+     * 点「总是允许 / 本会话」时实际记的授权范围说明；null = 没有可记的粒度，
+     * 只能逐次确认。弹窗与中枢卡按钮旁必须把这个范围标出来，
+     * 不能只写「总是允许」让用户猜放开了什么。
+     */
+    val grantLabel: String? = null,
 )
 
-enum class ApprovalDecision { ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALWAYS, DENY }
+/**
+ * 审批裁决。[TIMEOUT] 与 [DENY] 严格区分：超时是「用户没处理」，
+ * 不是「用户明确拒绝」——回给模型的文案不同，模型不该误判用户态度。
+ */
+enum class ApprovalDecision { ALLOW_ONCE, ALLOW_SESSION, ALLOW_ALWAYS, DENY, TIMEOUT }
 
 /** 工具执行上下文：把 Android 侧能力注入给工具，保持工具实现本身尽量纯粹。 */
 interface ToolRuntime {

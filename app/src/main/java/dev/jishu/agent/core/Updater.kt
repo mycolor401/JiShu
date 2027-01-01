@@ -124,6 +124,38 @@ object Updater {
         ttlMs: Long = RELEASE_CACHE_TTL_MS,
     ): Boolean = force || !hasCache || cacheAgeMs < 0 || cacheAgeMs >= ttlMs
 
+    /** 自动检查更新的最小间隔：冷启动触发、最多 6 小时查一次，零常驻开销。 */
+    const val AUTO_CHECK_INTERVAL_MS: Long = 6L * 60 * 60 * 1000
+
+    /**
+     * 这次冷启动要不要自动查更新。
+     *
+     * 开关关掉永不查；从没查过（[lastCheckAtMs] ≤ 0）查；
+     * 距上次发起检查满 [intervalMs] 才查。时钟回拨（now < last）按到期处理：
+     * 查完会把时间戳写成当前时刻，下次启动间隔就恢复正常，不会连环触发。
+     */
+    fun shouldAutoCheck(
+        enabled: Boolean,
+        lastCheckAtMs: Long,
+        nowMs: Long,
+        intervalMs: Long = AUTO_CHECK_INTERVAL_MS,
+    ): Boolean = enabled && (lastCheckAtMs <= 0L || nowMs - lastCheckAtMs >= intervalMs || nowMs < lastCheckAtMs)
+
+    /**
+     * 自动检查查到新版时要不要弹窗提醒。
+     *
+     * 必须有安装包、构建号确实比本机新，且比用户点过「稍后」的版本
+     * （[dismissedCode]）更新——同一版本关掉不再弹，下一版照常提醒。
+     * 手动检查不走这个判据（用户主动点，忽略过也照弹）。
+     */
+    fun shouldPromptUpdate(
+        remoteCode: Int,
+        localCode: Int,
+        dismissedCode: Int,
+        hasApk: Boolean,
+    ): Boolean = hasApk && remoteCode > 0 && localCode > 0 &&
+        remoteCode > localCode && remoteCode > dismissedCode
+
     /**
      * 把 GitHub release 的 Markdown 正文解析成分组公告。
      *

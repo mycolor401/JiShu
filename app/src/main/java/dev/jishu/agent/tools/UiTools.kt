@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import dev.jishu.agent.core.Risk
+import dev.jishu.agent.core.ToolRiskPolicy
 import dev.jishu.agent.core.Safe
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
@@ -85,8 +86,12 @@ class UiActionTool : Tool {
             ),
             listOf("action"),
         ),
+        // spec 风险是兜底上限；实际分级按 action 走 riskFor（导航 MEDIUM、输入/点击 HIGH）
         Risk.HIGH,
     )
+
+    override fun riskFor(args: JSONObject): Risk =
+        ToolRiskPolicy.uiActionRisk(args.optString("action"))
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val displayId = args.optInt("display_id", android.view.Display.DEFAULT_DISPLAY)

@@ -29,7 +29,9 @@ import org.junit.Test
 class ApprovalStateTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val state = ApprovalState(scope)
+    // 默认后台 + 快节拍：超时类用例不用真等 300 秒
+    @Volatile private var foreground = false
+    private val state = ApprovalState(scope, foreground = { foreground }, tickMs = 20L)
 
     @After
     fun tearDown() {
@@ -86,6 +88,8 @@ class ApprovalStateTest {
         val r = ApprovalRequest(
             token = 11, toolName = "sh", risk = Risk.MEDIUM, argsPreview = "npm install foo",
             sessionId = 5L, cmdPrefix = "npm install",
+            grantLabel = "命令前缀「npm install」",
+            fullArgs = "npm install foo", fullArgsTotal = 15,
         )
         state.show(r, 300) { }
         val list = state.pending()
@@ -98,6 +102,8 @@ class ApprovalStateTest {
         assertEquals(5L, s.sessionId)
         assertTrue(s.remainSec in 299..300)
         assertTrue(s.canAlways)
+        assertTrue(s.isHead)
+        assertEquals("npm install foo", s.fullArgs)
     }
 
     @Test
@@ -127,14 +133,118 @@ class ApprovalStateTest {
     }
 
     @Test
-    fun takeByTokenCancelsItsTimer() = runBlocking {
+    fun takeByTokenRemovesQueuedWithoutTimeout() = runBlocking {
         var expired: Long? = null
         state.show(req(1), 300) { }
         state.show(req(2), 1) { expired = it.token }
         assertEquals(2L, state.take(2)?.token)
-        delay(1300)
+        delay(200)
         assertNull(expired)
         assertEquals(1, state.pendingCount)
         assertEquals(1L, state.approval?.token)
+    }
+
+    @Test
+    fun queuedRequestDoesNotTickUntilHead() = runBlocking {
+        var expired: Long? = null
+        // 队首 300 秒占着，第二条只有 1 秒额度：排队期间不许先过期
+        state.show(req(1), 300) { }
+        state.show(req(2), 1) { expired = it.token }
+        delay(250)
+        assertNull(expired)
+        assertEquals(2, state.pendingCount)
+        val snap = state.pending()
+        assertEquals(1, snap[1].remainSec)
+        assertFalse(snap[1].isHead)
+        // 答掉队首，第二条成为队首才开始倒计时并最终超时
+        assertEquals(1L, state.take()?.token)
+        delay(400)
+        assertEquals(2L, expired)
+        assertEquals(0, state.pendingCount)
+    }
+
+    @Test
+    fun foregroundPausesHeadCountdown() = runBlocking {
+        var expired: Long? = null
+        foreground = true
+        state.show(req(1), 1) { expired = it.token }
+        delay(250)
+        // 前台看着弹窗：不自动拒绝，remain 不动
+        assertNull(expired)
+        assertEquals(1, state.pendingCount)
+        assertTrue(state.approvalPaused)
+        assertTrue(state.pending().first().paused)
+        // 切后台才开始走秒并超时
+        foreground = false
+        delay(400)
+        assertEquals(1L, expired)
+        assertEquals(0, state.pendingCount)
+    }
+
+    @Test
+    fun headNotifyOnBackgroundTransitionAndPromotion() = runBlocking {
+        val notified = ArrayList<Long>()
+        state.onHeadNeedsNotify = { req, _ -> notified += req.token }
+        foreground = true
+        state.show(req(1), 300) { }
+        state.show(req(2), 300) { }
+        delay(120)
+        // 前台到达不通知，排队的不通知
+        assertTrue(notified.isEmpty())
+        foreground = false
+        delay(120)
+        // 转后台补发队首
+        assertEquals(listOf(1L), notified)
+        // 答掉队首，晋升的第二条在后台补发
+        assertEquals(1L, state.take()?.token)
+        delay(120)
+        assertEquals(listOf(1L, 2L), notified)
+    }
+
+    @Test
+    fun resolverStoredAndConsumedOnce() {
+        var resolved: Long? = null
+        state.show(req(9), 300, resolver = { token, _ -> resolved = token }) { }
+        val r = state.consumeResolver(9)
+        assertNotNull(r)
+        r?.invoke(9, dev.jishu.agent.core.ApprovalDecision.ALLOW_ONCE)
+        assertEquals(9L, resolved)
+        assertNull(state.consumeResolver(9))
+        // 清会话摘除 resolver，不泄漏
+        state.show(req(10), 300, resolver = { _, _ -> }) { }
+        state.clearForSession(0L)
+        assertNull(state.consumeResolver(10))
+    }
+
+    @Test
+    fun clearResolvesTimeoutForAll() {
+        val expired = ArrayList<Long>()
+        state.show(req(1), 300) { expired += it.token }
+        state.show(
+            ApprovalRequest(
+                token = 2, toolName = "sh", risk = Risk.HIGH,
+                argsPreview = "x", sessionId = 7L,
+            ),
+            300,
+        ) { expired += it.token }
+        state.clear()
+        assertEquals(listOf(1L, 2L), expired)
+        assertEquals(0, state.pendingCount)
+    }
+
+    @Test
+    fun clearForSessionResolvesTimeoutOnlyThatSession() {
+        val expired = ArrayList<Long>()
+        state.show(req(1), 300) { expired += it.token }
+        state.show(
+            ApprovalRequest(
+                token = 2, toolName = "sh", risk = Risk.HIGH,
+                argsPreview = "x", sessionId = 7L,
+            ),
+            300,
+        ) { expired += it.token }
+        state.clearForSession(7L)
+        assertEquals(listOf(2L), expired)
+        assertEquals(1, state.pendingCount)
     }
 }

@@ -64,10 +64,11 @@ class NotifyPolicyTest {
 
     @Test
     fun bodyIncludesOneLineDetailButPublicTextHidesIt() {
-        val approval = NotifyPolicy.approvalBody("项目 A", "rm -rf /sdcard/secret\n第二行", 300)
+        // 审批通知正文不带参数/命令（可能含 token/路径），只带会话名与超时说明
+        val approval = NotifyPolicy.approvalBody("项目 A", 300)
         assertTrue(approval.contains("项目 A"))
-        assertTrue(approval.contains("rm -rf /sdcard/secret 第二行"))
-        assertTrue(approval.contains("300s 后自动拒绝"))
+        assertFalse(approval.contains("rm -rf"))
+        assertTrue(approval.contains("后台 300s 未处理将跳过"))
         val pub = NotifyPolicy.publicText(NotifyPolicy.CHANNEL_NEEDS_YOU)
         assertFalse(pub.contains("rm -rf"))
         assertFalse(pub.contains("secret"))

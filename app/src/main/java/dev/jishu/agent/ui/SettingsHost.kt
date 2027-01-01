@@ -66,12 +66,21 @@ class SettingsHostState(
     val testResultState = mutableStateOf("")
     var testResult by testResultState
     // 思考等级：四个档位直接落 prefs，下一轮请求即生效
+    /** 模型页当前打开的厂商 key（null=厂商列表）：上提 host，编辑往返不丢层级 */
+    val modelVendorKeyState = mutableStateOf<String?>(null)
+    var modelVendorKey by modelVendorKeyState
+    /** 进厂商详情前厂商列表的滚动偏移：详情与列表共用 sectionScroll，返回时恢复到打开的那家 */
+    var modelListScroll = 0
     val thinkLvlState = mutableStateOf(p.thinkingLevel)
     var thinkLvl by thinkLvlState
 
     // MCP
     val mcpListState = mutableStateOf<List<McpServerConfig>>(p.mcpServers)
     var mcpList by mcpListState
+
+    // 场景规则编辑 origin（入口点按时写入，EditorPage 按 id 取）
+    val editRuleState = mutableStateOf<dev.jishu.agent.core.AutoRule?>(null)
+    var editRule by editRuleState
 
     // 定时任务 / 授权
     val schedListState = mutableStateOf(p.schedules)

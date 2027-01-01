@@ -64,38 +64,27 @@ object LeastPrivilege {
         return if (write) PathVerdict.NEED_APPROVAL else PathVerdict.ALLOW
     }
 
-    /**
-     * 命令里的破坏性模式。命中即 HIGH——这些一旦执行不可逆或影响整机。
-     *
-     * 第一条 rm 正则以前是 `rm` + 若干 -r/-f + 任意绝对路径 —— 只要目标是绝对路径就命中，
-     * 于是「删 /sdcard 下的临时目录」这种日常清理也 HIGH、每次都弹窗。
-     * 现在收紧成「根目录，或系统分区那几个顶层目录」才算；普通路径交回 MEDIUM 档位。
+    /*
+     * 命令破坏性判定与 CommandRiskPolicy 共用一份口径（真破坏性才 HIGH）：
+     * 旧版这里另维护一张正则表（setprop/chmod -R/pm uninstall 全 HIGH），
+     * 与审批分级两处口径不一致、且过严。收窄后只认真破坏性那一小撮，
+     * 普通高危（settings put/pm install/卸载普通应用等）归 MEDIUM。
      */
-    private val HIGH_PATTERNS = listOf(
-        // 删根：rm -rf /   或   rm -rf 后跟一个星号
-        Regex("""\brm\s+(-[rRfF]+\s+)*/\*?(\s|$|[;&|])"""),
-        // 删系统分区的顶层目录（/system /data /vendor /boot …）
-        Regex("""\brm\s+(-[rRfF]+\s+)*/(system|data|vendor|boot|proc|sys|dev|persist)\b"""),
-        Regex("""\bmkfs\b"""),
-        Regex("""\bdd\s+if=.*of=/dev/"""),
-        Regex("""\b(reboot|shutdown|poweroff)\b"""),
-        Regex("""\bsetprop\b"""),
-        Regex("""\b(chmod|chown)\s+-[rR]"""),  // 递归改权限
-        Regex("""\bpm\s+(uninstall|clear|disable)"""),
-    )
 
-    /** 中等风险：改系统设置、装包、挂卸载。 */
+    /** 中等风险：改系统设置、装包、挂卸载、卸载/清数据普通应用。 */
     private val MEDIUM_PATTERNS = listOf(
         Regex("""\bsettings\s+(put|delete)"""),
-        Regex("""\bpm\s+install\b"""),
+        Regex("""\bpm\s+(install|uninstall|clear|disable)\b"""),
         Regex("""\b(mount|umount)\b"""),
         Regex("""\bsu\s+-c\b"""),
+        Regex("""\bsetprop\b"""),
+        Regex("""\bam\s+force-stop\b"""),
     )
 
     /** 判定一条 shell 命令的风险等级（大小写不敏感）。 */
     fun classifyCommand(command: String): CommandRisk {
+        if (CommandRiskPolicy.isTrulyDestructive(command)) return CommandRisk.HIGH
         val c = command.lowercase()
-        if (HIGH_PATTERNS.any { it.containsMatchIn(c) }) return CommandRisk.HIGH
         if (MEDIUM_PATTERNS.any { it.containsMatchIn(c) }) return CommandRisk.MEDIUM
         return CommandRisk.LOW
     }

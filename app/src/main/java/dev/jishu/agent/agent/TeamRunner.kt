@@ -2,6 +2,8 @@ package dev.jishu.agent.agent
 
 import android.content.Context
 import dev.jishu.agent.core.AgentEvent
+import dev.jishu.agent.core.ApprovalBus
+import dev.jishu.agent.core.ApprovalDecision
 import dev.jishu.agent.core.MemoryStore
 import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.safe
@@ -82,6 +84,14 @@ class TeamRunner(
                             sb.clear(); sb.append(ev.message.content); ok = true
                         }
                         is AgentEvent.Error -> sb.append("\n[子任务出错] ${ev.message}")
+                        // 子任务审批转发主队列（弹窗/中枢卡同口径），裁决回填本引擎；
+                        // 无 UI handler 时立即 TIMEOUT，不挂满 30 分钟任务时限
+                        is AgentEvent.ApprovalNeeded -> {
+                            val req = ev.request
+                            if (!ApprovalBus.forward(req, engine::resolveApproval)) {
+                                engine.resolveApproval(req.token, ApprovalDecision.TIMEOUT)
+                            }
+                        }
                         else -> {}
                     }
                 }
@@ -91,6 +101,7 @@ class TeamRunner(
         } catch (e: Exception) {
             sb.append("\n[子任务异常] ${e.javaClass.simpleName}：${e.message}")
         } finally {
+            ApprovalBus.cancelSession(session)
             // 临时会话只是任务的跑腿壳：结论已收进 TeamTask.result，产出在 worktree 里，壳可以删
             safe("team.tmpSession.delete", Unit) { repo.deleteSession(session) }
         }

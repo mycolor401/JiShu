@@ -38,7 +38,7 @@ class EnvTool(
     )
 
     override fun riskFor(args: JSONObject): Risk =
-        if (args.optString("action") == "prepare") Risk.HIGH else Risk.LOW
+        dev.jishu.agent.core.ToolRiskPolicy.envRisk(args.optString("action"))
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         return when (val action = args.optString("action", "status")) {

@@ -99,6 +99,8 @@ class ScriptStore(rootDir: File) {
         body: String,
         description: String = "",
         id: String? = null,
+        // 编辑器保存时说明以输入为准（清空就是清空）；模型侧不传，留空保留旧说明
+        descriptionAuthoritative: Boolean = false,
     ): Script {
         val now = System.currentTimeMillis()
         val existing = id?.let { get(it) } ?: find(name)
@@ -106,7 +108,7 @@ class ScriptStore(rootDir: File) {
             existing.copy(
                 name = name,
                 body = body,
-                description = description.ifBlank { existing.description },
+                description = if (descriptionAuthoritative) description else description.ifBlank { existing.description },
                 updatedAt = now,
             )
         } else {

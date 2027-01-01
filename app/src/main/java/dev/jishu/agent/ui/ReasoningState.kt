@@ -58,6 +58,8 @@ class ReasoningState(
                     ),
                     emptyList(),
                     profileProvider(),
+                    // 翻译是辅助调用：不切备用，免得思考原文静默发给备用厂商
+                    allowFailover = false,
                 ).collect { ev ->
                     if (ev is dev.jishu.agent.llm.StreamEvent.Delta) sb.append(ev.text)
                 }

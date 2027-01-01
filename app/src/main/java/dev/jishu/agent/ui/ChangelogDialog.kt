@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -88,6 +89,14 @@ fun UpdateAnnounceDialog(state: AppState) {
         mutableStateOf(
             Changelog.shouldAnnounceCode(code, state.prefs.lastSeenCode) && auto != null
         )
+    }
+    // 本次构建没有公告（auto == null）时也把构建号记为已看：
+    // 公告是构建期产物，这个包以后也不会突然有公告，留着未看标记
+    // 只会让「等公告关掉再自动查更新」的门控（App.kt）每次启动都白等。
+    LaunchedEffect(code, auto) {
+        if (auto == null && code > 0 && state.prefs.lastSeenCode < code) {
+            state.prefs.lastSeenCode = code
+        }
     }
     if (!visible) return
     /*
@@ -228,11 +237,10 @@ fun ChangelogDialog(
 }
 
 /** 打开外部链接。失败静默——没装浏览器/被拦截时不该崩，也不值得弹错误。 */
-internal fun openUrl(ctx: android.content.Context, url: String) {
+internal fun openUrl(ctx: android.content.Context, url: String): Boolean =
     runCatching {
         ctx.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
-    }
-}
+    }.isSuccess

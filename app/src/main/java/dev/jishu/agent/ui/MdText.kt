@@ -292,7 +292,7 @@ private fun ParaText(
 @Composable
 private fun CodeBox(lang: String, code: String) {
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-    // 代码字号滑块（设置→外观）：独立于对话字号，正文调大时不必把代码一起放大
+    // 代码字号滑块（设置→外观）：在对话字号之上再叠乘的一档（见下面字号注释）
     val codeScale = LocalCodeFontScale.current
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -324,8 +324,10 @@ private fun CodeBox(lang: String, code: String) {
             // 要左右滑才看全(和表格一个毛病)。现直接软换行，长行折起来不用滑；
             // 去掉 horizontalScroll 后 Text 不再被裹进横向滚动容器，外层长按也能选中。
             //
-            // 字号乘 codeScale（设置→外观「代码字号」）：它不受对话字号影响——
-            // 正文调大时没必要把代码也一起放大，两者是独立的阅读参数。
+            // 字号乘 codeScale（设置→外观「代码字号」）。注意实际大小是
+            // 13sp × codeScale × 对话字号：外层 ChatFontScale 已把对话字号
+            // 乘进 LocalDensity.fontScale，.sp 换算时自动带上。主题页预览
+            // 小样不在那层密度里，必须手动把两项都乘上才与这里同口径。
             val codeHit = rememberTextHitTarget()
             Text(
                 code,

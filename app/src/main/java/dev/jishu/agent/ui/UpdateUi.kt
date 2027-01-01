@@ -17,10 +17,8 @@ import io.github.suqi8.coui.kmp.basic.LinearProgressIndicator
 import io.github.suqi8.coui.kmp.basic.ProgressIndicatorDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.jishu.agent.core.Prefs
 import dev.jishu.agent.core.RemoteRelease
 import dev.jishu.agent.core.ReleaseNote
 import dev.jishu.agent.core.Updater
@@ -59,18 +58,22 @@ internal object UpdateCenter {
     var failText by mutableStateOf("")
     /** 下载完成后的本地文件路径；null = 还没下好 */
     var savedPath by mutableStateOf<String?>(null)
-    /** 刚查到有新版本、还没把弹窗弹出来（界面读取后立刻清零） */
-    var wantDialog by mutableStateOf(false)
+    /**
+     * 更新弹窗是否打开。弹窗本体挂在 App 根级（[UpdateDialogHost]），
+     * 不再只挂「关于」页：自动检查在任何页面查到新版都要能弹出来，
+     * 手动入口也只是把这个开关打开，两条路共用同一个弹窗。
+     */
+    var dialogOpen by mutableStateOf(false)
 
     private val cancelled = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     fun savedFile(): File? = savedPath?.let { File(it) }
 
-    /** 有没有比本机更新的版本可装。 */
+    /** 有没有比本机更新、且带安装包的版本可装（没安装包不算，免得点开弹窗下载按钮是死的）。 */
     fun hasNewer(localCode: Int): Boolean {
         val r = release ?: return false
-        return Updater.isNewer(r, localCode)
+        return r.apk != null && Updater.isNewer(r, localCode)
     }
 
     /**
@@ -83,14 +86,62 @@ internal object UpdateCenter {
      */
     private var fetchedAt = 0L
 
-    /** 查最新发布。缓存只在有效期内复用；用户手动点（force）一律重新拉。 */
-    fun check(localCode: Int, force: Boolean = false) {
+    /**
+     * 冷启动的自动检查：开关开着、距上次满 6 小时才真的发请求。
+     *
+     * 零常驻开销：没有后台服务、没有定时器，调用方（App 根级）延迟几秒后
+     * 调一次就完事；不满足条件时连请求都不发。发起前先记时间戳，
+     * 失败也算查过（见 [Prefs.lastAutoUpdateCheckAt]），断网不会每次启动都重试。
+     */
+    fun autoCheck(prefs: Prefs, localCode: Int) {
+        if (localCode <= 0) return
+        // 已有检查/下载在途（用户抢先手动点了）就不记节流戳：
+        // 这次没发请求，不能把 6 小时额度空转消费掉。
+        if (checking || downloading) return
+        val now = System.currentTimeMillis()
+        if (!Updater.shouldAutoCheck(prefs.autoUpdateCheck, prefs.lastAutoUpdateCheckAt, now)) return
+        prefs.lastAutoUpdateCheckAt = now
+        check(localCode, silent = true, prefs = prefs)
+    }
+
+    /**
+     * 查最新发布。缓存只在有效期内复用；用户手动点（force）一律重新拉。
+     *
+     * @param silent 自动检查用：不写 [message]（失败完全静默、已是最新也不
+     *   在「关于」页留字），查到新版只在没被用户忽略过时才弹窗
+     *   （[Updater.shouldPromptUpdate]）。手动检查 silent=false，行为照旧：
+     *   结果写进 message，查到新版直接弹窗（忽略过也弹——用户主动点的）。
+     * @param prefs 静默检查传：弹窗判定时重读开关与忽略版本，
+     *   不用发起时的快照——请求在途时用户刚点过「稍后」或关了开关，
+     *   请求回来不能又弹一遍。
+     */
+    fun check(
+        localCode: Int,
+        force: Boolean = false,
+        silent: Boolean = false,
+        prefs: Prefs? = null,
+    ) {
+        // 静默弹窗判据：开关此刻仍开着、且版本没被忽略过。
+        fun silentPrompt(rel: RemoteRelease): Boolean =
+            prefs?.autoUpdateCheck != false &&
+                Updater.shouldPromptUpdate(
+                    rel.code, localCode, prefs?.dismissedUpdateCode ?: 0, rel.apk != null,
+                )
         if (checking || downloading) return
         val cached = release
         val age = if (fetchedAt > 0L) System.currentTimeMillis() - fetchedAt else -1L
         if (!Updater.shouldRefetch(cached != null, age, force)) {
+            val rel = cached!!
+            if (silent) {
+                // 缓存里已经是新版（多半是刚手动查过）：没忽略过才弹。
+                // 唯一例外是清掉过时的「已是最新版本」——按钮已经变成
+                // 「发现新版本」，底下还挂着那句就是自相矛盾。
+                if (Updater.isNewer(rel, localCode)) message = ""
+                if (silentPrompt(rel)) dialogOpen = true
+                return
+            }
             when {
-                !Updater.isNewer(cached!!, localCode) -> {
+                !Updater.isNewer(rel, localCode) -> {
                     message = "已是最新版本"
                     return
                 }
@@ -100,29 +151,45 @@ internal object UpdateCenter {
         checking = true
         // 每次点都先把文案清掉：上一次检查留下的「已是最新版本」如果原样再写一遍，
         // 状态值没变化，界面不会重组，用户看着就像按钮没反应。
-        message = ""
+        // 静默检查不动 message：那是手动入口的结果区，自动检查没资格改它。
+        if (!silent) message = ""
         scope.launch {
             // 让「检查中…」至少显示一帧：本地网络快时整次检查 100ms 内结束，
             // 按钮从「在线更新」直接跳结果，用户根本看不到它在动。
+            // 静默检查没人盯着按钮，不用凑这个延迟。
             val t0 = System.currentTimeMillis()
             val r = runCatching { withContext(Dispatchers.IO) { Updater.fetchLatest() } }
-            val spent = System.currentTimeMillis() - t0
-            if (spent < 300) delay(300 - spent)
+            if (!silent) {
+                val spent = System.currentTimeMillis() - t0
+                if (spent < 300) delay(300 - spent)
+            }
             checking = false
             r.onSuccess { rel ->
                 release = rel
                 fetchedAt = System.currentTimeMillis()
-                message = when {
-                    rel.apk == null -> "最新发布里没有找到安装包"
-                    Updater.isNewer(rel, localCode) -> ""
-                    else -> "已是最新版本"
+                if (!silent) {
+                    message = when {
+                        rel.apk == null -> "最新发布里没有找到安装包"
+                        Updater.isNewer(rel, localCode) -> ""
+                        else -> "已是最新版本"
+                    }
+                } else if (Updater.isNewer(rel, localCode)) {
+                    // 同缓存路径：清掉过时的「已是最新版本」，别和按钮文案打架
+                    message = ""
                 }
-                // 查到有新版就直接把合并弹窗弹出来，不用用户再点一次按钮
-                if (rel.apk != null && Updater.isNewer(rel, localCode)) wantDialog = true
+                // 查到有新版就直接把合并弹窗弹出来，不用用户再点一次按钮；
+                // 自动检查额外受「忽略过这个版本」约束，手动检查不受。
+                val prompt = if (silent) {
+                    silentPrompt(rel)
+                } else {
+                    rel.apk != null && Updater.isNewer(rel, localCode)
+                }
+                if (prompt) dialogOpen = true
             }.onFailure {
                 // 失败时清掉时间戳：网络恢复后再点必须重新请求，不能被旧缓存挡住
                 fetchedAt = 0L
-                message = "检查失败：${it.message ?: it.javaClass.simpleName}"
+                // 自动检查失败完全静默：不弹窗、不留字，下次冷启动（满 6 小时）再试
+                if (!silent) message = "检查失败：${it.message ?: it.javaClass.simpleName}"
             }
         }
     }
@@ -184,12 +251,16 @@ internal object UpdateCenter {
 }
 
 /**
- * 「关于」页里的在线更新入口。
+ * 「关于」页里的在线更新入口（手动检查）。
  *
  * 把两件事合成一个入口：
  *   1. 检查 GitHub 最新发布（比对 versionCode，单调自增）；
  *   2. 有新版本时弹出的**同一个弹窗**里既放这一版的变更说明（公告），
  *      也放下载与安装按钮 —— 不再出现「先弹公告、再点另一个按钮才知道能不能升」。
+ *
+ * 弹窗本体不在这里渲染，挂在 App 根级（[UpdateDialogHost]）：
+ * 自动检查查到新版时用户可能停在任何页面，弹窗必须跟页面无关。
+ * 这里只负责按钮与手动检查结果文案。
  *
  * 下载走 [Updater.downloadApk]（自动挑最快镜像 + sha256 校验），
  * 装包复用文件页那套 FileProvider + ACTION_VIEW，权限不足时先去打开「安装未知应用」。
@@ -197,26 +268,13 @@ internal object UpdateCenter {
 @Composable
 internal fun UpdateControl(
     localCode: Long,
-    verName: String,
     onShowChangelog: () -> Unit,
 ) {
-    val ctx = LocalContext.current
-    var dialog by remember { mutableStateOf(false) }
-
     val code = localCode.toInt()
     val checking = UpdateCenter.checking
     val downloading = UpdateCenter.downloading
     val percent = UpdateCenter.percent
     val message = UpdateCenter.message
-    // 检查结果里「有新版本」会置 wantDialog：读到就弹窗并立刻清零，
-    // 避免下次进设置页又被弹一遍。用 LaunchedEffect 而不是直接在组合里写状态：
-    // 组合期写回自己读的状态会引起一次多余的重组。
-    LaunchedEffect(UpdateCenter.wantDialog) {
-        if (UpdateCenter.wantDialog) {
-            dialog = true
-            UpdateCenter.wantDialog = false
-        }
-    }
 
     Row(
         Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -236,7 +294,8 @@ internal fun UpdateControl(
                 // 不传 force 的话会命中旧缓存（见 UpdateCenter.check 的注释）——
                 // 装完 1406 点过一次之后，1407 发出来再点按钮就只会返回「已是最新版本」，
                 // 连请求都不发，看着像「点了啥都没发生」。
-                if (UpdateCenter.hasNewer(code)) dialog = true
+                // 手动点不受「忽略过这个版本」约束：忽略只管自动弹窗。
+                if (UpdateCenter.hasNewer(code)) UpdateCenter.dialogOpen = true
                 else UpdateCenter.check(code, force = true)
             },
         )
@@ -246,17 +305,39 @@ internal fun UpdateControl(
     if (message.isNotBlank()) {
         JHint(message)
     }
+}
 
+/**
+ * 更新弹窗的根级宿主：挂在 App 根部，任何页面都能弹。
+ *
+ * 自动检查（冷启动静默查）和手动检查共用这一个弹窗。
+ * 关掉弹窗（「稍后」/点外部）时记下这个构建号已忽略：
+ * 自动提示对同一版本不再弹，下一版再提醒；手动点「在线更新」仍可打开。
+ * 下载中点「后台下载」关掉的不记忽略——用户已经在装了，
+ * 而且下载进度还要靠「发现新版本」按钮找回去。
+ */
+@Composable
+internal fun UpdateDialogHost(state: AppState) {
+    val ctx = LocalContext.current
     val rel = UpdateCenter.release
-    if (dialog && rel != null) {
-        UpdateDialog(
-            rel = rel,
-            localCode = localCode,
-            verName = verName,
-            onDismiss = { dialog = false },
-            onInstall = { f -> installDownloaded(ctx, f) },
-        )
-    }
+    val host = state.settingsHost
+    // 渲染前再复核一遍：弹窗开着时并发检查把 release 换掉（发布被撤/改 tag）
+    // 也不能拿旧版冒充新版。没确认远端构建号 > 本机、或没有安装包，一律不弹。
+    if (!UpdateCenter.dialogOpen || rel == null || rel.apk == null ||
+        !Updater.isNewer(rel, host.verCode.toInt())
+    ) return
+    UpdateDialog(
+        rel = rel,
+        localCode = host.verCode,
+        verName = host.verName,
+        onDismiss = {
+            if (!UpdateCenter.downloading && rel.code > state.prefs.dismissedUpdateCode) {
+                state.prefs.dismissedUpdateCode = rel.code
+            }
+            UpdateCenter.dialogOpen = false
+        },
+        onInstall = { f -> installDownloaded(ctx, f) },
+    )
 }
 
 @Composable

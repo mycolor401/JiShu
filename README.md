@@ -34,6 +34,7 @@
 | 项目 | 用途 | 协议 |
 | --- | --- | --- |
 | [COUI](https://github.com/suqi8/coui) | ColorOS 风格组件库 | Apache-2.0 |
+| [Lobe Icons](https://github.com/lobehub/lobe-icons) | 模型厂商品牌图标（出处见 docs/vendor-icons-NOTICE.md） | MIT |
 | [Jetpack Compose / Material 3](https://developer.android.com/jetpack/compose) | 声明式 UI 框架 | Apache-2.0 |
 | [Kotlin / Coroutines](https://kotlinlang.org) | 语言与协程 | Apache-2.0 |
 | [OkHttp](https://square.github.io/okhttp/) | 网络请求 | Apache-2.0 |
