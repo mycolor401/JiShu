@@ -1009,6 +1009,9 @@ fun JRangeRow(
     valueRange: ClosedFloatingPointRange<Float>,
     onChange: (Float) -> Unit,
     valueText: String = "%.2f×".format(value),
+    /** 默认值 + 复位回调：两者都给了且当前值偏离默认值时，值旁出现紧凑「复位」。不传则与旧版一致。 */
+    defaultValue: Float? = null,
+    onReset: (() -> Unit)? = null,
 ) {
     val fmt = valueText
     val accent = Accent
@@ -1017,6 +1020,13 @@ fun JRangeRow(
     Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            if (onReset != null && defaultValue != null &&
+                kotlin.math.abs(value - defaultValue) > 0.001f
+            ) {
+                JTextButton(onClick = onReset) {
+                    Text("复位", color = AccentDeep, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
             Text(
                 fmt,
                 color = accent,
@@ -1562,14 +1572,65 @@ fun ChatFontScale(
     ) { content() }
 }
 
+/* ---------------- 主题配置模型 ---------------- */
+
+/**
+ * 明暗模式三档。旧版只有「暗色模式」一个布尔开关，升级时按旧值迁移：
+ * 开 → [DARK]，关 → [LIGHT]，用户原来的选择不丢（见 ThemeState 迁移）。
+ */
+enum class ThemeMode {
+    LIGHT, DARK, SYSTEM;
+
+    val label: String
+        get() = when (this) {
+            LIGHT -> "浅色"
+            DARK -> "深色"
+            SYSTEM -> "跟随系统"
+        }
+
+    companion object {
+        /** 存档字符串 → 模式；认不出（旧存档没有这个键）返回 null，调用方走旧布尔迁移。 */
+        fun fromStored(s: String?): ThemeMode? = when (s) {
+            "light" -> LIGHT
+            "dark" -> DARK
+            "system" -> SYSTEM
+            else -> null
+        }
+    }
+
+    fun toStored(): String = when (this) {
+        LIGHT -> "light"
+        DARK -> "dark"
+        SYSTEM -> "system"
+    }
+}
+
+/** 旧存档没有模式键时，按旧「暗色模式」布尔迁移，绝不擅自改成跟随系统。 */
+fun migrateThemeMode(storedMode: String?, legacyDark: Boolean): ThemeMode =
+    ThemeMode.fromStored(storedMode) ?: if (legacyDark) ThemeMode.DARK else ThemeMode.LIGHT
+
+/** 默认主色（机枢绿）。明/暗两槽的初始值都是它。 */
+val DEFAULT_ACCENT_ARGB: Int = 0xFF00A870.toInt()
+
+/**
+ * 一整套主题配置：明暗模式、明/暗各一份主色、缩放、卡片高光、栏板玻璃。
+ *
+ * 栏板玻璃（顶栏半透明）以前是独立于主题的一套设置，套预设/存主题都不带它；
+ * 现在收进这里，预设、我的主题、主题码都完整包含，[dev.jishu.agent.ui.ThemeState.glassCfg]
+ * 只是它的派生视图。注意与 [glassAlpha] 区分：那个是卡片表面的高光强度，
+ * [barGlassAlpha] 是栏板的不透明度，两回事、两个滑块。
+ */
 data class ThemeConfig(
-    val dark: Boolean = false,
-    val accentArgb: Int = 0xFF00A870.toInt(),
+    val mode: ThemeMode = ThemeMode.LIGHT,
+    /** 浅色时的主色。明/暗分别记，切换模式不互相冲掉（旧单主色迁移时两槽都填旧值）。 */
+    val accentLightArgb: Int = DEFAULT_ACCENT_ARGB,
+    /** 深色时的主色。 */
+    val accentDarkArgb: Int = DEFAULT_ACCENT_ARGB,
     val radiusScale: Float = 1f,
     val fontScale: Float = 1f,
     val lineHeightScale: Float = 1f,
     val codeFontScale: Float = 1f,
-    // 玻璃高光强度（0~0.4）：0=纯色卡片，0.14=默认，越大上沿反射越亮
+    // 卡片高光强度（0~0.4）：0=纯色卡片，0.14=默认，越大上沿反射越亮
     val glassAlpha: Float = 0.14f,
     /**
      * 对话正文单独的字号缩放（0.8~1.6）。
@@ -1578,45 +1639,379 @@ data class ThemeConfig(
      * 这个只乘聊天消息正文，用来单独把正文调大而其它界面不变。
      */
     val chatFontScale: Float = 1f,
-)
+    /** 栏板玻璃：二级页顶栏开关。 */
+    val barGlassTop: Boolean = true,
+    /** 栏板玻璃：对话页顶栏开关。 */
+    val barGlassChat: Boolean = false,
+    /** 栏板玻璃不透明度（0.5~1.0，越高越实）。 */
+    val barGlassAlpha: Float = 0.88f,
+) {
+    /** 当前实际明暗：跟随系统时看系统，其余两档就是字面意思。 */
+    fun resolvedDark(systemDark: Boolean): Boolean = when (mode) {
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+        ThemeMode.SYSTEM -> systemDark
+    }
 
+    /** 某个明暗下生效的主色。 */
+    fun accentArgbFor(dark: Boolean): Int = if (dark) accentDarkArgb else accentLightArgb
 
-/* ---------------- 主题配置序列化（自定义主题存取） ---------------- */
+    /** 只改某个明暗的主色，另一槽原样保留。 */
+    fun withAccent(dark: Boolean, argb: Int): ThemeConfig =
+        if (dark) copy(accentDarkArgb = argb) else copy(accentLightArgb = argb)
+
+    /** 栏板玻璃的派生视图（各页顶栏读这个）。 */
+    val barGlass: dev.jishu.agent.core.GlassCfg
+        get() = dev.jishu.agent.core.GlassCfg(barGlassTop, barGlassChat, barGlassAlpha)
+
+    fun withBarGlass(g: dev.jishu.agent.core.GlassCfg): ThemeConfig = copy(
+        barGlassTop = g.top,
+        barGlassChat = g.chat,
+        barGlassAlpha = dev.jishu.agent.core.clampGlassAlpha(g.alpha),
+    )
+
+    /**
+     * 数值收敛到滑块范围、主色强制不透明。导入主题码/读旧存档后统一过一遍，
+     * 外来数值再离谱也只会落到边界上，不会把界面撑坏。
+     */
+    fun sanitized(): ThemeConfig {
+        // NaN 过 coerceIn 还是 NaN（比较全 false），会一路毒到字号/圆角计算；
+        // 单独兜底回该项默认值。±Infinity coerceIn 能收敛到边界，不用特殊处理。
+        fun Float.clampOr(default: Float, min: Float, max: Float): Float =
+            if (isNaN()) default else coerceIn(min, max)
+        return copy(
+            accentLightArgb = accentLightArgb or 0xFF000000.toInt(),
+            accentDarkArgb = accentDarkArgb or 0xFF000000.toInt(),
+            radiusScale = radiusScale.clampOr(1f, 0.5f, 1.6f),
+            fontScale = fontScale.clampOr(1f, 0.85f, 1.3f),
+            lineHeightScale = lineHeightScale.clampOr(1f, 0.9f, 1.5f),
+            codeFontScale = codeFontScale.clampOr(1f, 0.8f, 1.5f),
+            glassAlpha = glassAlpha.clampOr(0.14f, 0f, 0.4f),
+            chatFontScale = chatFontScale.clampOr(1f, 0.8f, 1.6f),
+            barGlassAlpha = dev.jishu.agent.core.clampGlassAlpha(barGlassAlpha),
+        )
+    }
+}
+
+/* ---------------- 主题序列化 / 主题码 ---------------- */
 
 /**
- * 把整套主题编成一行字符串，存 SharedPreferences。顺序固定，别随意插入字段。
- *
- * 兼容性：第 8 位（chatFontScale）是后加的，老存档只有 7 段——
- * [decodeThemeConfig] 按段数补默认值，老主题不会因为少一段就整条作废。
+ * 当前主题码格式（v2）：前缀 + 12 段逗号分隔。
+ * 段序：模式(0浅/1深/2跟随), 浅主色, 深主色, 圆角, 字号, 行距, 代码字号,
+ * 卡片高光, 对话字号, 栏板玻璃二级页, 栏板玻璃对话页, 栏板不透明度。
+ * 顺序固定，别随意插入字段；要加字段就升 v3 前缀。
  */
-fun encodeThemeConfig(cfg: ThemeConfig): String = listOf(
-    cfg.dark, cfg.accentArgb, cfg.radiusScale, cfg.fontScale,
+const val THEME_CODE_PREFIX = "JiShuTheme:v2:"
+
+fun encodeThemeConfig(cfg: ThemeConfig): String = THEME_CODE_PREFIX + listOf(
+    cfg.mode.ordinal, cfg.accentLightArgb, cfg.accentDarkArgb, cfg.radiusScale, cfg.fontScale,
     cfg.lineHeightScale, cfg.codeFontScale, cfg.glassAlpha, cfg.chatFontScale,
+    cfg.barGlassTop, cfg.barGlassChat, cfg.barGlassAlpha,
 ).joinToString(",")
 
-/** 解析主题字符串；任何字段不合法都返回 null，调用方据此隐藏「我的主题」按钮。 */
-fun decodeThemeConfig(s: String): ThemeConfig? = try {
-    val p = s.split(",")
-    // 7 段 = 旧存档（无 chatFontScale）；8 段 = 当前格式
-    if (p.size != 7 && p.size != 8) null else ThemeConfig(
-        dark = p[0].toBoolean(),
-        accentArgb = p[1].toInt(),
-        radiusScale = p[2].toFloat(),
-        fontScale = p[3].toFloat(),
-        lineHeightScale = p[4].toFloat(),
-        codeFontScale = p[5].toFloat(),
-        glassAlpha = p[6].toFloat(),
-        chatFontScale = if (p.size >= 8) p[7].toFloat() else 1f,
+/** 主题码解析结果：失败带一句能直接给用户看的原因，不让用户对着「导入失败」猜。 */
+sealed interface ThemeDecodeResult {
+    /** [legacy] = 旧版主题码（不含模式三档/双主色/栏板玻璃，栏板保留当前设置）。 */
+    data class Ok(val cfg: ThemeConfig, val legacy: Boolean) : ThemeDecodeResult
+    data class Err(val reason: String) : ThemeDecodeResult
+}
+
+/**
+ * 解析主题码，兼容三种输入：
+ *  - v2 前缀码（当前分享格式；粘贴时前后带杂字也能抠出来）
+ *  - 旧版 8 段 / 7 段裸数字串（旧「我的主题」存档与旧分享码）：明暗布尔 → 浅/深档，
+ *    单主色同时填明暗两槽，栏板玻璃用 [fallbackBarGlass]（即保留当前设置，不被旧码冲掉）
+ *  - 其余一律 [ThemeDecodeResult.Err] 并说明哪一段不对
+ */
+fun decodeThemeConfigResult(
+    s: String,
+    fallbackBarGlass: dev.jishu.agent.core.GlassCfg = dev.jishu.agent.core.GlassCfg(),
+): ThemeDecodeResult {
+    val raw = s.trim()
+    if (raw.isEmpty()) return ThemeDecodeResult.Err("主题码是空的，先把整段主题码粘贴进来再导入。")
+    val prefixAt = raw.indexOf(THEME_CODE_PREFIX)
+    // 粘贴常把句末标点一起带进来（中文和 ASCII 都算）：整段码以数字/true/false
+    // 结尾，尾随标点不可能是码的一部分，抠 token 后统一削掉再解析。
+    fun String.trimTrailingPunct(): String = trimEnd(
+        '。', '，', '、', '；', '：', '！', '？', '）', '】', '》', '"', '\'',
+        '.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '`',
     )
-} catch (e: Exception) { null }
+    return if (prefixAt >= 0) {
+        // 粘贴常带前后缀文字：从前缀抠到第一个空白为止
+        val token = raw.substring(prefixAt).takeWhile { !it.isWhitespace() }.trimTrailingPunct()
+        decodeThemeCodeV2(token.removePrefix(THEME_CODE_PREFIX))
+    } else {
+        decodeThemeCodeLegacy(
+            raw.takeWhile { !it.isWhitespace() }.trimTrailingPunct(),
+            fallbackBarGlass,
+        )
+    }
+}
+
+private fun decodeThemeCodeV2(body: String): ThemeDecodeResult {
+    val p = body.split(",")
+    if (p.size != 12) {
+        return ThemeDecodeResult.Err(
+            "主题码字段不全：应有 12 段，实际 ${p.size} 段，多半是复制时少了一截，请整段重新复制。"
+        )
+    }
+    val names = listOf(
+        "明暗模式", "浅色主色", "深色主色", "圆角", "字号", "行距",
+        "代码字号", "卡片高光", "对话字号", "栏板玻璃（二级页）", "栏板玻璃（对话页）", "栏板不透明度",
+    )
+    fun err(i: Int) = ThemeDecodeResult.Err("主题码第 ${i + 1} 段「${names[i]}」的值「${p[i]}」不合法，这段码可能被改动过。")
+    val modeOrd = p[0].toIntOrNull() ?: return err(0)
+    val mode = ThemeMode.entries.getOrNull(modeOrd) ?: return err(0)
+    val accentLight = p[1].toIntOrNull() ?: return err(1)
+    val accentDark = p[2].toIntOrNull() ?: return err(2)
+    val floats = FloatArray(6)
+    for (i in 0 until 6) {
+        val v = p[3 + i].toFloatOrNull()
+        if (v == null || !v.isFinite()) return err(3 + i)
+        floats[i] = v
+    }
+    val barTop = p[9].toBooleanStrictOrNull() ?: return err(9)
+    val barChat = p[10].toBooleanStrictOrNull() ?: return err(10)
+    val barAlpha = p[11].toFloatOrNull()
+    if (barAlpha == null || !barAlpha.isFinite()) return err(11)
+    return ThemeDecodeResult.Ok(
+        ThemeConfig(
+            mode = mode,
+            accentLightArgb = accentLight,
+            accentDarkArgb = accentDark,
+            radiusScale = floats[0],
+            fontScale = floats[1],
+            lineHeightScale = floats[2],
+            codeFontScale = floats[3],
+            glassAlpha = floats[4],
+            chatFontScale = floats[5],
+            barGlassTop = barTop,
+            barGlassChat = barChat,
+            barGlassAlpha = barAlpha,
+        ).sanitized(),
+        legacy = false,
+    )
+}
+
+private fun decodeThemeCodeLegacy(
+    body: String,
+    fallbackBarGlass: dev.jishu.agent.core.GlassCfg,
+): ThemeDecodeResult {
+    val p = body.split(",")
+    if (p.size != 7 && p.size != 8) {
+        return ThemeDecodeResult.Err(
+            "认不出这个主题码：既不是以 $THEME_CODE_PREFIX 开头的新版码，也不是旧版的 7/8 段数字串，请确认复制的是完整主题码。"
+        )
+    }
+    val dark = p[0].toBooleanStrictOrNull()
+        ?: return ThemeDecodeResult.Err("旧版主题码第 1 段「明暗」的值「${p[0]}」不合法，这段码可能被改动过。")
+    val accent = p[1].toIntOrNull()
+        ?: return ThemeDecodeResult.Err("旧版主题码第 2 段「主色」的值「${p[1]}」不合法，这段码可能被改动过。")
+    val names = listOf("圆角", "字号", "行距", "代码字号", "卡片高光", "对话字号")
+    val floats = FloatArray(6) { 1f }
+    for (i in 2 until p.size) {
+        val v = p[i].toFloatOrNull()
+        if (v == null || !v.isFinite()) {
+            return ThemeDecodeResult.Err("旧版主题码第 ${i + 1} 段「${names[i - 2]}」的值「${p[i]}」不合法，这段码可能被改动过。")
+        }
+        floats[i - 2] = v
+    }
+    return ThemeDecodeResult.Ok(
+        ThemeConfig(
+            mode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT,
+            // 旧版只有一个主色：明暗两槽都填它，之后各自改互不影响
+            accentLightArgb = accent,
+            accentDarkArgb = accent,
+            radiusScale = floats[0],
+            fontScale = floats[1],
+            lineHeightScale = floats[2],
+            codeFontScale = floats[3],
+            glassAlpha = floats[4],
+            chatFontScale = floats[5],
+            // 旧码没有栏板玻璃：保留当前设置，不拿默认值冲掉用户的开关
+            barGlassTop = fallbackBarGlass.top,
+            barGlassChat = fallbackBarGlass.chat,
+            barGlassAlpha = fallbackBarGlass.alpha,
+        ).sanitized(),
+        legacy = true,
+    )
+}
+
+/** 解析主题码，失败返回 null（不需要错误原因的调用点用这个）。 */
+fun decodeThemeConfig(
+    s: String,
+    fallbackBarGlass: dev.jishu.agent.core.GlassCfg = dev.jishu.agent.core.GlassCfg(),
+): ThemeConfig? = (decodeThemeConfigResult(s, fallbackBarGlass) as? ThemeDecodeResult.Ok)?.cfg
+
+/* ---------------- 预设主题 ---------------- */
+
+/**
+ * 一套预设。套用时只覆盖它声明的项：模式、该明暗的主色、圆角、卡片高光、栏板玻璃；
+ * 字号/行距/代码字号等阅读参数保留用户微调，另一明暗的主色也不动。
+ * [desc] 必须如实写清包含什么——尤其玻璃：卡片高光和栏板玻璃是两回事，别混着说。
+ */
+data class ThemePreset(
+    val name: String,
+    val desc: String,
+    val mode: ThemeMode,
+    val accentArgb: Int,
+    val radiusScale: Float = 1f,
+    val glassAlpha: Float = 0.14f,
+    val barGlass: dev.jishu.agent.core.GlassCfg = dev.jishu.agent.core.GlassCfg(),
+)
+
+val themePresets: List<ThemePreset> = listOf(
+    ThemePreset(
+        name = "暗夜",
+        desc = "深色底 + 机枢绿主色；二级页栏板玻璃开，对话页关。",
+        mode = ThemeMode.DARK,
+        accentArgb = 0xFF00A870.toInt(),
+    ),
+    ThemePreset(
+        name = "纸白",
+        desc = "浅色底 + 蓝主色；二级页栏板玻璃开，对话页关。",
+        mode = ThemeMode.LIGHT,
+        accentArgb = 0xFF3B82F6.toInt(),
+    ),
+    ThemePreset(
+        name = "海洋",
+        desc = "深色底 + 青主色，圆角更大；二级页栏板玻璃开且更透，对话页关。",
+        mode = ThemeMode.DARK,
+        accentArgb = 0xFF06B6D4.toInt(),
+        radiusScale = 1.15f,
+        barGlass = dev.jishu.agent.core.GlassCfg(top = true, chat = false, alpha = 0.82f),
+    ),
+    ThemePreset(
+        name = "森林",
+        desc = "浅色底 + 绿主色，圆角更收；二级页栏板玻璃开，对话页关。",
+        mode = ThemeMode.LIGHT,
+        accentArgb = 0xFF10B981.toInt(),
+        radiusScale = 0.85f,
+    ),
+    ThemePreset(
+        name = "曜石",
+        desc = "深色底 + 紫主色；卡片高光更强，二级页与对话页栏板玻璃都开且更透。",
+        mode = ThemeMode.DARK,
+        accentArgb = 0xFF9B9AFB.toInt(),
+        glassAlpha = 0.24f,
+        barGlass = dev.jishu.agent.core.GlassCfg(top = true, chat = true, alpha = 0.78f),
+    ),
+    ThemePreset(
+        name = "晨雾",
+        desc = "浅色底 + 橙主色；二级页栏板玻璃开，对话页关。",
+        mode = ThemeMode.LIGHT,
+        accentArgb = 0xFFF59E0B.toInt(),
+        barGlass = dev.jishu.agent.core.GlassCfg(top = true, chat = false, alpha = 0.90f),
+    ),
+)
+
+/** 把预设套到当前配置上（覆盖范围见 [ThemePreset] 说明）。 */
+fun ThemeConfig.withPreset(p: ThemePreset): ThemeConfig = copy(
+    mode = p.mode,
+    radiusScale = p.radiusScale,
+    glassAlpha = p.glassAlpha,
+).withAccent(dark = p.mode == ThemeMode.DARK, argb = p.accentArgb)
+    .withBarGlass(p.barGlass)
+
+/**
+ * 当前配置是否与预设完全一致（只比预设覆盖的项）。
+ * 套过预设又微调过 → 不一致，界面据此显示「基于某预设已修改」。
+ */
+fun ThemeConfig.matchesPreset(p: ThemePreset): Boolean =
+    mode == p.mode &&
+        accentArgbFor(p.mode == ThemeMode.DARK) == p.accentArgb &&
+        kotlin.math.abs(radiusScale - p.radiusScale) < 0.001f &&
+        kotlin.math.abs(glassAlpha - p.glassAlpha) < 0.001f &&
+        barGlassTop == p.barGlass.top &&
+        barGlassChat == p.barGlass.chat &&
+        kotlin.math.abs(barGlassAlpha - p.barGlass.alpha) < 0.001f
+
+/* ---------------- 我的主题（多槽命名存档） ---------------- */
+
+/**
+ * 一个命名主题槽。存的是主题码原文而不是解码后的配置：
+ * 旧版单槽迁移过来的码不含栏板玻璃，套用时要按「保留当前栏板」解码，
+ * 提前解码成配置就会把这层语义丢掉。
+ */
+data class NamedTheme(val name: String, val code: String) {
+    fun config(
+        fallbackBarGlass: dev.jishu.agent.core.GlassCfg = dev.jishu.agent.core.GlassCfg(),
+    ): ThemeConfig? = decodeThemeConfig(code, fallbackBarGlass)
+}
+
+/** 多槽存档序列化：一行一个，名字 URL 编码后与主题码用制表符分隔（名字里有逗号/空格都不怕）。 */
+fun encodeSavedThemes(list: List<NamedTheme>): String = list.joinToString("\n") {
+    java.net.URLEncoder.encode(it.name, "UTF-8") + "\t" + it.code
+}
+
+/** 解析多槽存档；坏行跳过、同名只留第一个，一行坏不拖垮整份列表。 */
+fun decodeSavedThemes(raw: String): List<NamedTheme> {
+    if (raw.isBlank()) return emptyList()
+    val seen = HashSet<String>()
+    return raw.split("\n").mapNotNull { line ->
+        val tab = line.indexOf('\t')
+        if (tab <= 0) return@mapNotNull null
+        val name = try {
+            java.net.URLDecoder.decode(line.substring(0, tab), "UTF-8")
+        } catch (e: Exception) {
+            return@mapNotNull null
+        }.trim()
+        val code = line.substring(tab + 1).trim()
+        if (name.isEmpty() || code.isEmpty() || !seen.add(name)) null
+        else NamedTheme(name, code)
+    }
+}
+
+/** 旧版单槽「我的主题」迁移成多槽列表的第一项；旧码解不出就不迁（不造假槽）。 */
+fun migrateLegacySavedTheme(oldCode: String): List<NamedTheme> =
+    if (oldCode.isNotBlank() && decodeThemeConfig(oldCode) != null) {
+        listOf(NamedTheme("我的主题", oldCode.trim()))
+    } else {
+        emptyList()
+    }
+
+/** 主题名规范化：去首尾空白、内部连续空白（含粘贴带进来的制表符/换行）压成一个空格。 */
+fun normalizeThemeName(name: String): String = name.trim().replace(Regex("\\s+"), " ")
+
+/** 没填名字保存时自动起一个不重名的：「我的主题 1」「我的主题 2」… */
+fun nextAutoThemeName(existing: List<NamedTheme>): String {
+    val names = existing.map { it.name }.toSet()
+    var i = 1
+    while ("我的主题 $i" in names) i++
+    return "我的主题 $i"
+}
+
+/* ---------------- 自定义主色 hex ---------------- */
+
+/** ARGB → 「#RRGGBB」回填文本。 */
+fun hexOfArgb(argb: Int): String = "#%06X".format(argb and 0xFFFFFF)
+
+/** hex 解析结果：成功给颜色，失败给一句能直接显示的原因。 */
+data class HexParse(val argb: Int?, val error: String?)
+
+/**
+ * 解析自定义主色，接受 #RRGGBB / RRGGBB / #RGB 简写，全角井号也认。
+ * 失败原因具体到「几位不对 / 哪个字符不对」，不让用户对着没反应的按钮猜。
+ */
+fun parseHexColorDetailed(input: String): HexParse {
+    val t = input.trim().replace('＃', '#').removePrefix("#").trim()
+    if (t.isEmpty()) return HexParse(null, "还没填颜色。格式是 #RRGGBB，比如 #7C4DFF。")
+    val bad = t.firstOrNull { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
+    if (bad != null) {
+        return HexParse(null, "「$bad」不是十六进制字符，只能用 0-9 和 A-F，比如 #7C4DFF。")
+    }
+    return when (t.length) {
+        6 -> HexParse((0xFF000000L or t.toLong(16)).toInt(), null)
+        3 -> {
+            val expanded = t.map { "$it$it" }.joinToString("")
+            HexParse((0xFF000000L or expanded.toLong(16)).toInt(), null)
+        }
+        else -> HexParse(null, "需要 6 位十六进制（#RRGGBB），你填了 ${t.length} 位。")
+    }
+}
 
 /** 解析 #RRGGBB / RRGGBB，失败返回 null。 */
-fun parseHexColor(input: String): Int? {
-    val t = input.trim().removePrefix("#")
-    if (t.length != 6) return null
-    return try { (0xFF000000L or java.lang.Long.parseLong(t, 16)).toInt() }
-    catch (e: Exception) { null }
-}
+fun parseHexColor(input: String): Int? = parseHexColorDetailed(input).argb
 
 
 /* ---------------- 分段控件（Expressive ButtonGroup 思路，手写，零新增依赖） ---------------- */

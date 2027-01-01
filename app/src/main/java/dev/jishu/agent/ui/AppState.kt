@@ -268,8 +268,14 @@ class AppState(val ctx: Context) {
     fun applyThemeConfig(cfg: ThemeConfig): Unit = theme.applyThemeConfig(cfg)
     val glassCfg: dev.jishu.agent.core.GlassCfg get() = theme.glassCfg
     fun applyGlass(cfg: dev.jishu.agent.core.GlassCfg): Unit = theme.applyGlass(cfg)
-    val customThemePreset: String get() = theme.customThemePreset
-    fun saveCustomThemePreset(): Unit = theme.saveCustomThemePreset()
+    val savedThemes: List<NamedTheme> get() = theme.savedThemes
+    fun applyPreset(preset: ThemePreset): Unit = theme.applyPreset(preset)
+    fun presetModified(): ThemePreset? = theme.presetModified()
+    fun saveTheme(name: String, overwrite: Boolean = false): Boolean = theme.saveTheme(name, overwrite)
+    fun deleteTheme(name: String): Unit = theme.deleteTheme(name)
+    fun applySavedTheme(t: NamedTheme): Boolean = theme.applySavedTheme(t)
+    fun currentThemeCode(): String = theme.currentThemeCode()
+    fun importThemeCode(code: String): ThemeDecodeResult = theme.importThemeCode(code)
 
     /* ---------------- Linux 环境总览（模块二） ---------------- */
 

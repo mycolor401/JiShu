@@ -479,7 +479,7 @@ fun SettingsSectionPage(
         } else onBack,
         // 主题页预览吸顶常驻：原来一张大卡夹在预设与设置之间占位，
         // 滚到滑块处又看不见了；改紧凑条吸顶，改哪项都即时可见。
-        pinned = if (sectionId == "theme") ({ ThemePreviewStrip() }) else null,
+        pinned = if (sectionId == "theme") ({ ThemePreviewStrip(app) }) else null,
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             LocalOpenEditor provides onOpenEditor,
@@ -4022,110 +4022,379 @@ private fun MediaSection(app: AppState) {
 }
 
 /**
- * 主题页吸顶小预览：助手/用户气泡 + 主按钮 + 标签 + Aa 一行紧凑呈现。
- * 用户气泡与对话页同口径（AccentStrong 85% + 白字），原大卡预览是白底，
- * 和真机对不上。所有颜色/圆角/字号都读主题 token，改设置即时反映。
+ * 主题页吸顶小预览：助手/用户气泡 + 主按钮 + 标签 + Aa 一行紧凑呈现，
+ * 点「展开预览」多出对话正文与代码两块小样，字号/行距/代码字号
+ * 都按当前设置实时显示（拖滑块时不用切回对话页看效果）。
+ * 用户气泡与对话页同口径（AccentStrong 85% + 白字）。所有颜色/圆角读主题 token。
  */
 @Composable
-private fun ThemePreviewStrip() {
+private fun ThemePreviewStrip(app: AppState) {
+    val cfg = app.themeConfig
+    var expanded by remember { mutableStateOf(false) }
     Surface(
         color = Card,
         shape = CardShape,
         border = BorderStroke(1.dp, Line),
-        // 纯预览不可操作：清语义，免得读屏把死按钮播报成可点
-        modifier = Modifier.fillMaxWidth().clearAndSetSemantics { },
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                Modifier.weight(1f).background(CardAlt, BubbleShape)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("助手消息", color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                Text("次级说明", color = TextSub, fontSize = 12.5.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                // 纯预览不可操作：清语义，免得读屏把死按钮播报成可点
+                Row(
+                    Modifier.weight(1f).clearAndSetSemantics { },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        Modifier.weight(1f).background(CardAlt, BubbleShape)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("助手消息", color = TextMain, fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Text("次级说明", color = TextSub, fontSize = 12.5.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    }
+                    Box(
+                        Modifier.background(AccentStrong.copy(alpha = 0.85f), BubbleShape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Text("用户气泡", color = Color.White, fontSize = 13.sp, maxLines = 1)
+                    }
+                    JButton("按钮", small = true, onClick = {})
+                    // 大字号时先撤标签/Aa 给气泡让宽，免得试字号时预览先被裁
+                    if (LocalDensity.current.fontScale <= 1.1f) {
+                        JStatusChip("标签", JChipKind.Ok)
+                        Text("Aa", color = TextMain, fontSize = 15.sp, maxLines = 1)
+                    }
+                }
+                // 命中区至少 48dp 高（原 padding 撑出约 30dp，太难点），role=Button
+                // 让读屏播报成按钮而不是普通文字；文案本身区分展开/收起。
+                Box(
+                    Modifier
+                        .clip(ChipShape)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                            expanded = !expanded
+                        }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (expanded) "收起预览" else "展开预览",
+                        color = AccentDeep,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
             }
-            Box(
-                Modifier.background(AccentStrong.copy(alpha = 0.85f), BubbleShape)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Text("用户气泡", color = Color.White, fontSize = 13.sp, maxLines = 1)
-            }
-            JButton("按钮", small = true, onClick = {})
-            // 大字号时先撤标签/Aa 给气泡让宽，免得试字号时预览先被裁
-            if (LocalDensity.current.fontScale <= 1.1f) {
-                JStatusChip("标签", JChipKind.Ok)
-                Text("Aa", color = TextMain, fontSize = 15.sp, maxLines = 1)
+            if (expanded) {
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.fillMaxWidth().clearAndSetSemantics { }) {
+                    Text("对话正文（对话字号 + 行距）", color = TextDim, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    // 与 MdText 同口径：正文 15sp、行高 22sp，再乘对话字号与行距缩放；
+                    // 全局字号已经由 LocalDensity 作用在 sp 上，这里不用重复乘。
+                    Text(
+                        "对话正文预览，第一行看字号大小。\n第二行看行距，拖行距滑块时两行间距会跟着变。",
+                        color = TextMain,
+                        fontSize = (15f * cfg.chatFontScale).sp,
+                        lineHeight = (22f * cfg.chatFontScale * cfg.lineHeightScale).sp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CardAlt, BubbleShape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("代码（代码字号）", color = TextDim, fontSize = 11.sp)
+                    Spacer(Modifier.height(4.dp))
+                    // 与对话页代码块（MdText CodeBox）同口径：13sp 等宽、行高 18sp、
+                    // TextMain 纯色无语法高亮。字号要乘 codeFontScale×chatFontScale：
+                    // 真实代码块在 ChatFontScale 内，LocalDensity.fontScale 已带对话
+                    // 字号，CodeBox 再乘代码字号，两项叠乘才是对话页的实际大小；
+                    // 预览不在那层密度里，少乘一项就会比真实代码小一截。
+                    Text(
+                        "// 主题预览\nval theme = \"机枢\"\napplyTheme(theme)",
+                        color = TextMain,
+                        fontSize = (13f * cfg.codeFontScale * cfg.chatFontScale).sp,
+                        lineHeight = (18f * cfg.codeFontScale * cfg.chatFontScale).sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(CardAlt, ChipShape)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
             }
         }
     }
 }
 
+/** 主题页各组的就地反馈：成功绿字、失败红字，说明全文显示不省略。 */
+@Composable
+private fun ThemeFeedback(msg: String, isError: Boolean = false) {
+    if (msg.isBlank()) return
+    Text(
+        msg,
+        color = if (isError) Danger else AccentDeep,
+        fontSize = 12.5.sp,
+        lineHeight = 17.sp,
+        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+    )
+}
+
 @Composable
 private fun ThemeSection(app: AppState) {
     val cfg = app.themeConfig
+    val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+    val dark = cfg.resolvedDark(systemDark)
+    val accent = cfg.accentArgbFor(dark)
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
 
-    // 分组白卡（与管理中心一级/子页统一口径）：原来整页一张巨卡、段间只靠
-    // 分割线+小标签，分界不清；现在四组各自成卡落在灰底上。
+    var saveName by remember { mutableStateOf("") }
+    var pendingOverwrite by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<NamedTheme?>(null) }
+    var importInput by remember { mutableStateOf("") }
+    var codeError by remember { mutableStateOf("") }
+
+    // 各组成功反馈绑产生它时的（配置, 实际明暗）快照：之后配置或明暗一变
+    // （拖滑块、点色板、套预设、系统切深色……）文案自动过期隐藏，不再挂着
+    // 「已整组恢复默认 / 已应用某色 / 已复制当前主题码」误导。快照在赋值时
+    // 现读 app.themeConfig，所以套用/导入这类先改配置再写反馈的也对得上。
+    var saveMsg by remember { mutableStateOf("") }
+    var saveMsgAt by remember { mutableStateOf<Pair<ThemeConfig, Boolean>?>(null) }
+    var hexMsg by remember { mutableStateOf("") }
+    var hexMsgAt by remember { mutableStateOf<Pair<ThemeConfig, Boolean>?>(null) }
+    var layoutMsg by remember { mutableStateOf("") }
+    var layoutMsgAt by remember { mutableStateOf<Pair<ThemeConfig, Boolean>?>(null) }
+    var codeMsg by remember { mutableStateOf("") }
+    var codeMsgAt by remember { mutableStateOf<Pair<ThemeConfig, Boolean>?>(null) }
+    fun feedbackSnapshot(): Pair<ThemeConfig, Boolean> =
+        app.themeConfig to app.themeConfig.resolvedDark(systemDark)
+    fun setSaveMsg(msg: String) { saveMsg = msg; saveMsgAt = feedbackSnapshot() }
+    fun setHexMsg(msg: String) { hexMsg = msg; hexMsgAt = feedbackSnapshot() }
+    fun setLayoutMsg(msg: String) { layoutMsg = msg; layoutMsgAt = feedbackSnapshot() }
+    fun setCodeMsg(msg: String) { codeMsg = msg; codeMsgAt = feedbackSnapshot() }
+    val feedbackNow = cfg to dark
+
+    // 分组白卡（与管理中心一级/子页统一口径）：每组各自成卡落在灰底上。
     // ① 预设主题放最前：多数人挑一套就走，一键动作不该埋在预览和滑块后面
     JFlatSection(title = "预设主题") {
-        JHint("顶部小预览吸顶常驻，改预设、颜色、圆角、字号都立刻能看到效果。")
-        val themePresets = listOf(
-            "暗夜" to ThemeConfig(dark = true, accentArgb = 0xFF00A870.toInt()),
-            "纸白" to ThemeConfig(dark = false, accentArgb = 0xFF3B82F6.toInt()),
-            "海洋" to ThemeConfig(dark = true, accentArgb = 0xFF06B6D4.toInt(), radiusScale = 1.15f),
-            "森林" to ThemeConfig(dark = false, accentArgb = 0xFF10B981.toInt(), radiusScale = 0.85f),
-            "曜石" to ThemeConfig(dark = true, accentArgb = 0xFF9B9AFB.toInt(), glassAlpha = 0.24f),
-            "晨雾" to ThemeConfig(dark = false, accentArgb = 0xFFF59E0B.toInt()),
-        )
-        val selectedPreset = themePresets.indexOfFirst { (_, pc) ->
-            pc.dark == cfg.dark && pc.accentArgb == cfg.accentArgb &&
-                pc.radiusScale == cfg.radiusScale && pc.glassAlpha == cfg.glassAlpha
-        }
+        JHint("点一套立刻套用：明暗模式、主色、圆角、卡片高光和栏板玻璃一起换；字号、行距、代码字号这些阅读参数保留你的微调，另一明暗的主色也不动。顶部预览条点「展开预览」能看对话与代码效果。")
+        val selectedPreset = themePresets.indexOfFirst { cfg.matchesPreset(it) }
         JSegmented(
-            items = themePresets.map { it.first },
+            items = themePresets.map { it.name },
             selectedIndex = selectedPreset,
-            onSelect = {
-                // 预设只覆盖明暗/主色/圆角/高光四项，字号四项微调保留不冲掉
-                val pc = themePresets[it].second
-                app.applyThemeConfig(cfg.copy(dark = pc.dark, accentArgb = pc.accentArgb, radiusScale = pc.radiusScale, glassAlpha = pc.glassAlpha))
-            },
+            onSelect = { app.applyPreset(themePresets[it]) },
             modifier = Modifier.padding(top = 8.dp),
         )
-
-        // 我的主题：存当前配置 / 一键套用。两钮等宽填满整行（单钮时整行宽），
-        // 不再左贴一小块、右侧留空。
-        val saved = decodeThemeConfig(app.customThemePreset)
-        Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            JButton(
-                "存为我的主题", kind = JBtn.Secondary, small = true,
-                modifier = Modifier.weight(1f),
-                onClick = { app.saveCustomThemePreset() },
-            )
-            if (saved != null) {
-                JButton(
-                    "我的主题", kind = JBtn.Ghost, small = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { app.applyThemeConfig(saved) },
-                )
+        val modified = app.presetModified()
+        when {
+            selectedPreset >= 0 -> {
+                val p = themePresets[selectedPreset]
+                ThemeFeedback("当前完整套用「${p.name}」：${p.desc}")
             }
+            modified != null -> {
+                Text(
+                    "基于「${modified.name}」已修改",
+                    color = Warn,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+                JHint("你微调过「${modified.name}」覆盖的项（模式、主色、圆角、卡片高光或栏板玻璃），所以现在不算完整套用该预设。重新点一次「${modified.name}」可恢复预设原样，你的字号行距微调仍会保留。")
+            }
+            else -> JHint("当前是自定义组合，没有完整套用任何一套预设。")
         }
+        Spacer(Modifier.height(4.dp))
     }
 
-    // ② 颜色：明暗与主色是一组决策（先定底再定色），收进同一段
-    JFlatSection(title = "明暗与主色") {
-        JSwitchRow(
-            title = "暗色模式",
-            subtitle = "底色/文字/描边整套切换",
-            checked = cfg.dark,
-            onChange = { app.applyThemeConfig(cfg.copy(dark = it)) },
+    // ② 我的主题：多槽命名保存，覆盖要确认，删除要确认，每行可套用/复制码/删除
+    JFlatSection(title = "我的主题") {
+        JHint("把当前整套主题存成命名槽，可以多存几套来回换；每一行都能套用、复制主题码或删除。旧版存的那一套已经自动迁进来，不用重新存。")
+        Spacer(Modifier.height(6.dp))
+        JInput(
+            label = "新主题名字（可不填，不填自动起名）",
+            value = saveName,
+            onChange = { saveName = it; setSaveMsg("") },
+            placeholder = "比如：夜里看的",
+            modifier = Modifier.fillMaxWidth(),
         )
+        JButton(
+            "保存当前主题", kind = JBtn.Secondary, small = true,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            onClick = {
+                val name = normalizeThemeName(saveName).ifBlank { nextAutoThemeName(app.savedThemes) }
+                if (app.savedThemes.any { it.name == name }) {
+                    pendingOverwrite = name
+                } else if (app.saveTheme(name)) {
+                    setSaveMsg("已保存「$name」，在下面列表里随时套用。")
+                    saveName = ""
+                }
+            },
+        )
+        ThemeFeedback(if (saveMsgAt == feedbackNow) saveMsg else "")
+        if (app.savedThemes.isEmpty()) {
+            JHint("还没有存过主题。调好一套后，在上面起名保存。")
+        } else {
+            app.savedThemes.forEachIndexed { i, theme ->
+                if (i > 0) JDivider()
+                val savedCfg = theme.config(fallbackBarGlass = app.glassCfg)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (savedCfg != null) {
+                        // 明/暗两份主色各一个小圆点，一眼看出这套的配色
+                        Box(
+                            Modifier.size(14.dp).clip(CircleShape)
+                                .background(Color(savedCfg.accentLightArgb))
+                                .border(1.dp, Line, CircleShape)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Box(
+                            Modifier.size(14.dp).clip(CircleShape)
+                                .background(Color(savedCfg.accentDarkArgb))
+                                .border(1.dp, Line, CircleShape)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(theme.name, color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(
+                            if (savedCfg == null) {
+                                "这套存档已损坏，套用不了，可以删除后重新保存。"
+                            } else {
+                                "${savedCfg.mode.label} · 浅主色 ${hexOfArgb(savedCfg.accentLightArgb)} · " +
+                                    "深主色 ${hexOfArgb(savedCfg.accentDarkArgb)} · " +
+                                    "圆角 ${"%.2f".format(savedCfg.radiusScale)}× · " +
+                                    if (theme.code.startsWith(THEME_CODE_PREFIX)) {
+                                        "栏板玻璃 二级页${if (savedCfg.barGlassTop) "开" else "关"}、" +
+                                            "对话页${if (savedCfg.barGlassChat) "开" else "关"}、" +
+                                            "不透明度 ${(savedCfg.barGlassAlpha * 100).toInt()}%"
+                                    } else {
+                                        "旧版存档不含栏板玻璃，套用时保留当前栏板设置"
+                                    }
+                            },
+                            color = TextDim,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                        )
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    JButton(
+                        "套用", kind = JBtn.Secondary, small = true,
+                        enabled = savedCfg != null,
+                        onClick = {
+                            setSaveMsg(if (app.applySavedTheme(theme)) {
+                                if (theme.code.startsWith(THEME_CODE_PREFIX)) {
+                                    "已套用「${theme.name}」，模式、双主色和栏板玻璃都已生效。"
+                                } else {
+                                    "已套用「${theme.name}」。这是旧版存档，不含栏板玻璃，已保留你当前的栏板设置。"
+                                }
+                            } else {
+                                "「${theme.name}」存档已损坏，套用失败，当前主题没变。"
+                            })
+                        },
+                    )
+                    JButton(
+                        "复制码", kind = JBtn.Ghost, small = true,
+                        onClick = {
+                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(theme.code))
+                            setSaveMsg("已复制「${theme.name}」的主题码，粘贴给别人就能导入同一套。")
+                        },
+                    )
+                    JButton(
+                        "删除", kind = JBtn.Danger, small = true,
+                        onClick = { pendingDelete = theme },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+
+    // 覆盖确认：同名保存绝不静默覆盖
+    pendingOverwrite?.let { name ->
+        JAlertDialog(
+            onDismissRequest = { pendingOverwrite = null },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("覆盖「$name」？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
+            text = {
+                JHint("已经有一套叫「$name」的主题。保存会用当前配置覆盖它，原来那套找不回来。想两套都留，取消后换个名字再保存。")
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    if (app.saveTheme(name, overwrite = true)) {
+                        setSaveMsg("已用当前配置覆盖「$name」。")
+                        saveName = ""
+                    }
+                    pendingOverwrite = null
+                }) { Text("覆盖保存", color = Danger) }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { pendingOverwrite = null }) { Text("取消", color = TextSub) }
+            },
+        )
+    }
+    pendingDelete?.let { theme ->
+        JAlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            containerColor = Card,
+            shape = CardShape,
+            title = { Text("删除「${theme.name}」？", color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.Normal) },
+            text = {
+                JHint("删掉后这套存档找不回来。当前正在用的主题不受影响，只是以后不能再一键套用这一套。")
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    app.deleteTheme(theme.name)
+                    setSaveMsg("已删除「${theme.name}」。")
+                    pendingDelete = null
+                }) { Text("删除", color = Danger) }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { pendingDelete = null }) { Text("取消", color = TextSub) }
+            },
+        )
+    }
+
+    // ③ 明暗与主色：一组决策（先定底再定色），收进同一段
+    JFlatSection(title = "明暗与主色") {
+        Text("明暗模式", color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        JSegmented(
+            items = listOf("浅色", "深色", "跟随系统"),
+            selectedIndex = cfg.mode.ordinal,
+            onSelect = { app.applyThemeConfig(cfg.copy(mode = ThemeMode.entries[it])) },
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        JHint(
+            when (cfg.mode) {
+                ThemeMode.SYSTEM ->
+                    "跟随系统：系统开深色模式这里就深色，关了就浅色。现在系统是${if (systemDark) "深色" else "浅色"}，所以当前实际显示${if (dark) "深色" else "浅色"}。"
+                ThemeMode.LIGHT -> "固定浅色，不随系统变化。想让它跟着系统走，选「跟随系统」。"
+                ThemeMode.DARK -> "固定深色，不随系统变化。想让它跟着系统走，选「跟随系统」。"
+            }
+        )
+        Spacer(Modifier.height(8.dp))
         JDivider()
+        Text(
+            "主色（${if (dark) "深色" else "浅色"}时）",
+            color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(top = 10.dp),
+        )
+        JHint(
+            "明暗各记一份主色：现在改的是${if (dark) "深色" else "浅色"}那份（当前 ${hexOfArgb(accent)}），" +
+                "切到${if (dark) "浅色" else "深色"}还是它自己原来那份（${hexOfArgb(cfg.accentArgbFor(!dark))}），不会互相冲掉。"
+        )
         val presets = listOf(
             0xFF00A870.toInt(), 0xFF3B82F6.toInt(), 0xFF8B5CF6.toInt(),
             0xFFF59E0B.toInt(), 0xFFEF4444.toInt(), 0xFF06B6D4.toInt(),
@@ -4141,7 +4410,7 @@ private fun ThemeSection(app: AppState) {
             presets.chunked(6).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     row.forEach { argb ->
-                        val selected = argb == cfg.accentArgb
+                        val selected = argb == accent
                         // 视觉 38dp 圆点不变，命中区扩 48dp（布局仍占 38，行高/均布不动）
                         Box(Modifier.touchTarget48(38.dp, 38.dp), contentAlignment = Alignment.Center) {
                             Box(
@@ -4152,7 +4421,7 @@ private fun ThemeSection(app: AppState) {
                                     .clickable(
                                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                                         indication = null,
-                                    ) { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
+                                    ) { app.applyThemeConfig(cfg.withAccent(dark, argb)) }
                             )
                             Box(
                                 Modifier
@@ -4160,34 +4429,61 @@ private fun ThemeSection(app: AppState) {
                                     .clip(CircleShape)
                                     .background(Color(argb))
                                     .border(if (selected) 2.5.dp else 1.dp, if (selected) TextMain else Line, CircleShape)
-                                    .clickable { app.applyThemeConfig(cfg.copy(accentArgb = argb)) }
+                                    .clickable { app.applyThemeConfig(cfg.withAccent(dark, argb)) }
                             )
                         }
                     }
                 }
             }
         }
-        var hexInput by remember { mutableStateOf("") }
-        JField(
+        // 输入框回填当前色：打开就看得见现在是什么色，改哪一位都心里有数；
+        // 主色从别处变了（点色板/套预设）输入框跟着刷新。
+        var hexInput by remember(accent) { mutableStateOf(hexOfArgb(accent)) }
+        var hexError by remember(accent) { mutableStateOf("") }
+        JInput(
             label = "自定义主色（#RRGGBB）",
             value = hexInput,
-            onChange = { hexInput = it },
+            onChange = { hexInput = it; hexError = ""; setHexMsg("") },
             placeholder = "#7C4DFF",
+            isError = hexError.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
         )
-        JButton(
-            "应用自定义色", kind = JBtn.Secondary, small = true,
-            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-            onClick = {
-                val c = parseHexColor(hexInput)
-                if (c != null) app.applyThemeConfig(cfg.copy(accentArgb = c))
-            },
-        )
+        ThemeFeedback(hexError, isError = true)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            JButton(
+                "应用自定义色", kind = JBtn.Secondary, small = true,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val parsed = parseHexColorDetailed(hexInput)
+                    if (parsed.argb != null) {
+                        app.applyThemeConfig(cfg.withAccent(dark, parsed.argb))
+                        setHexMsg("已应用 ${hexOfArgb(parsed.argb)} 到${if (dark) "深色" else "浅色"}主色。")
+                    } else {
+                        hexError = parsed.error ?: "这个颜色填得不对，格式是 #RRGGBB，比如 #7C4DFF。"
+                        setHexMsg("")
+                    }
+                },
+            )
+            JButton(
+                "填回当前色", kind = JBtn.Ghost, small = true,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    hexInput = hexOfArgb(accent)
+                    hexError = ""
+                },
+            )
+        }
+        ThemeFeedback(if (hexMsgAt == feedbackNow) hexMsg else "")
     }
 
-    // ③ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（无底栏）。
+    // ④ 栏板玻璃：二级页顶栏（一块）/对话页顶栏（单独）两个开关 + 共用强度（无底栏）。
     // 与下面的「卡片高光」是两回事：那个是卡片表面的高光层，这个是栏板的半透明。
     JFlatSection(title = "栏板玻璃") {
         val glass = app.glassCfg
+        JHint("栏板玻璃属于主题配置：套预设、存我的主题、分享主题码都会带上它。")
         JSwitchRow(
             title = "顶栏玻璃（二级页）",
             subtitle = "半透明顶栏 + 底部渐变，内容从栏下滚过",
@@ -4208,20 +4504,44 @@ private fun ThemeSection(app: AppState) {
             valueRange = 0.5f..1f,
             onChange = { app.applyGlass(glass.copy(alpha = it)) },
             valueText = "${(glass.alpha * 100).toInt()}%",
+            defaultValue = 0.88f,
+            onReset = { app.applyGlass(glass.copy(alpha = 0.88f)) },
         )
-        JHint("越低越透（下限 50% 保证文字可读）；100% = 不透明。各顶栏共用这一档强度。")
+        JHint("越低越透（下限 50% 保证文字可读）；100% = 不透明。各顶栏共用这一档强度。它和下面「卡片高光」是两回事：这个管顶栏半透明，那个管卡片表面反光。")
         Spacer(Modifier.height(6.dp))
     }
 
-    // ④ 文字与布局：缩放滑块一组；卡片高光属于表面质感，跟圆角放一起。
-    // 滑块行之间加内缩分割线，行界与开关行一致，不再连成一片。
-    JFlatSection(title = "文字与布局") {
+    // ⑤ 文字与布局：缩放滑块一组；卡片高光属于表面质感，跟圆角放一起。
+    // 每项偏离默认值时值旁出现「复位」，组头可整组恢复默认。
+    val layoutModified = cfg.glassAlpha != 0.14f || cfg.radiusScale != 1f || cfg.fontScale != 1f ||
+        cfg.chatFontScale != 1f || cfg.lineHeightScale != 1f || cfg.codeFontScale != 1f
+    JFlatSection(
+        title = "文字与布局",
+        trailing = {
+            if (layoutModified) {
+                JTextButton(onClick = {
+                    app.applyThemeConfig(
+                        cfg.copy(
+                            glassAlpha = 0.14f, radiusScale = 1f, fontScale = 1f,
+                            chatFontScale = 1f, lineHeightScale = 1f, codeFontScale = 1f,
+                        )
+                    )
+                    setLayoutMsg("已整组恢复默认：卡片高光 14%，圆角、字号、对话字号、行距、代码字号都是 1.00×。")
+                }) {
+                    Text("整组恢复默认", color = AccentDeep, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        },
+    ) {
+        JHint("每项滑块偏离默认值时，数值旁会出现「复位」，点一下只恢复那一项；组标题右侧可整组恢复默认。")
         JRangeRow(
             title = "卡片高光",
             value = cfg.glassAlpha,
             valueRange = 0f..0.4f,
             onChange = { app.applyThemeConfig(cfg.copy(glassAlpha = it)) },
             valueText = "${(cfg.glassAlpha * 100).toInt()}%",
+            defaultValue = 0.14f,
+            onReset = { app.applyThemeConfig(cfg.copy(glassAlpha = 0.14f)) },
         )
         JDivider()
         JRangeRow(
@@ -4229,6 +4549,8 @@ private fun ThemeSection(app: AppState) {
             value = cfg.radiusScale,
             valueRange = 0.5f..1.6f,
             onChange = { app.applyThemeConfig(cfg.copy(radiusScale = it)) },
+            defaultValue = 1f,
+            onReset = { app.applyThemeConfig(cfg.copy(radiusScale = 1f)) },
         )
         JDivider()
         JRangeRow(
@@ -4236,6 +4558,8 @@ private fun ThemeSection(app: AppState) {
             value = cfg.fontScale,
             valueRange = 0.85f..1.3f,
             onChange = { app.applyThemeConfig(cfg.copy(fontScale = it)) },
+            defaultValue = 1f,
+            onReset = { app.applyThemeConfig(cfg.copy(fontScale = 1f)) },
         )
         JDivider()
         JRangeRow(
@@ -4244,6 +4568,8 @@ private fun ThemeSection(app: AppState) {
             valueRange = 0.8f..1.6f,
             onChange = { app.applyThemeConfig(cfg.copy(chatFontScale = it)) },
             valueText = "%.2f×".format(cfg.chatFontScale),
+            defaultValue = 1f,
+            onReset = { app.applyThemeConfig(cfg.copy(chatFontScale = 1f)) },
         )
         JDivider()
         JRangeRow(
@@ -4251,6 +4577,8 @@ private fun ThemeSection(app: AppState) {
             value = cfg.lineHeightScale,
             valueRange = 0.9f..1.5f,
             onChange = { app.applyThemeConfig(cfg.copy(lineHeightScale = it)) },
+            defaultValue = 1f,
+            onReset = { app.applyThemeConfig(cfg.copy(lineHeightScale = 1f)) },
         )
         JDivider()
         JRangeRow(
@@ -4258,8 +4586,80 @@ private fun ThemeSection(app: AppState) {
             value = cfg.codeFontScale,
             valueRange = 0.8f..1.5f,
             onChange = { app.applyThemeConfig(cfg.copy(codeFontScale = it)) },
+            defaultValue = 1f,
+            onReset = { app.applyThemeConfig(cfg.copy(codeFontScale = 1f)) },
         )
+        ThemeFeedback(if (layoutMsgAt == feedbackNow) layoutMsg else "")
         Spacer(Modifier.height(6.dp))
+    }
+
+    // ⑥ 分享与导入：主题码复制/粘贴，导入先校验、失败说明原因且不动当前主题
+    JFlatSection(title = "分享与导入") {
+        JHint("主题码包含明暗模式、明暗两份主色、圆角、字号、行距、代码字号、卡片高光和栏板玻璃。复制发给别人，对方粘贴导入就能套用同一套。旧版主题码也能导入，只是没有栏板玻璃信息，会保留导入方当前的栏板设置。")
+        JButton(
+            "复制当前主题码", kind = JBtn.Secondary, small = true,
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            onClick = {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(app.currentThemeCode()))
+                setCodeMsg("已复制当前主题码，粘贴到聊天或备忘录里就能分享。")
+                codeError = ""
+            },
+        )
+        Spacer(Modifier.height(8.dp))
+        JInput(
+            label = "导入主题码",
+            value = importInput,
+            onChange = { importInput = it; codeError = ""; setCodeMsg("") },
+            placeholder = "粘贴 JiShuTheme:v2: 开头的整段码",
+            singleLine = false,
+            maxLines = 3,
+            isError = codeError.isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        ThemeFeedback(codeError, isError = true)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            JButton(
+                "从剪贴板粘贴", kind = JBtn.Ghost, small = true,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    val text = clipboard.getText()?.text.orEmpty()
+                    if (text.isBlank()) {
+                        codeError = "剪贴板里没有文字。先复制一段主题码，再点粘贴。"
+                        setCodeMsg("")
+                    } else {
+                        importInput = text
+                        codeError = ""
+                        setCodeMsg("已粘贴，确认无误后点「导入并套用」。")
+                    }
+                },
+            )
+            JButton(
+                "导入并套用", kind = JBtn.Primary, small = true,
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    when (val result = app.importThemeCode(importInput)) {
+                        is ThemeDecodeResult.Err -> {
+                            codeError = result.reason
+                            setCodeMsg("")
+                        }
+                        is ThemeDecodeResult.Ok -> {
+                            codeError = ""
+                            setCodeMsg(if (result.legacy) {
+                                "已导入旧版主题码并套用。旧码不含栏板玻璃，已保留你当前的栏板设置；旧码的单主色已同时填入明暗两份，之后可以分别改。"
+                            } else {
+                                "已导入并套用这套主题，模式、明暗双主色和栏板玻璃都按主题码生效。"
+                            })
+                            importInput = ""
+                        }
+                    }
+                },
+            )
+        }
+        ThemeFeedback(if (codeMsgAt == feedbackNow) codeMsg else "")
+        Spacer(Modifier.height(4.dp))
     }
 }
 

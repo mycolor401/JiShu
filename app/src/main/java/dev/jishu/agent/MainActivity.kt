@@ -31,8 +31,16 @@ class MainActivity : ComponentActivity() {
         state = AppState(applicationContext)
         setContent {
             val cfg = state.themeConfig
+            // 明暗三档在这里落定：跟随系统读系统深色；主色取当前明暗对应的那一槽。
+            // uiMode 已声明进 manifest 的 configChanges：系统切深色只走
+            // onConfigurationChanged 不重建 Activity，LocalConfiguration 更新后
+            // isSystemInDarkTheme 重组刷新明暗，导航栈/AppState/输入原样保留
+            // （重建会把 remember 的导航与未发送输入一起丢掉）。本应用没有
+            // values-night 等夜间资源、状态栏色走 SideEffect 按主题底色同步，
+            // 所以自行处理 uiMode 不会漏掉资源重载。
+            val dark = cfg.resolvedDark(androidx.compose.foundation.isSystemInDarkTheme())
             JiShuTheme(
-                colors = jiShuColors(cfg.dark, Color(cfg.accentArgb), cfg.radiusScale, cfg.glassAlpha),
+                colors = jiShuColors(dark, Color(cfg.accentArgbFor(dark)), cfg.radiusScale, cfg.glassAlpha),
                 fontScale = cfg.fontScale,
             ) {
                 JiShuApp(state)

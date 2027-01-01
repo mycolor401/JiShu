@@ -775,6 +775,94 @@ class Prefs(private val ctx: Context) {
         get() = sp.getString("theme_custom_preset", "") ?: ""
         set(v) = sp.edit().putString("theme_custom_preset", v).apply()
 
+    /**
+     * 明暗模式三档（light/dark/system）。null = 旧存档还没有这个键，
+     * ThemeState 据此按旧 theme_dark 布尔迁移并回写，迁移只发生一次。
+     */
+    var themeModeRaw: String?
+        get() = sp.getString("theme_mode", null)
+        set(v) = sp.edit().putString("theme_mode", v).apply()
+
+    /** 浅色主色。null = 旧存档，迁移时与深色槽一起填旧 theme_accent_argb。 */
+    var themeAccentLightArgb: Int?
+        get() = if (sp.contains("theme_accent_light_argb")) sp.getInt("theme_accent_light_argb", 0) else null
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("theme_accent_light_argb") else e.putInt("theme_accent_light_argb", v)
+            e.apply()
+        }
+
+    /** 深色主色。null = 旧存档，迁移口径同浅色槽。 */
+    var themeAccentDarkArgb: Int?
+        get() = if (sp.contains("theme_accent_dark_argb")) sp.getInt("theme_accent_dark_argb", 0) else null
+        set(v) {
+            val e = sp.edit()
+            if (v == null) e.remove("theme_accent_dark_argb") else e.putInt("theme_accent_dark_argb", v)
+            e.apply()
+        }
+
+    /**
+     * 「我的主题」多槽存档（encodeSavedThemes 格式）。
+     * null = 还没迁移过旧单槽；空串 = 迁移过且槽已删空——两者必须分清，
+     * 否则删光后下次启动会把旧单槽重新迁回来。
+     */
+    var themeSavedThemesRaw: String?
+        get() = sp.getString("theme_saved_themes", null)
+        set(v) = sp.edit().putString("theme_saved_themes", v).apply()
+
+    /** 上次套用的预设名（空串=没套过/已改走存档主题），「已修改」提示靠它跨重启保留。 */
+    var themeLastPreset: String
+        get() = sp.getString("theme_last_preset", "") ?: ""
+        set(v) = sp.edit().putString("theme_last_preset", v).apply()
+
+    /**
+     * 整套主题一次写入（单个 editor）：滑块拖动每 tick 都走这里，
+     * 不能拆成十几个 edit().apply() 排队写盘。数值钳制与各单项 setter 同口径。
+     * [legacyDark] 为 null 表示跟随系统、旧布尔键保持不动（降级兼容，见 ThemeState）。
+     */
+    fun saveThemeState(
+        mode: String,
+        accentLightArgb: Int,
+        accentDarkArgb: Int,
+        radiusScale: Float,
+        fontScale: Float,
+        lineHeightScale: Float,
+        codeFontScale: Float,
+        glassAlpha: Float,
+        chatFontScale: Float,
+        barGlassTop: Boolean,
+        barGlassChat: Boolean,
+        barGlassAlpha: Float,
+        legacyDark: Boolean?,
+        legacyAccentArgb: Int,
+    ) {
+        val e = sp.edit()
+            .putString("theme_mode", mode)
+            .putInt("theme_accent_light_argb", accentLightArgb)
+            .putInt("theme_accent_dark_argb", accentDarkArgb)
+            .putFloat("theme_radius_scale", radiusScale.coerceIn(0.5f, 1.6f))
+            .putFloat("theme_font_scale", fontScale.coerceIn(0.85f, 1.3f))
+            .putFloat("theme_line_height_scale", lineHeightScale.coerceIn(0.9f, 1.5f))
+            .putFloat("theme_code_font_scale", codeFontScale.coerceIn(0.8f, 1.5f))
+            .putFloat("theme_glass_alpha", glassAlpha.coerceIn(0f, 0.4f))
+            .putFloat("theme_chat_font_scale", chatFontScale.coerceIn(0.8f, 1.6f))
+            .putBoolean("glass_top_bar", barGlassTop)
+            .putBoolean("glass_chat_bar", barGlassChat)
+            .putFloat("glass_bar_alpha", clampGlassAlpha(barGlassAlpha))
+            .putInt("theme_accent_argb", legacyAccentArgb)
+        if (legacyDark != null) e.putBoolean("theme_dark", legacyDark)
+        e.apply()
+    }
+
+    /**
+     * 多槽存档写入用 commit 同步落盘：这是低频用户动作，同步写无感；
+     * 若用 apply 异步写，用户删空槽后立刻杀进程，迁移哨兵可能没落盘、
+     * 旧单槽下次启动被重新迁回——正是哨兵要防的事。
+     */
+    fun writeThemeSavedThemes(raw: String) {
+        sp.edit().putString("theme_saved_themes", raw).commit()
+    }
+
     /* ---------------- 角色卡（模块四） ---------------- */
 
     /**
