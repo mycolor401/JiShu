@@ -158,6 +158,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                     val s = hit.meta
                     val active = s.id == state.session.sessionId
                     var menuOpen by remember(s.id) { mutableStateOf(false) }
+                    val menuGuard = remember(s.id) { MenuDismissGuard() }
                     JCard(
                         bg = if (active) AccentSoft else Card,
                         pad = 14.dp,
@@ -193,7 +194,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                             }
                             Box {
                                 IconButton(
-                                    onClick = { menuOpen = true },
+                                    onClick = { if (!menuGuard.shouldIgnoreTrigger()) menuOpen = true },
                                     modifier = Modifier.size(48.dp),
                                             backgroundColor = Color.Transparent, cornerRadius = 24.dp, minWidth = 48.dp, minHeight = 48.dp,
                                 ) {
@@ -206,7 +207,7 @@ fun SessionManagerScreen(state: AppState, onBack: () -> Unit) {
                                 }
                                 JMenu(
                                     expanded = menuOpen,
-                                    onDismissRequest = { menuOpen = false },
+                                    onDismissRequest = { menuOpen = false; menuGuard.markDismissed() },
                                     containerColor = Card,
                                     shape = CardShape,
                                 ) {

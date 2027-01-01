@@ -1,7 +1,6 @@
 package dev.jishu.agent.ui
 
 import androidx.compose.ui.draw.drawBehind
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -182,16 +181,11 @@ internal fun Composer(
      * 输入框右侧本来就是拇指落点，又天然是「我现在要不要打断它」的决策位置。
      */
     val showStop = !enabled && onCancel != null
-    // 长按发送键弹的「发送语义」菜单开关（见下方 DropdownMenu）
+    // 长按发送键弹的「发送语义」菜单开关（见下方 JMenu；非焦点 Popup 不收
+    // 键盘、返回键只关菜单，都由 JMenu 统一保证，这里不用再补 BackHandler）
     var sendMenuOpen by remember { mutableStateOf(false) }
-    /*
-     * 菜单自己接返回键。
-     *
-     * 菜单传了 focusable=false（为了不抢输入框焦点、不收键盘），代价是
-     * PopupLayout 不再注册返回回调 —— 按返回键会直接退到别处而不是关菜单。
-     * 这里补一个：菜单开着时返回键只用于关菜单，不往上层传。
-     */
-    BackHandler(enabled = sendMenuOpen) { sendMenuOpen = false }
+    // 菜单开着点发送键：点外关闭会穿透到发送键，守卫吞掉那一下防误发
+    val sendMenuGuard = remember { MenuDismissGuard() }
     // 不再铺整块白底：整个输入区就是一个白色大胶囊浮在灰底上，
     // 与主流 IM 的「单胶囊」一致；原来白底 + 白输入框 + 两个白圆按钮 = 4 个白块拼在一起。
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -355,6 +349,8 @@ internal fun Composer(
                                 .combinedClickable(
                                     enabled = enabled || showStop || onSendModeChange != null,
                                     onClick = {
+                                        // 菜单点外关闭穿透到发送键的那一下不算发送/停止
+                                        if (sendMenuGuard.shouldIgnoreTrigger()) return@combinedClickable
                                         if (showStop) onCancel?.invoke() else {
                                             // 发送时把当前本地文本一起交出去：不依赖回写是否已落到 AppState
                                             val t = text
@@ -393,22 +389,19 @@ internal fun Composer(
                              * = 136dp，约 17% 屏；空闲时多一行灰字说明 +约 26dp。
                              * 不再加第二行说明——三项的 label 本身自解释。
                              *
-                             * 【focusable 必须显式给 false —— 别改回默认】
-                             * M3 的默认 MenuProperties 是 focusable=true（反编译
-                             * material3 1.3.2 的 AndroidMenu_androidKt 确认）。
-                             * 弹窗一抢焦点，输入框就丢 IME 连接 → 系统收键盘 →
+                             * 【不抢焦点、不收键盘由 JMenu 保证】
+                             * 菜单一旦抢焦点，输入框就丢 IME 连接 → 系统收键盘 →
                              * ChatScreen 的 keyboardOpen 变 false → 输入框从 compact
                              * 复位、QuickBar 又冒出来，整块布局跳一下；而且菜单收起后
-                             * 得再点一次输入框才能继续打字。用户实测反馈的
-                             * 「长按发送键键盘会收回」就是这条。
-                             *
-                             * focusable=false 之后菜单拿不到焦点，返回键没人接 ——
-                             * 所以补一个 BackHandler（见函数体开头），否则按返回键
-                             * 会直接退到别处而不是关菜单。
+                             * 得再点一次输入框才能继续打字。用户两次实测反馈的
+                             * 「长按发送键键盘会收回」就是这条（第一次是 M3 默认
+                             * focusable=true，第二次是 JMenu 换 COUI WindowListPopup
+                             * 后把这里传的 focusable=false 丢弃了）。现在 JMenu 内部
+                             * 强制非焦点 Popup + BackHandler 关菜单，见 JDialogs。
                              */
                             JMenu(
                                 expanded = sendMenuOpen,
-                                onDismissRequest = { sendMenuOpen = false },
+                                onDismissRequest = { sendMenuOpen = false; sendMenuGuard.markDismissed() },
                                 containerColor = Card,
                                 shape = CardShape,
                                 properties = PopupProperties(

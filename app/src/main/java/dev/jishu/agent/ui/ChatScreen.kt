@@ -1382,15 +1382,17 @@ internal fun ChatHeader(
          * 现在只剩笔 + 三点两颗，其余按项出现条件收进菜单。
          */
         var menuOpen by remember { mutableStateOf(false) }
+        // 右上三点菜单非焦点 Popup 不收键盘；守卫吞点外关闭穿透到三点钮的那一下
+        val menuGuard = remember { MenuDismissGuard() }
         Box {
             JIconButton(
                 Icons.Outlined.MoreVert,
                 "更多",
                 modifier = Modifier.padding(start = 8.dp),
-            ) { menuOpen = true }
+            ) { if (!menuGuard.shouldIgnoreTrigger()) menuOpen = true }
             JMenu(
                 expanded = menuOpen,
-                onDismissRequest = { menuOpen = false },
+                onDismissRequest = { menuOpen = false; menuGuard.markDismissed() },
                 // 背景与圆角跟全 App 的卡片统一：不指定时 DropdownMenu 走 M3 默认的
                 // surfaceContainer 色（偏紫灰），和设置页/能力页的白卡 Card + 18dp 圆角对不上。
                 containerColor = Card,

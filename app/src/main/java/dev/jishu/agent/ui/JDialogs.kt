@@ -1,5 +1,7 @@
 package dev.jishu.agent.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,24 +10,35 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
-import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.window.WindowDialog
-import io.github.suqi8.coui.kmp.window.WindowListPopup
 
 /** 弹窗按钮行内标记：JButton/JDialogTextButton 见此标记自动 fillMaxWidth，
  * 配合 JAlertDialog 的 weight 分配实现 COUI DialogButtonBar 式等宽填充。
@@ -39,8 +52,9 @@ internal val LocalDialogButtonFill = compositionLocalOf { false }
  *
  * 路线选择：根部 COUI Scaffold 宿主已撤（拦截右缘返回手势，真机实证），
  * 故不用 OverlayDialog/OverlayDropdownMenu（依赖 Scaffold 的 COUIPopupHost），
- * 全部走窗口级 Window* 变体（官方文档：无需 Scaffold、任意作用域可用、
- * 支持系统返回手势关闭）。禁止再加全屏根宿主。
+ * 弹窗走窗口级 WindowDialog（官方文档：无需 Scaffold、任意作用域可用、
+ * 支持系统返回手势关闭）。禁止再加全屏根宿主。菜单是例外：WindowListPopup
+ * 是 Dialog 窗口必然抢焦点收键盘，JMenu 改走非焦点 Compose Popup（见下）。
  *
  * JAlertDialog 签名对齐原 M3 AlertDialog 的在用参数子集，50 处调用点只改名；
  * containerColor 透传为面板底色，shape 保留参数兼容但不再生效
@@ -154,12 +168,21 @@ fun JDialogTextButton(
 }
 
 /**
- * 菜单包装：签名对齐原 M3 DropdownMenu 在用子集，6 处调用点只改名。
- * 内部走 WindowListPopup（窗口级、无需 Scaffold，锚定父布局、点外/返回关闭）。
- * shape/properties 保留兼容不生效：注意原 ChatComposer 发送菜单用
- * PopupProperties(focusable=false, dismissOnBackPress=false) 保键盘，
- * WindowListPopup 是 Dialog 窗口、必然抢焦点且返回键关菜单，
- * 键盘顶起行为需真机复验（见批3报告风险项）。
+ * 菜单包装：签名对齐原 M3 DropdownMenu 在用子集，4 处调用点（发送语义菜单、
+ * 对话页顶栏三点、抽屉会话行、会话管理行）共用这一条链路。
+ *
+ * 【为什么不用 COUI WindowListPopup —— 别改回去】
+ * 批3曾走 WindowListPopup，它是 Dialog 窗口、必然抢焦点：主页键盘开着时
+ * 长按发送键弹「插话/排队/中断」菜单、或点顶栏三点，输入框丢 IME 连接 →
+ * 系统收键盘 → 布局跳一下，关菜单后还得再点输入框才能继续打字（用户实测）。
+ * 当时调用点传的 PopupProperties(focusable=false) 被包装层直接丢弃，注释
+ * 写着保键盘、实现根本没保。
+ *
+ * 现在走 Compose Popup 且强制 focusable=false：菜单不抢焦点、不动 IME，
+ * 键盘原样留着，选完/点外关闭后可直接继续打字。代价是非焦点 Popup 接不到
+ * 返回键，这里统一补 BackHandler（菜单开着时返回只关菜单），调用点不用各自补。
+ * properties 只尊重 dismissOnClickOutside，focusable/dismissOnBackPress
+ * 一律按上面口径钉死，防止某个调用点传默认值又把键盘抢走。
  */
 @Composable
 fun JMenu(
@@ -167,26 +190,107 @@ fun JMenu(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     containerColor: Color = Card,
-    @Suppress("UNUSED_PARAMETER") shape: Shape = CardShape,
-    @Suppress("UNUSED_PARAMETER") properties: PopupProperties = PopupProperties(),
+    shape: Shape = CardShape,
+    properties: PopupProperties = PopupProperties(),
     content: @Composable () -> Unit,
 ) {
-    WindowListPopup(
-        show = expanded,
-        popupModifier = modifier,
-        backgroundColor = containerColor,
+    BackHandler(enabled = expanded) { onDismissRequest() }
+    if (!expanded) return
+    val density = LocalDensity.current
+    val positionProvider = remember(density) {
+        JMenuPositionProvider(
+            gapPx = with(density) { 4.dp.roundToPx() },
+            marginPx = with(density) { 8.dp.roundToPx() },
+        )
+    }
+    Popup(
+        popupPositionProvider = positionProvider,
         onDismissRequest = onDismissRequest,
+        properties = PopupProperties(
+            focusable = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = properties.dismissOnClickOutside,
+        ),
     ) {
-        ListPopupColumn {
-            content()
+        Surface(
+            modifier = modifier.widthIn(min = 196.dp, max = 280.dp),
+            shape = shape,
+            color = containerColor,
+            shadowElevation = 6.dp,
+            border = BorderStroke(0.5.dp, Line),
+        ) {
+            Column(
+                Modifier
+                    // 按最长一项定宽：不加 IntrinsicSize.Max 时 JMenuItem 的
+                    // fillMaxWidth 会直接吃满 widthIn 上限，四处菜单一律 280dp
+                    .width(IntrinsicSize.Max)
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 8.dp),
+            ) {
+                content()
+            }
         }
     }
 }
 
 /**
+ * 菜单定位：与锚点（父布局，即各调用点的 Box）右端对齐（RTL 左端），
+ * 优先锚点下方，下方放不下翻到上方（发送键在屏底、键盘上方，必然走上方），
+ * 四边留 margin 钳制不贴边。windowSize 是可见显示区（键盘开着时已扣掉
+ * 键盘高度），发送键锚点在键盘上方、下方空间不够，菜单自然往上翻不压键盘。
+ */
+private class JMenuPositionProvider(
+    private val gapPx: Int,
+    private val marginPx: Int,
+) : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+        val x = if (layoutDirection == LayoutDirection.Ltr) {
+            anchorBounds.right - popupContentSize.width
+        } else {
+            anchorBounds.left
+        }.coerceIn(marginPx, maxX)
+        val below = anchorBounds.bottom + gapPx
+        val above = anchorBounds.top - gapPx - popupContentSize.height
+        val maxY = (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx)
+        val y = when {
+            below + popupContentSize.height <= windowSize.height - marginPx -> below
+            above >= marginPx -> above
+            else -> below.coerceIn(marginPx, maxY)
+        }
+        return IntOffset(x, y)
+    }
+}
+
+/**
+ * 点外关闭的穿透守卫。非焦点 Popup 带 FLAG_NOT_TOUCH_MODAL：点外时菜单
+ * 关闭、且那一下同时落到下层——菜单开着再点触发钮会关掉又立刻重开
+ * （toggle 关不掉），发送菜单开着点发送键会关菜单的同时把消息发出去。
+ * 修法：onDismissRequest 里 markDismissed()，触发钮 onClick 先问
+ * shouldIgnoreTrigger()，关闭后 400ms 内的点击视为同一下穿透、吞掉。
+ * 点菜单项是调用点直接关菜单、不走 mark，关后立刻再点触发钮不受影响。
+ */
+class MenuDismissGuard {
+    private var lastDismissAtMs = 0L
+
+    fun markDismissed() {
+        lastDismissAtMs = System.currentTimeMillis()
+    }
+
+    fun shouldIgnoreTrigger(): Boolean =
+        System.currentTimeMillis() - lastDismissAtMs < 400L
+}
+
+/**
  * 菜单行：text 是任意 composable（带色/字重），无法塞进 COUI DropdownItem
  * 的 String 型 text，故行本体保留自绘（COUI 行高/内边距口径：最小 48dp、
- * 横向 20dp），弹窗表面/动画/定位是 COUI 的。contentPadding 兼容不生效。
+ * 横向 20dp），表面/定位由 JMenu 的 Popup 提供。contentPadding 兼容不生效。
  */
 @Composable
 fun JMenuItem(
