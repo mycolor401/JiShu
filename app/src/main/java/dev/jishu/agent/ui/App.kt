@@ -38,12 +38,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.launch
 
 /**
@@ -514,14 +517,14 @@ fun JiShuApp(state: AppState) {
     // 更新公告：升级/首次安装后进 App 弹一次，看过即记版本号，同版本不再弹。
     UpdateAnnounceDialog(state)
     /*
-     * 自动检查更新：冷启动延迟几秒后静默查一次（开关/6 小时节流在
+     * 自动检查更新：冷启动延迟几秒后静默查一次（开关/5 分钟节流在
      * UpdateCenter.autoCheck 里判，不满足条件连请求都不发，零常驻开销）。
      *
      * 为什么延迟：启动瞬间要抢的资源太多（会话恢复、模型连接、首帧渲染），
      * 更新检查不急这几秒。为什么等公告：升级后首次进 App 会先弹更新公告，
      * 这时再叠一个「发现新版本」就是双弹窗——等公告被看过（lastSeenCode
      * 追上当前构建号）再查；最多等约一分钟，用户一直不关公告就放弃本次，
-     * 下次冷启动再查（时间戳还没记，不会被 6 小时节流吞掉）。
+     * 下次启动/回前台再查（时间戳还没记，不会被节流吞掉）。
      */
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(4_000)
@@ -534,6 +537,30 @@ fun JiShuApp(state: AppState) {
         if (code <= 0 || state.prefs.lastSeenCode >= code) {
             UpdateCenter.autoCheck(state.prefs, code)
         }
+    }
+    /*
+     * 回前台也查：进程没被系统杀掉时冷启动的 LaunchedEffect 永远不会重跑，
+     * App 在后台挂一整天、新版发了也不知道（用户「打开没弹更新」多半是这种）。
+     * 节流在 autoCheck 里（5 分钟），切来切去不会连环请求；公告还没看过时
+     * 不查，免得和更新公告叠双弹窗（口径同上面冷启动那段）。
+     * 首次 ON_RESUME 跳过：那是冷启动本身，上面延迟 4 秒/等公告那套
+     * 才是冷启动的正路，这里抢先查会把延迟设计架空还先占节流戳。
+     */
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var firstResume by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME && firstResume) {
+                firstResume = false
+            } else if (e == Lifecycle.Event.ON_RESUME) {
+                val code = state.settingsHost.verCode.toInt()
+                if (code <= 0 || state.prefs.lastSeenCode >= code) {
+                    UpdateCenter.autoCheck(state.prefs, code)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 }
 

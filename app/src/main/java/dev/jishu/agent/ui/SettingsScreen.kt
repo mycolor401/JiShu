@@ -2294,10 +2294,33 @@ private fun AboutSettingsCard(
             localCode = verCode,
             onShowChangelog = { showChangelog = true },
         )
+        // 系统动画缩放为 0 时全 App 动画瞬间完成，看着像「动画没了」，
+        // 其实是无障碍「移除动画」/开发者选项/省电模式在系统侧关的，
+        // App 不该绕过。只在确为 0 时提示，正常情况不占版面。
+        fun readAnimatorScale(): Float = runCatching {
+            android.provider.Settings.Global.getFloat(
+                ctx.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f,
+            )
+        }.getOrDefault(1f)
+        // 回前台重读：用户按提示去系统设置改完切回来，提示要能自己消失
+        var animatorScale by remember { mutableStateOf(readAnimatorScale()) }
+        val aboutLifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(aboutLifecycleOwner) {
+            val obs = LifecycleEventObserver { _, e ->
+                if (e == Lifecycle.Event.ON_RESUME) animatorScale = readAnimatorScale()
+            }
+            aboutLifecycleOwner.lifecycle.addObserver(obs)
+            onDispose { aboutLifecycleOwner.lifecycle.removeObserver(obs) }
+        }
+        if (animatorScale == 0f) {
+            JHint("系统动画已被关闭（动画时长缩放为 0），所以页面切换和弹窗没有过渡。可在系统设置里关掉无障碍「移除动画」、把开发者选项的动画缩放调回 1×，或退出省电模式。")
+        }
         JDivider()
         JSwitchRow(
             title = "自动检查更新",
-            subtitle = "启动后静默检查，有新版才弹窗提醒；最多每 6 小时查一次，不常驻后台。关掉后仍可点上面的「在线更新」手动检查",
+            subtitle = "启动或回到前台时静默检查，有新版才弹窗提醒；不常驻后台。关掉后仍可点上面的「在线更新」手动检查",
             checked = autoUpdate,
             onChange = { autoUpdate = it; prefs.autoUpdateCheck = it },
         )
