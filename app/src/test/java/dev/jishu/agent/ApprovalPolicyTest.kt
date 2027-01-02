@@ -448,14 +448,16 @@ class ApprovalPolicyTest {
         assertEquals("adb shell", ApprovalPolicy.commandPrefix("sh", "adb -s emulator-5554 shell ls"))
         assertEquals("pm uninstall", ApprovalPolicy.commandPrefix("sh", "pm --user 0 uninstall com.x"))
         // 执行器带内层，不给一词前缀
-        assertEquals("xargs + rm", ApprovalPolicy.commandPrefix("sh", "xargs rm -f"))
+        // xargs 内层 rm/sh/eval 的目标由 stdin 补 → 判真破坏性，不给前缀（复审 P0-3）
+        assertNull(ApprovalPolicy.commandPrefix("sh", "xargs rm -f"))
+        assertEquals("xargs + grep", ApprovalPolicy.commandPrefix("sh", "xargs grep foo"))
         assertEquals("find-exec + rm", ApprovalPolicy.commandPrefix("sh", "find . -exec rm {} ;"))
         assertEquals("find-delete", ApprovalPolicy.commandPrefix("sh", "find /tmp/x -delete"))
         assertEquals("sh build.sh", ApprovalPolicy.commandPrefix("sh", "sh build.sh release"))
         assertEquals("su -c + ls", ApprovalPolicy.commandPrefix("sh", "su -c ls"))
-        // 环境赋值计入
+        // 环境赋值计入（变量名 + 取值都绑：复审 P1）
         assertEquals(
-            "env:LD_PRELOAD + ls",
+            "env:LD_PRELOAD=/tmp/evil.so + ls",
             ApprovalPolicy.commandPrefix("sh", "LD_PRELOAD=/tmp/evil.so ls"),
         )
         // 重定向写系统路径是真破坏性，不给前缀
@@ -493,10 +495,8 @@ class ApprovalPolicyTest {
             "env(-u FOO) + ls",
             ApprovalPolicy.commandPrefix("sh", "env -u FOO ls"),
         )
-        assertEquals(
-            "xargs + rm",
-            ApprovalPolicy.commandPrefix("sh", "xargs -I {} rm {}"),
-        )
+        // xargs 内层 rm 的目标来自 stdin，判真破坏性 → 不给前缀
+        assertNull(ApprovalPolicy.commandPrefix("sh", "xargs -I {} rm {}"))
         assertEquals(
             "sh -c + ls",
             ApprovalPolicy.commandPrefix("sh", "sh -lc ls"),
@@ -701,5 +701,39 @@ class ApprovalPolicyTest {
             ApprovalPolicy.commandPrefix("sh", "sg users -c ls") !=
                 ApprovalPolicy.commandPrefix("sh", "sg root -c ls")
         )
+    }
+
+    @Test
+    fun review2027_prefixBindings() {
+        // su -c 绑目标用户（复审 P1）
+        assertEquals("su(root) -c + ls", ApprovalPolicy.commandPrefix("sh", "su root -c ls"))
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "su shell -c ls") !=
+                ApprovalPolicy.commandPrefix("sh", "su root -c ls")
+        )
+        // source/. 绑脚本名
+        assertEquals("source lib.sh", ApprovalPolicy.commandPrefix("sh", "source lib.sh"))
+        assertEquals(". lib.sh", ApprovalPolicy.commandPrefix("sh", ". lib.sh"))
+        // env 值进前缀
+        assertEquals(
+            "env:LD_PRELOAD=/tmp/evil.so + ls",
+            ApprovalPolicy.commandPrefix("sh", "LD_PRELOAD=/tmp/evil.so ls"),
+        )
+        // chroot 绑根目录
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "chroot /system ls") !=
+                ApprovalPolicy.commandPrefix("sh", "chroot / ls")
+        )
+        // sudo -E 与裸 sudo 不同授权
+        assertEquals("sudo(-E) + ls", ApprovalPolicy.commandPrefix("sh", "sudo -E ls"))
+        assertTrue(
+            ApprovalPolicy.commandPrefix("sh", "sudo -E ls") !=
+                ApprovalPolicy.commandPrefix("sh", "sudo ls")
+        )
+        // 空前缀段不再被丢弃：裸 sh / 管道喂 sh 整条不给前缀
+        assertNull(ApprovalPolicy.commandPrefix("sh", "echo reboot | sh"))
+        assertNull(ApprovalPolicy.commandPrefix("sh", "sh"))
+        // 普通复合命令的前缀不受影响
+        assertEquals("if + true + then + ls", ApprovalPolicy.commandPrefix("sh", "if true; then ls; fi"))
     }
 }

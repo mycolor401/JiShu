@@ -217,9 +217,13 @@ object ApprovalPolicy {
         val allSegments = CommandRiskPolicy.shellSegments(cmd) +
             CommandRiskPolicy.substitutions(cmd)
                 .flatMap { CommandRiskPolicy.shellSegments(it, alreadyStripped = true) }
-        val segments = allSegments
-            .map { segmentPrefix(it) }
-            .filter { it.isNotEmpty() }
+        // 执行性段取不到前缀 → 整条不给前缀（复审 P0-1/P1）：
+        // 空前缀段不能再被 filter 丢弃（echo reboot | sh 只剩 echo 会被永久放行）
+        val segments = ArrayList<String>()
+        for (seg in allSegments) {
+            val p = segmentPrefix(seg) ?: return null
+            if (p.isNotEmpty()) segments.add(p)
+        }
         // cd 段不计入前缀：工作目录是参数不是意图；但整条只有 cd 时保留
         val meaningful = segments.filter { it != "cd" }
         val use = meaningful.ifEmpty { segments }
@@ -308,22 +312,29 @@ object ApprovalPolicy {
      *    取不到子命令时带首个 flag 区分（git --version ≠ git）。
      * python3/rm 一词前缀是明示设计（改参数不重弹），保留。
      */
-    private fun segmentPrefix(segment: String): String {
+    /**
+     * 单段前缀。null = 取不到前缀（整条命令不给前缀）；"" = 非执行性段（跳过）。
+     */
+    private fun segmentPrefix(segment: String): String? {
         val tokens = CommandRiskPolicy.shellTokens(segment)
-        if (tokens.isEmpty()) return ""
+        if (tokens.isEmpty()) return null
         var i = 0
-        val envNames = ArrayList<String>()
+        val envTokens = ArrayList<String>()
         while (i < tokens.size && tokens[i].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) {
-            envNames += tokens[i].substringBefore('=')
+            // 变量名与取值都进前缀：LD_PRELOAD=evil.so 与 LD_PRELOAD=good.so 不能同授权（复审 P1）
+            envTokens += tokens[i]
             i++
         }
-        if (i >= tokens.size) return ""
-        val envPart = if (envNames.isEmpty()) "" else "env:${envNames.joinToString(",")} + "
-        return envPart + tokensPrefix(CommandRiskPolicy.stripLeadingRedirects(tokens.drop(i)))
+        if (i >= tokens.size) return ""  // 纯赋值段，无命令
+        val envPart = if (envTokens.isEmpty()) "" else "env:${envTokens.joinToString(",")} + "
+        val inner = tokensPrefix(CommandRiskPolicy.stripLeadingRedirects(tokens.drop(i)))
+            ?: return null
+        if (inner.isEmpty()) return ""
+        return envPart + inner
     }
 
-    private fun tokensPrefix(tokens: List<String>): String {
-        if (tokens.isEmpty()) return ""
+    private fun tokensPrefix(tokens: List<String>): String? {
+        if (tokens.isEmpty()) return null
         val headToken = tokens[0]
         val head = headToken.substringAfterLast('/').lowercase()
         val rest = tokens.drop(1)
@@ -337,13 +348,16 @@ object ApprovalPolicy {
         // time/setsid/then/do 包裹的内层都计入前缀，包装身份也区分。
         CommandRiskPolicy.unwrapHead(tokens)?.let { u ->
             if (u.innerShell != null) {
-                val inner = (CommandRiskPolicy.shellSegments(u.innerShell) +
+                val inner = ArrayList<String>()
+                val sealedSegs = CommandRiskPolicy.shellSegments(u.innerShell) +
                     CommandRiskPolicy.substitutions(u.innerShell)
                         .flatMap {
                             CommandRiskPolicy.shellSegments(it, alreadyStripped = true)
-                        })
-                    .map { segmentPrefix(it) }
-                    .filter { it.isNotEmpty() }
+                        }
+                for (sg in sealedSegs) {
+                    val p = segmentPrefix(sg) ?: return null
+                    if (p.isNotEmpty()) inner.add(p)
+                }
                 val label = if (headToken.contains('/')) {
                     headToken + u.label.removePrefix(head)
                 } else {
@@ -352,8 +366,11 @@ object ApprovalPolicy {
                 return if (inner.isEmpty()) "" else
                     "$label + ${inner.joinToString(" + ")}"
             }
-            if (u.inner.isEmpty()) return ""
-            val innerPrefix = segmentPrefix(u.inner.joinToString(" "))
+            if (u.inner.isEmpty()) {
+                // 块尾关键字（fi/done/esac/}）跳过；包装头取不到内层 → 不给前缀
+                return if (u.label in BLOCK_TAIL_KEYWORDS) "" else null
+            }
+            val innerPrefix = segmentPrefix(u.inner.joinToString(" ")) ?: return null
             val label = if (headToken.contains('/')) {
                 headToken + u.label.removePrefix(head)
             } else {
@@ -367,9 +384,14 @@ object ApprovalPolicy {
                 "su ${rest.firstOrNull { !it.startsWith("-") } ?: "root"}"
             }
             "sh", "bash", "zsh", "mksh", "ash", "dash", "ksh" -> {
-                // sh script.sh：脚本名即身份，换脚本重新问
+                // sh script.sh：脚本名即身份，换脚本重新问；裸解释器（读 stdin）不给前缀
                 val script = rest.firstOrNull { !it.startsWith("-") }
-                if (script == null) "" else "$head $script"
+                if (script == null) null else "$head $script"
+            }
+            ".", "source" -> {
+                // source/. 加载脚本：脚本名就是身份，换脚本重新问（复审 P1）
+                val script = rest.firstOrNull { !it.startsWith("-") }
+                if (script == null) null else "$head $script"
             }
             "find" -> {
                 val lower = rest.map { it.lowercase() }
@@ -377,7 +399,10 @@ object ApprovalPolicy {
                 when {
                     eIdx >= 0 && eIdx + 1 < rest.size -> {
                         val inner = rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" }
-                        if (inner.isEmpty()) "" else "find-exec + ${tokensPrefix(inner)}"
+                        if (inner.isEmpty()) null else {
+                            val ip = tokensPrefix(inner) ?: return null
+                            if (ip.isEmpty()) null else "find-exec + $ip"
+                        }
                     }
                     lower.contains("-delete") -> "find-delete"
                     else -> "find"
@@ -414,6 +439,9 @@ object ApprovalPolicy {
             else -> head
         }
     }
+
+    /** 块尾关键字：本身不是命令，前缀为空可跳过 */
+    private val BLOCK_TAIL_KEYWORDS = setOf("fi", "done", "esac", "}")
 
     /** 带值的全局参数：跳过时要连值一起跳（git -C path、adb -s serial、pm --user 0）。 */
     private val VALUE_FLAGS = setOf(

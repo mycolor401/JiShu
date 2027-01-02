@@ -39,9 +39,87 @@ object CommandRiskPolicy {
         // 注意传原文 cmd 而非 exec：shellSegments/substitutions 内部会自己剥
         // 注释/heredoc，传已剥文本会二次剥离——`cat <<EOF…EOF\nreboot` 剥完剩
         // `cat <<EOF\n\nreboot`，再剥一遍 reboot 就被当 heredoc 正文吞掉。
+        // 管道/heredoc/重定向喂给解释器的命令（echo reboot | sh、sh < x、sh <<EOF）：
+        // 命令正文不在文本里，判不了安全 → 按真破坏性（复审 P0-1）
+        if (stdinFedInterpreter(cmd)) return true
         val segments = shellSegments(cmd) +
             substitutions(cmd).flatMap { shellSegments(it, alreadyStripped = true) }
-        return segments.any { segmentDestructive(it) }
+        // 段头由未展开变量/命令替换/glob/花括号拼出来的命令（$x、$(…)、rebo?t）
+        // 执行什么看不见；cd 之后相对目标要按 cd 去向解析（复审 P0-2/P0-4）
+        var cwd: String? = null
+        for (seg in segments) {
+            if (segmentDestructive(seg, cwd)) return true
+            cwd = cdAfter(seg, cwd) ?: cwd
+        }
+        return false
+    }
+
+    /** 能当命令读 stdin 的 shell 解释器 */
+    private val SHELL_INTERPS = setOf("sh", "bash", "zsh", "mksh", "ash", "dash", "ksh")
+
+    /**
+     * 解释器从管道/重定向/heredoc 读命令（复审 P0-1）。
+     *
+     * `echo reboot | sh`、`curl … | sh`、`sh < evil.sh`、`sh <<EOF …`：
+     * 命令正文不在文本里（heredoc 正文已被剥掉），没法判安全 → 按真破坏性。
+     * 有 -c 内联文本（由 unwrapHead 判）或脚本文件参数（sh script.sh）的不算。
+     */
+    private fun stdinFedInterpreter(command: String): Boolean {
+        for ((sep, seg) in segmentsWithSep(command)) {
+            val tokens = shellTokens(seg)
+            if (tokens.isEmpty()) continue
+            var k = 0
+            while (k < tokens.size && tokens[k].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) k++
+            if (k >= tokens.size) continue
+            val head = tokens[k].substringAfterLast('/').lowercase()
+            if (head !in SHELL_INTERPS) continue
+            val rest = tokens.drop(k + 1)
+            val hasC = rest.any { t ->
+                t == "-c" || (t.startsWith("-") && !t.startsWith("--") && t.length > 2 &&
+                    t.drop(1).all { it.isLetter() } && 'c' in t)
+            }
+            if (hasC) continue
+            var stdinRedirect = false
+            var scriptArg = false
+            var j = 0
+            while (j < rest.size) {
+                val t = rest[j]
+                when {
+                    t == "<" || t == "<<" || t == "<<-" || t == "<<<" -> { stdinRedirect = true; j += 2 }
+                    t.startsWith("<<") || t.startsWith("<") -> { stdinRedirect = true; j++ }
+                    t == ">" || t == ">>" || t == ">|" || t.matches(Regex("""^\d*>>?$""")) -> j += 2
+                    t.startsWith(">") || t.matches(Regex("""^\d*>>?.+""")) -> j++
+                    t.startsWith("-") -> j++
+                    else -> { scriptArg = true; j++ }
+                }
+            }
+            if (scriptArg) continue
+            if (stdinRedirect || sep == '|') return true
+        }
+        return false
+    }
+
+    /** 段的 cd 目标（解成绝对路径）；不是 cd 段或解不出返回 null */
+    private fun cdAfter(segment: String, cwd: String?): String? {
+        val tokens = shellTokens(segment)
+        if (tokens.isEmpty()) return null
+        val head = tokens[0].substringAfterLast('/').lowercase()
+        if (head != "cd" && head != "pushd") return null
+        val target = tokens.drop(1).firstOrNull { !it.startsWith("-") } ?: return null
+        return when {
+            target.startsWith("/") -> canonicalPath(target)
+            target == "~" || target.startsWith("~/") -> canonicalPath(target)
+            cwd != null -> canonicalPath(cwd.trimEnd('/') + "/" + target)
+            else -> null
+        }
+    }
+
+    /** 相对目标按 cwd 解析成绝对路径；绝对/~/cwd 未知时原样返回 */
+    private fun resolveRel(token: String, cwd: String?): String {
+        val t = token.trim('"', '\'')
+        if (t.startsWith("/") || t.startsWith("~")) return t
+        if (cwd == null) return t
+        return canonicalPath(cwd.trimEnd('/') + "/" + t)
     }
 
     /**
@@ -94,12 +172,12 @@ object CommandRiskPolicy {
         ),
         // 重定向写进系统分区/关键目录（cat x > /system/... 与 cp 同罪）
         Regex(
-            """>>?\s*["']?/(?:system|system_ext|vendor|product|odm|oem|apex|boot|persist|metadata|etc|dev/block|data/system|data/misc)/""",
+            """>(?:>|\|)?\s*["']?/(?:system|system_root|system_ext|vendor|product|odm|oem|apex|boot|persist|metadata|etc|dev/block|data/adb|data/system|data/misc|proc/sysrq-trigger)/""",
             RegexOption.IGNORE_CASE,
         ),
         Regex("""\bmkfs(\.[a-z0-9]+)?\b""", RegexOption.IGNORE_CASE),
         Regex("""\bdd\b[^;&|]*\bof=/dev/""", RegexOption.IGNORE_CASE),
-        Regex(""">\s*/dev/block/""", RegexOption.IGNORE_CASE),
+        Regex(""">(?:>|\|)?\s*/dev/(?:block/|mmcblk|sd[a-z]\d?|nvme|loop\d)""", RegexOption.IGNORE_CASE),
         Regex("""\bfastboot\s+(flash|erase|format)\b""", RegexOption.IGNORE_CASE),
         Regex("""\blocksettings\s+set-(pin|password|pattern)\b""", RegexOption.IGNORE_CASE),
         Regex("""\bcmd\s+lock_settings\s+set-(pin|password|pattern)\b""", RegexOption.IGNORE_CASE),
@@ -116,12 +194,31 @@ object CommandRiskPolicy {
         "com.oneplus.", "com.motorola.", "com.lge.", "com.sonyericsson.",
     )
 
+    /** xargs 内层是这些命令时目标由 stdin 提供、看不见 → 按真破坏性（复审 P0-3） */
+    private val XARGS_DANGEROUS_HEADS = setOf(
+        "rm", "rmdir", "unlink", "mv", "cp", "chmod", "chown", "dd",
+        "truncate", "tee", "ln", "sed", "sh", "bash", "zsh", "mksh",
+        "ash", "dash", "ksh", "eval", "su", "sudo", "killall", "pkill", "pm", "cmd",
+    )
+
+    /** killall/pkill 打这些进程等于把系统停摆（复审 P0-7） */
+    private val KILL_CRITICAL_PROCS = setOf(
+        "system_server", "zygote", "zygote_secondary", "surfaceflinger",
+        "mediaserver", "audioserver", "netd", "vold", "installd", "keystore",
+    )
+
+    /** umount 的顶层目标：卸 /data 等分区等于把设备掀了（复审 P0-7）；/sdcard 仍是 MEDIUM */
+    private val UMOUNT_TOP = setOf(
+        "/data", "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
+        "/data/media", "/data/media/0", "/cache", "/persist",
+    )
+
     /** 改这些 settings 键等于改锁屏/安全策略，按真破坏性算。 */
     private val SENSITIVE_SETTING_KEYS = listOf(
         "lockscreen", "lock_pattern", "lock_password", "password", "pin",
     )
 
-    private fun segmentDestructive(segment: String): Boolean {
+    private fun segmentDestructive(segment: String, cwd: String? = null): Boolean {
         val tokens = shellTokens(segment)
         if (tokens.isEmpty()) return false
         // 重定向只认引号外的：shellTokens 会剥引号，echo '> /system/x' 的
@@ -135,11 +232,11 @@ object CommandRiskPolicy {
         // 分离形重定向（> //system/x、> /./system/x）：算子与目标分开，
         // 目标按规范化路径判，ANYWHERE 正则不做规范化兜不住。
         if (quotedTokens.zipWithNext().any { (op, target) ->
-                !op.second && op.first.matches(Regex("""^(?:\d*>>?|&>>?)$""")) &&
+                !op.second && op.first.matches(Regex("""^(?:\d*>>?\|?|&>>?)$""")) &&
                     isCriticalPath(target.first)
             }
         ) return true
-        return tokensDestructive(tokens, checkRedirects = false)
+        return tokensDestructive(tokens, checkRedirects = false, cwd = cwd)
     }
 
     /**
@@ -184,6 +281,15 @@ object CommandRiskPolicy {
             // 条件/循环头：后面跟的是真执行的命令（if reboot; then …）
             "then", "do", "else", "elif", "if", "while", "until", "!", "{", "coproc" ->
                 return Unwrapped(head, rest)
+            // 函数定义头：function f { reboot; } / function f() { … } 的正文照判
+            "function" -> {
+                val b = rest.indexOfFirst { it == "{" || it == "()" }
+                return if (b >= 0) {
+                    Unwrapped("function", rest.drop(b + if (rest[b] == "()") 1 else 0))
+                } else {
+                    null
+                }
+            }
             // for/select 头：后面是变量/词表不是命令，不剥（词表里的
             // 命令替换由 substitutions 单独看）；前缀只记关键字本身
             "for", "select" -> return null
@@ -208,7 +314,16 @@ object CommandRiskPolicy {
                     ),
                 )
                 val user = optValue(opts, 'u', "--user")
-                Unwrapped(if (user != null) "$head(-u $user)" else head, inner)
+                // -E/--preserve-env 会把环境带进 root 命令，与裸 sudo 区分（复审 P1）
+                val preserve = rest.any {
+                    it == "-E" || it == "--preserve-env" ||
+                        (it.startsWith("-") && !it.startsWith("--") && it.length > 1 &&
+                            it.drop(1).all { ch -> ch.isLetter() } && 'E' in it)
+                }
+                val marks = ArrayList<String>()
+                if (user != null) marks += "-u $user"
+                if (preserve) marks += "-E"
+                Unwrapped(if (marks.isEmpty()) head else "$head(${marks.joinToString(",")})", inner)
             }
             "env" -> {
                 val (opts, inner) = parseWrapperOpts(
@@ -272,8 +387,16 @@ object CommandRiskPolicy {
                         null
                     }
                 when {
-                    cmd != null ->
-                        Unwrapped("$head -c", shellTokens(cmd), innerShell = cmd)
+                    cmd != null -> {
+                        // 目标用户进标签：su root -c ls 与 su shell -c ls 不是同一授权（复审 P1）
+                        val user = optValue(opts, 'u', "--user")
+                            ?: inner.take(if (cIdx >= 0) cIdx else inner.size)
+                                .firstOrNull { !it.startsWith("-") }
+                        Unwrapped(
+                            if (user != null) "$head($user) -c" else "$head -c",
+                            shellTokens(cmd), innerShell = cmd,
+                        )
+                    }
                     head == "runuser" && inner.isNotEmpty() -> {
                         // runuser -u user -- cmd / runuser user cmd：跳过目标用户
                         val user = optValue(opts, 'u', "--user")
@@ -522,8 +645,9 @@ object CommandRiskPolicy {
                     valueShort = emptySet(),
                     valueLong = setOf("--userspec", "--groups"),
                 )
-                // chroot <dir> <cmd…>
-                Unwrapped("chroot", inner.drop(1))
+                // chroot <dir> <cmd…>：根目录进标签，换根重新问（复审 P1）
+                val dir = inner.firstOrNull() ?: return null
+                Unwrapped("chroot($dir)", inner.drop(1))
             }
             else -> null
         }
@@ -606,6 +730,7 @@ object CommandRiskPolicy {
     private fun tokensDestructive(
         tokens: List<String>,
         checkRedirects: Boolean = true,
+        cwd: String? = null,
     ): Boolean {
         var i = 0
         // 环境赋值不改变命令本身的破坏性，跳过看命令头
@@ -619,22 +744,32 @@ object CommandRiskPolicy {
         if (body.isEmpty()) return false
         unwrapHead(body)?.let { u ->
             if (u.queryOnly) return false
+            // xargs 的参数由 stdin 补，内层是破坏性动作时目标看不见（复审 P0-3）
+            if (u.label == "xargs") {
+                val ih = u.inner.firstOrNull { !it.startsWith("-") }
+                    ?.substringAfterLast('/')?.lowercase().orEmpty()
+                if (ih in XARGS_DANGEROUS_HEADS) return true
+            }
             return if (u.innerShell != null) {
                 // 内层是整段 shell 文本，按段头判：mkfs/fastboot/
                 // locksettings/dd/mount 的段头对应物已补齐，
                 // sh -c 'mkfs /dev/block/x' 不再漏。不走 ANYWHERE
                 // 全文模式，否则 sh -c 'grep mkfs x' 这类参数位置
                 // 出现危险词的常规命令会被误判 HIGH。
-                shellSegments(u.innerShell).any { segmentDestructive(it) } ||
+                shellSegments(u.innerShell).any { segmentDestructive(it, cwd) } ||
                     substitutions(u.innerShell).any { sub ->
                         shellSegments(sub, alreadyStripped = true)
-                            .any { segmentDestructive(it) }
+                            .any { segmentDestructive(it, cwd) }
                     }
             } else {
-                u.inner.isNotEmpty() && tokensDestructive(u.inner, checkRedirects)
+                u.inner.isNotEmpty() && tokensDestructive(u.inner, checkRedirects, cwd)
             }
         }
         val headToken = body[0]
+        // 命令头是未展开的变量/命令替换/glob/花括号：执行什么看不见 → 按真破坏性（复审 P0-2/P0-5）
+        if (headToken.any { it == '$' || it == '`' || it == '*' || it == '?' || it == '[' || it == '{' }) {
+            return true
+        }
         val head = headToken.substringAfterLast('/').lowercase()
         val rest = body.drop(1)
         val restLower = rest.map { it.lowercase() }
@@ -649,6 +784,7 @@ object CommandRiskPolicy {
                 return tokensDestructive(
                     rest.drop(eIdx + 1).takeWhile { it != ";" && it != "+" },
                     checkRedirects,
+                    cwd,
                 )
             }
             return false
@@ -656,16 +792,22 @@ object CommandRiskPolicy {
         // ANYWHERE 模式的段头对应物：命令替换/进程替换内层只走段头判定，
         // echo $(mkfs /dev/block/x) 不能因为引号掩码+段头缺失判 MEDIUM。
         if (head.startsWith("mkfs") || head in setOf(
-                "mke2fs", "mkswap", "wipefs", "blkdiscard", "make_ext4fs",
+                "mke2fs", "mkswap", "wipefs", "blkdiscard", "make_ext4fs", "make_f2fs",
             )
         ) return true
         return when (head) {
-            "reboot", "shutdown", "poweroff", "halt", "wipe", "passwd" -> true
+            "reboot", "shutdown", "poweroff", "halt", "wipe", "passwd",
+            "setenforce", "insmod", "bootctl" -> true
+            // 复审 P0-7 补齐的 Android 命令面
+            "magisk" -> restLower.any { it == "--install-module" || it.startsWith("--install-module=") }
+            "dpm" -> restLower.any { it.contains("set-device-owner") }
+            "sm" -> restLower.firstOrNull() == "format"
+            "killall", "pkill" -> restLower.any { it in KILL_CRITICAL_PROCS }
             "fastboot" -> restLower.firstOrNull { !it.startsWith("-") } in
                 setOf("flash", "erase", "format")
             "locksettings" -> restLower.any {
                 it.startsWith("set-pin") || it.startsWith("set-password") ||
-                    it.startsWith("set-pattern")
+                    it.startsWith("set-pattern") || it == "clear" || it == "set-disabled"
             }
             "mount" -> {
                 val joined = restLower.joinToString(",")
@@ -673,34 +815,48 @@ object CommandRiskPolicy {
                     // bind 挂载盖住系统分区 / 挂到关键路径同样改系统面
                     rest.any { isCriticalPath(it) }
             }
-            "umount" -> rest.any { isCriticalPath(it) }
+            "umount" -> rest.any { isCriticalPath(it) || canonicalPath(it) in UMOUNT_TOP }
             "rm" -> {
                 // 目标（剥引号后）落在根/家目录/存储顶层/系统路径内即真破坏性，
-                // 含单件删除（rm /system/bin/sh）与 --recursive --force / -- 分隔写法
+                // 含单件删除（rm /system/bin/sh）与 --recursive --force / -- 分隔写法；
+                // 相对目标按 cd 去向解析（cd /sdcard && rm -rf *，复审 P0-4）
                 val targets = rest.filter { !it.startsWith("-") }
-                targets.any { isRmCriticalTarget(it) }
+                targets.any { isRmCriticalTarget(resolveRel(it, cwd)) }
             }
-            "setprop" -> {
+            "setprop", "resetprop" -> {
                 val key = restLower.firstOrNull().orEmpty()
                 val value = restLower.getOrNull(1).orEmpty()
-                key.startsWith("persist.") || key == "sys.powerctl" ||
+                key.startsWith("persist.") || key == "sys.powerctl" || key.startsWith("ctl.") ||
                     value in setOf("reboot", "shutdown", "poweroff")
             }
             "pm" -> {
                 // 卸载/禁用/清数据系统应用（含 OEM）才最高危；普通应用是 MEDIUM。
                 // 全局参数（--user 0）跳过后取子命令。
                 val sub = restLower.firstOrNull { !it.startsWith("-") && it.toIntOrNull() == null }
-                sub in setOf("uninstall", "disable", "disable-user", "clear") &&
+                sub in setOf("uninstall", "disable", "disable-user", "clear", "hide", "suspend") &&
                     restLower.any { t ->
                         t == "android" || SYSTEM_PKG_PREFIXES.any { t.startsWith(it) }
                     }
             }
             "cmd", "svc" -> {
                 // cmd power reboot / svc power reboot / cmd lock_settings set-pin
+                // 复审 P0-7 补齐：cmd package uninstall 系统应用、cmd settings put、
+                // cmd user remove 等服务面（原来只认 power/lock_settings）
                 restLower.zipWithNext().any { (a, b) ->
                     a == "power" && b in setOf("reboot", "shutdown", "poweroff")
                 } || (restLower.firstOrNull() == "lock_settings" &&
-                    restLower.any { it.startsWith("set-") })
+                    restLower.any { it.startsWith("set-") }) ||
+                    (restLower.firstOrNull() == "package" &&
+                        restLower.any {
+                            it in setOf("uninstall", "clear", "disable", "disable-user", "hide", "suspend")
+                        } &&
+                        restLower.any { t ->
+                            t == "android" || SYSTEM_PKG_PREFIXES.any { t.startsWith(it) }
+                        }) ||
+                    (restLower.firstOrNull() == "settings" &&
+                        restLower.any { it == "put" || it == "delete" } &&
+                        restLower.any { t -> SENSITIVE_SETTING_KEYS.any { t.contains(it) } }) ||
+                    (restLower.firstOrNull() == "user" && restLower.any { it == "remove" })
             }
             "settings" -> {
                 restLower.firstOrNull() in setOf("put", "delete") &&
@@ -710,15 +866,16 @@ object CommandRiskPolicy {
                 // 递归改权限只有落在系统分区/根/家目录/整存储顶层才真破坏性；
                 // 不能借 rm 的顶层集（/data/app 在 rm 是卸光应用，chmod -R 它
                 // 只是普通高危 MEDIUM，文件头口径已钉死）。
-                restLower.any {
-                    it == "--recursive" ||
-                        (it.startsWith("-") && !it.startsWith("--") &&
-                            it.drop(1).any { ch -> ch == 'r' || ch == 'R' })
-                } &&
-                    rest.any {
-                        isCriticalPath(it) ||
+                // 单件 chmod 000 /system/bin/sh 同样真破坏性（复审 P0-6）。
+                rest.any { isCriticalPath(resolveRel(it, cwd)) } ||
+                    (restLower.any {
+                        it == "--recursive" ||
+                            (it.startsWith("-") && !it.startsWith("--") &&
+                                it.drop(1).any { ch -> ch == 'r' || ch == 'R' })
+                    } &&
+                        rest.any {
                             canonicalPath(it.removeSuffix("/*").ifEmpty { "/" }) in CHMOD_TOP_TARGETS
-                    }
+                        })
             }
             "dd" -> {
                 // of=/dev/… 写块设备（与 ANYWHERE 口径一致）；of=关键路径同罪
@@ -727,17 +884,29 @@ object CommandRiskPolicy {
                         isCriticalPath(it.removePrefix("of="))
                 }
             }
-            "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir" -> {
-                // 写进系统分区/关键目录（含 ln -sf/touch/mkdir 单件）
-                restLower.any { isCriticalPath(it.removePrefix("of=")) }
+            // shell 的 input/monkey/am start 等价 ui_action 的点击/输入（复审补遗 10）
+            "input", "monkey" -> true
+            "am" -> restLower.firstOrNull() in setOf("start", "start-activity", "broadcast", "instrument")
+            "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir",
+            "truncate", "rsync", "tar", "unzip" -> {
+                // 写进系统分区/关键目录（含 ln -sf/touch/mkdir 单件）；
+                // 复审 P0-6 补齐 truncate/rsync/tar -C/unzip -d 与
+                // --target-directory= 这类带等号写法
+                rest.any {
+                    isCriticalPath(it.removePrefix("of=")) ||
+                        (it.contains('=') && isCriticalPath(it.substringAfter('=')))
+                }
             }
+            "sed" -> restLower.any { it == "-i" || it.startsWith("-i") || it.startsWith("--in-place") } &&
+                rest.any { isCriticalPath(it) }
             else -> false
         }
     }
 
     /** token 是否为写关键路径的重定向（>/system/x、2>>/vendor/x 形）。 */
     private fun isCriticalRedirect(token: String): Boolean {
-        val m = Regex("""^(?:\d*>>?|&>>?)(.+)$""").find(token) ?: return false
+        // 含 >| 覆盖重定向（复审 P0-5：cat x >| /system/etc/hosts）
+        val m = Regex("""^(?:\d*>>?\|?|&>>?)(.+)$""").find(token) ?: return false
         return isCriticalPath(m.groupValues[1])
     }
 
@@ -750,8 +919,8 @@ object CommandRiskPolicy {
         while (i < tokens.size) {
             val t = tokens[i]
             when {
-                t.matches(Regex("""^(?:\d*>>?|&>>?|\d*<)$""")) -> i += 2
-                t.matches(Regex("""^(?:\d*>>?|&>>?|\d*<).+""")) -> i++
+                t.matches(Regex("""^(?:\d*>>?\|?|&>>?|\d*<)$""")) -> i += 2
+                t.matches(Regex("""^(?:\d*>>?\|?|&>>?|\d*<).+""")) -> i++
                 else -> return tokens.drop(i)
             }
         }
@@ -763,6 +932,8 @@ object CommandRiskPolicy {
         "/system", "/system_ext", "/vendor", "/product", "/odm", "/oem",
         "/apex", "/boot", "/persist", "/metadata", "/etc", "/dev/block",
         "/data/system", "/data/misc",
+        // 复审 P0-6 补齐
+        "/data/adb", "/system_root", "/proc/sysrq-trigger",
     )
 
     /** rm 顶层目标：删掉等于删根/家目录/整存储/整数据区。 */
@@ -773,6 +944,7 @@ object CommandRiskPolicy {
         "/mnt/sdcard", "/data", "/data/media", "/data/media/0",
         "/data/user", "/data/user/0", "/data/user_de", "/data/user_de/0",
         "/data/app", "/data/data", "/proc", "/sys", "/dev",
+        "/storage/self", "/storage/self/primary",
     )
 
     /** chmod/chown 递归的顶层目标：根/家目录/整存储/整数据区（不含 /data/app 等普通目录）。 */
@@ -816,16 +988,76 @@ object CommandRiskPolicy {
     /** rm 目标是否落在真破坏性范围（顶层/家目录/系统路径）。 */
     private fun isRmCriticalTarget(token: String): Boolean {
         val raw = token.trim('"', '\'')
+        // glob/花括号目标可能命中关键路径：rm -rf /syste?、rm -rf {/system,/vendor}（复审 P0-5）
+        if (hasGlobChars(raw) && globCouldHitCritical(raw)) return true
         // 通配顶层：/system/*、~/*、/data/* 删的是整个目录内容
         val t = canonicalPath(raw.removeSuffix("/*").ifEmpty { "/" })
         if (t in RM_TOP_TARGETS) return true
         if (raw.trimEnd('/') in RM_TOP_TARGETS) return true
-        return CRITICAL_ROOTS.any { t == it || t.startsWith("$it/") }
+        // 系统面/特殊路径（*_dlkm、/dev 块设备等）与 isCriticalPath 同一口径
+        return isCriticalPath(raw)
     }
 
     private fun isCriticalPath(token: String): Boolean {
+        if (hasGlobChars(token) && globCouldHitCritical(token)) return true
         val t = canonicalPath(token.removeSuffix("/*"))
-        return t == "/" || CRITICAL_ROOTS.any { t == it || t.startsWith("$it/") }
+        if (t == "/" || CRITICAL_ROOTS.any { t == it || t.startsWith("$it/") }) return true
+        // *_dlkm 分区（/vendor_dlkm 等）与 /dev 块设备（复审 P0-6）
+        if (t.endsWith("_dlkm") || t.contains("_dlkm/")) return true
+        return Regex("""^/dev/(?:block/|mmcblk|sd[a-z]\d?|nvme|loop\d|dm-\d)""").containsMatchIn(t)
+    }
+
+    /** 花括号展开 {a,b} → 多个候选（不处理嵌套） */
+    private fun braceExpand(token: String): List<String> {
+        val l = token.indexOf('{')
+        val r = if (l >= 0) token.indexOf('}', l + 1) else -1
+        if (l < 0 || r < 0) return listOf(token)
+        val parts = token.substring(l + 1, r).split(',')
+        if (parts.size <= 1) return listOf(token)
+        return parts.map { token.substring(0, l) + it.trim() + token.substring(r + 1) }
+    }
+
+    private fun hasGlobChars(t: String) = t.any { it == '*' || it == '?' || it == '[' || it == '{' }
+
+    /** glob/花括号目标是否可能命中关键路径（/syste? → /system、/data/…/0 → /data/user/0） */
+    private fun globCouldHitCritical(token: String): Boolean {
+        for (alt in braceExpand(token)) {
+            if (!hasGlobChars(alt)) {
+                val t = canonicalPath(alt.removeSuffix("/*").ifEmpty { "/" })
+                if (t in RM_TOP_TARGETS) return true
+                if (CRITICAL_ROOTS.any { t == it || t.startsWith("$it/") }) return true
+                continue
+            }
+            val re = globRegex(alt)
+            for (c in CRITICAL_ROOTS + RM_TOP_TARGETS) {
+                if (re.matches(c) || re.matches("$c/x")) return true
+            }
+        }
+        return false
+    }
+
+    private fun globRegex(pat: String): Regex {
+        val sb = StringBuilder("^")
+        var i = 0
+        while (i < pat.length) {
+            val c = pat[i]
+            when (c) {
+                '*' -> sb.append("[^/]*")
+                '?' -> sb.append("[^/]")
+                '[' -> {
+                    val end = pat.indexOf(']', i + 1)
+                    if (end < 0) {
+                        sb.append("\\[")
+                    } else {
+                        sb.append(pat.substring(i, end + 1)); i = end
+                    }
+                }
+                else -> sb.append(Regex.escape(c.toString()))
+            }
+            i++
+        }
+        sb.append("$")
+        return runCatching { Regex(sb.toString()) }.getOrElse { Regex("^\\Q$pat\\E$") }
     }
 
     /**
@@ -972,18 +1204,30 @@ object CommandRiskPolicy {
      * [substitutions] 单独提取）；注释与 heredoc 正文先剥。
      * 子 shell 括号作段界：`(ls; reboot)` 两段都看得见段头。
      */
-    fun shellSegments(command: String, alreadyStripped: Boolean = false): List<String> {
+    fun shellSegments(command: String, alreadyStripped: Boolean = false): List<String> =
+        segmentsWithSep(command, alreadyStripped).map { it.second }
+
+    /**
+     * 同 [shellSegments]，另带每段前的分隔符（首段 '\u0000'；'|' = 被管道喂给下一段）。
+     * 「管道喂解释器」（echo reboot | sh）就靠这个 '|' 判出来（复审 P0-1）。
+     */
+    fun segmentsWithSep(
+        command: String,
+        alreadyStripped: Boolean = false,
+    ): List<Pair<Char, String>> {
         val cmd = if (alreadyStripped) command else stripNonExecutable(command)
-        val out = ArrayList<String>()
+        val out = ArrayList<Pair<Char, String>>()
         val sb = StringBuilder()
         var quote: Char? = null
         var substDepth = 0
         var backtick = false
         var i = 0
-        fun flush() {
+        var nextSep = '\u0000'
+        fun flush(sepAfter: Char = nextSep) {
             val seg = sb.toString().trim()
-            if (seg.isNotEmpty()) out += seg
+            if (seg.isNotEmpty()) out += nextSep to seg
             sb.setLength(0)
+            nextSep = sepAfter
         }
         while (i < cmd.length) {
             val c = cmd[i]
@@ -992,7 +1236,7 @@ object CommandRiskPolicy {
                 quote = null
                 substDepth = 0
                 backtick = false
-                flush(); i++
+                flush('\u0000'); i++
                 continue
             }
             when {
@@ -1036,13 +1280,13 @@ object CommandRiskPolicy {
                     sb.append(c).append('('); i += 2
                 }
                 c == '(' && substDepth == 0 -> {
-                    flush(); i++
+                    flush(';'); i++
                 }
                 c == ')' -> {
                     if (substDepth > 0) {
                         substDepth--; sb.append(c)
                     } else {
-                        flush()
+                        flush(';')
                     }
                     i++
                 }
@@ -1050,25 +1294,29 @@ object CommandRiskPolicy {
                     sb.append(c); i++
                 }
                 c == '&' && cmd.getOrNull(i + 1) == '&' -> {
-                    flush(); i += 2
+                    flush(';'); i += 2
                 }
                 c == '|' && cmd.getOrNull(i + 1) == '|' -> {
-                    flush(); i += 2
+                    flush(';'); i += 2
                 }
                 c == '&' && sb.toString().trimEnd().endsWith(">") -> {
                     // 2>&1 这类重定向合并不是后台分隔
                     sb.append(c); i++
                 }
+                c == '|' && sb.toString().trimEnd().endsWith(">") -> {
+                    // >| 覆写重定向不是管道分隔
+                    sb.append(c); i++
+                }
                 c == ';' || c == '|' || c == '\n' || c == '&' -> {
                     // 单 & 是后台分隔：`ls & rm -rf /` 后半段同样要逐段看
-                    flush(); i++
+                    flush(if (c == '|') '|' else ';'); i++
                 }
                 else -> {
                     sb.append(c); i++
                 }
             }
         }
-        flush()
+        flush('\u0000')
         return out
     }
 
@@ -1242,9 +1490,41 @@ object CommandRiskPolicy {
                     }
                     i += 2
                 }
-                c == '$' && i + 1 < segment.length &&
-                    (segment[i + 1] == '\'' || segment[i + 1] == '"') -> {
-                    // $'reboot' / $"reboot" 与 reboot 同头，$ 不是内容
+                c == '$' && i + 1 < segment.length && segment[i + 1] == '\'' -> {
+                    // $'...' 是 ANSI-C 引号：先解转义再算内容
+                    // （$'re\x62oot' 展开后就是 reboot，不能原样留着）
+                    var j = i + 2
+                    while (j < segment.length) {
+                        val ch = segment[j]
+                        if (ch == '\\' && j + 1 < segment.length) {
+                            when (val e = segment[j + 1]) {
+                                'x' -> {
+                                    val hex = segment.substring(j + 2)
+                                        .takeWhile { it.isDigit() || it.lowercaseChar() in 'a'..'f' }
+                                        .take(2)
+                                    if (hex.isNotEmpty()) {
+                                        hex.toIntOrNull(16)?.let { sb.append(it.toChar()) }
+                                        j += 2 + hex.length
+                                    } else {
+                                        sb.append('x'); j += 2
+                                    }
+                                }
+                                'n' -> { sb.append('\n'); j += 2 }
+                                't' -> { sb.append('\t'); j += 2 }
+                                'r' -> { sb.append('\r'); j += 2 }
+                                else -> { sb.append(e); j += 2 }
+                            }
+                        } else if (ch == '\'') {
+                            j++; break
+                        } else {
+                            sb.append(ch); j++
+                        }
+                    }
+                    hasContent = true
+                    i = j
+                }
+                c == '$' && i + 1 < segment.length && segment[i + 1] == '"' -> {
+                    // $"reboot" 与 "reboot" 同内容
                     i++
                 }
                 c == '\'' || c == '"' -> {

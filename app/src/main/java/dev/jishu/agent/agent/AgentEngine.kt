@@ -1478,7 +1478,12 @@ class AgentEngine(
                 val scope = if (call.name in SCOPED_GRANT_TOOLS) {
                     ToolRiskPolicy.grantScope(
                         call.name, risk, fields["action"].orEmpty(),
-                        target = fields["project"].orEmpty(),
+                        // app 的授权绑到具体包名（复审补遗 11），其余工具仍按项目目录
+                        target = if (call.name == "app") {
+                            fields["package"].orEmpty()
+                        } else {
+                            fields["project"].orEmpty()
+                        },
                     )
                 } else {
                     null

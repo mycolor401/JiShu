@@ -188,6 +188,10 @@ object RuleEngine {
     }
 
     private fun execCommand(ctx: Context, r: AutoRule): String {
+        // 自动化规则在后台跑，没有审批兜底：真破坏性命令一律拒绝（复审补遗 12）
+        if (dev.jishu.agent.core.CommandRiskPolicy.isTrulyDestructive(r.target)) {
+            return "✗ 自动化规则命令被风险策略判为真破坏性，已拒绝执行（需在对话里人工批准）"
+        }
         val home = File(ctx.filesDir, "home").apply { mkdirs() }
         return runCatching {
             val pb = if (r.root) ProcessBuilder("su", "-c", r.target)

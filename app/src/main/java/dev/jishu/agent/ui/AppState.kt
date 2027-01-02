@@ -393,7 +393,7 @@ class AppState(val ctx: Context) {
             WebFetchTool(), HttpRequestTool(), WebSearchTool(),
             CalendarTool(ctx), UsageStatsTool(ctx),
             // 脚本库：一套点击流程存下来，以后一条命令重跑
-            ScriptTool(),
+            ScriptTool(ctx),
             AppTool(ctx),
             SkillListTool(), SkillReadTool(), NoteTool(),
             // 会话任务：多步骤指令的执行进度，落 DB，压缩/重启都不丢

@@ -234,8 +234,11 @@ object ToolRiskPolicy {
             }
             "build_env" ->
                 if (a == "prepare" || a == "apt_mirror") "act:$a" else null
-            "app" ->
-                if (a == "clear" || a == "stop") "act:$a" else null
+            "app" -> {
+                // 授权绑到具体包名（复审补遗 11）：批 com.a 的 clear 不能放行 com.b
+                val h = ApprovalPolicy.commandHash(target)
+                if (h.isNotEmpty() && (a == "clear" || a == "stop")) "act:$a:$h" else null
+            }
             "bg" ->
                 // start 走命令前缀；list/log/kill 按 action 记类别，
                 // 绝不给 bg 整工具授权（kill 的授权不能放行 start 任意命令）

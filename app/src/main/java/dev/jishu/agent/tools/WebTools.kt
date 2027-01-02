@@ -202,7 +202,8 @@ class HttpRequestTool : Tool {
      */
     override fun riskFor(args: JSONObject): Risk {
         val m = args.optString("method", "GET").trim().uppercase()
-        return if (m == "GET") Risk.LOW else Risk.MEDIUM
+        // 非 GET 是外发面（把数据发给外部）：折中档不能静默放行（复审补遗 9）
+        return if (m == "GET") Risk.LOW else Risk.HIGH
     }
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {

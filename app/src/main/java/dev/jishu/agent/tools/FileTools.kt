@@ -2,6 +2,8 @@ package dev.jishu.agent.tools
 
 import android.os.Build
 import android.os.Environment
+import dev.jishu.agent.core.LeastPrivilege
+import dev.jishu.agent.core.PathVerdict
 import dev.jishu.agent.core.Risk
 import dev.jishu.agent.core.ToolRuntime
 import dev.jishu.agent.core.ToolSpec
@@ -141,8 +143,21 @@ class WriteTool : Tool {
         Risk.MEDIUM,
     )
 
+    /** 路径级 DENY 接进 write（复审补遗 8）：系统关键路径按 HIGH，run 里直接拒绝 */
+    override fun riskFor(args: JSONObject): Risk {
+        val p = args.optString("path").trim()
+        return if (p.startsWith("/") && LeastPrivilege.checkPath(p, write = true) == PathVerdict.DENY) {
+            Risk.HIGH
+        } else {
+            Risk.MEDIUM
+        }
+    }
+
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val f = resolvePath(rt, args.optString("path"))
+        if (LeastPrivilege.checkPath(f.absolutePath, write = true) == PathVerdict.DENY) {
+            throw ToolError("最小权限拒绝：不能写入系统关键路径 ${'$'}{f.absolutePath}")
+        }
         val content = args.optString("content")
         if (f.exists() && f.isDirectory) throw ToolError("${f.absolutePath} 是目录")
         FileStamps.check(rt.sessionId, f)?.let { throw ToolError(it) }
@@ -172,8 +187,21 @@ class EditTool : Tool {
         Risk.MEDIUM,
     )
 
+    /** 同 write：路径级 DENY 接进 edit（复审补遗 8） */
+    override fun riskFor(args: JSONObject): Risk {
+        val p = args.optString("path").trim()
+        return if (p.startsWith("/") && LeastPrivilege.checkPath(p, write = true) == PathVerdict.DENY) {
+            Risk.HIGH
+        } else {
+            Risk.MEDIUM
+        }
+    }
+
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {
         val f = resolvePath(rt, args.optString("path"))
+        if (LeastPrivilege.checkPath(f.absolutePath, write = true) == PathVerdict.DENY) {
+            throw ToolError("最小权限拒绝：不能修改系统关键路径 ${'$'}{f.absolutePath}")
+        }
         if (!f.exists()) throw ToolError(missingMsg(f))
         val old = args.optString("old")
         val new = args.optString("new")

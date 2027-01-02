@@ -36,7 +36,7 @@ private val DSL_DOC = """
  * 价值在于 token：一段 20 行的脚本，等价于模型几十次 ui_dump + ui_action，
  * 而且第二次执行是确定性的，不会因为界面上多个相同按钮就点错。
  */
-class ScriptTool : Tool {
+class ScriptTool(private val appCtx: android.content.Context) : Tool {
 
     override val spec = ToolSpec(
         "script",
@@ -60,10 +60,24 @@ $DSL_DOC""",
         Risk.MEDIUM,
     )
 
-    /** run / delete 会动界面或删数据，按 action 定级；save/list/read 是 LOW。 */
-    override fun riskFor(args: JSONObject): Risk = when (args.optString("action").trim().lowercase()) {
-        "save", "list", "read" -> Risk.LOW
-        else -> Risk.MEDIUM
+    /**
+     * 按内容分级（复审 P2/修复方向 6）：run 的脚本里带 click/input 这类等价
+     * ui_action HIGH 的动作 → HIGH；save 升 MEDIUM（写脚本库影响后续 run）。
+     */
+    override fun riskFor(args: JSONObject): Risk {
+        return when (args.optString("action").trim().lowercase()) {
+            "list", "read" -> Risk.LOW
+            "run" -> {
+                val name = args.optString("name").trim()
+                val body = runCatching {
+                    ScriptStore(appCtx.filesDir).find(name)?.body ?: ""
+                }.getOrDefault("")
+                if (Regex("""\b(click_text|click_id|click_desc|click_xy|long_press|input_text)\b""")
+                        .containsMatchIn(body)
+                ) Risk.HIGH else Risk.MEDIUM
+            }
+            else -> Risk.MEDIUM
+        }
     }
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String {

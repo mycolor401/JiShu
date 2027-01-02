@@ -38,8 +38,8 @@ class McpTool(
         name = toolName(cfg, def.name),
         description = "[MCP·${cfg.name}] " + def.description.ifBlank { def.name },
         schema = def.schema,
-        // 远端工具行为不可预知，按写操作对待（= 默认要用户点一下批准）
-        risk = Risk.MEDIUM,
+        // 远端工具行为不可预知，且是外发面：按 HIGH 对待（复审补遗 9）
+        risk = Risk.HIGH,
     )
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
