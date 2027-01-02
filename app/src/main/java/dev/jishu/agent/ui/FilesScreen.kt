@@ -3,6 +3,12 @@ package dev.jishu.agent.ui
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image as FImage
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -38,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -53,7 +61,9 @@ import dev.jishu.agent.core.FileCategory
 import dev.jishu.agent.core.Hit
 import dev.jishu.agent.core.IndexResult
 import dev.jishu.agent.core.FileIndex
+import dev.jishu.agent.core.FileOps
 import dev.jishu.agent.core.ProotEnv
+import dev.jishu.agent.core.Suggestion
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,6 +72,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -172,6 +183,26 @@ private fun FilesBrowseScreen(
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
+    // 文本预览可切编辑；zip/gz 解压弹层；新建菜单（新建文件夹 / 从系统导入）
+    var previewEditing by remember { mutableStateOf(false) }
+    var previewEditText by remember { mutableStateOf("") }
+    var zipFor by remember { mutableStateOf<File?>(null) }
+    var createMenu by remember { mutableStateOf(false) }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val name = queryDisplayName(ctx, uri) ?: ("import_" + System.currentTimeMillis())
+                val dst = File(cur, name)
+                ctx.contentResolver.openInputStream(uri)!!.use { ins ->
+                    dst.outputStream().use { outs -> ins.copyTo(outs) }
+                }
+                notice = "已导入 $name"
+                tick++
+            }.onFailure { notice = "导入失败：${it.message}" }
+        }
+    }
 
     // 多选：长按任一条目进入，点其它条目切换勾选，顶部条给全选/删除/取消
     var selecting by remember { mutableStateOf(false) }
@@ -301,8 +332,8 @@ private fun FilesBrowseScreen(
                         tint = if (showHidden) AccentDeep else TextSub,
                     ) { showHidden = !showHidden }
                     Spacer(Modifier.width(8.dp))
-                    JIconButton(Icons.Outlined.CreateNewFolder, "新建文件夹", tint = AccentDeep) {
-                        creating = true; newName = ""
+                    JIconButton(Icons.Outlined.CreateNewFolder, "新建 / 导入", tint = AccentDeep) {
+                        createMenu = true
                     }
                 }
             },
@@ -488,7 +519,8 @@ private fun FilesBrowseScreen(
                                         isDir -> cur = f
                                         f.name.endsWith(".apk", true) -> runCatching { installApkFile(ctx, f) }
                                             .onFailure { notice = "无法调起安装：${it.message}" }
-                                        isTextLike(f) -> preview = f
+                                        FileOps.isZip(f) || FileOps.isGzip(f) -> zipFor = f
+                                        isTextLike(f) -> { preview = f; previewEditing = false }
                                         else -> runCatching { openFileGeneric(ctx, f) }
                                             .onFailure { notice = "没有能打开这个文件的应用" }
                                     }
@@ -569,18 +601,54 @@ private fun FilesBrowseScreen(
                 .getOrElse { "读取失败：${it.message}" }
         }
         JAlertDialog(
-            onDismissRequest = { preview = null },
+            onDismissRequest = { preview = null; previewEditing = false },
             containerColor = Card,
             shape = BubbleShape,
             title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Box(Modifier.heightIn(max = 420.dp)) {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text(text, color = TextSub, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    if (previewEditing) {
+                        BasicTextField(
+                            value = previewEditText,
+                            onValueChange = { previewEditText = it },
+                            textStyle = TextStyle(
+                                fontSize = 12.5.sp,
+                                color = TextMain,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            cursorBrush = SolidColor(Accent),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    } else {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(text, color = TextSub, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        }
                     }
                 }
             },
-            confirmButton = { JDialogTextButton(onClick = { preview = null }) { Text("关闭", color = AccentDeep, fontSize = 13.sp) } },
+            confirmButton = {
+                if (previewEditing) {
+                    JDialogTextButton(onClick = {
+                        val ok = runCatching { f.writeText(previewEditText) }.isSuccess
+                        notice = if (ok) "已保存 ${f.name}" else "保存失败"
+                        if (ok) tick++
+                        preview = null
+                        previewEditing = false
+                    }) { Text("保存", color = AccentDeep, fontSize = 13.sp) }
+                } else {
+                    JDialogTextButton(onClick = {
+                        previewEditText = text
+                        previewEditing = true
+                    }) { Text("编辑", color = AccentDeep, fontSize = 13.sp) }
+                }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { preview = null; previewEditing = false }) {
+                    Text(if (previewEditing) "取消" else "关闭", color = TextSub, fontSize = 13.sp)
+                }
+            },
         )
     }
 
@@ -596,6 +664,13 @@ private fun FilesBrowseScreen(
                     Text("重命名", color = TextMain, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
                         renaming = f; renameText = f.name; menuFor = null
                     }.padding(vertical = 12.dp))
+                    if (!f.isDirectory) {
+                        JDivider(Modifier.padding(start = 2.dp))
+                        Text("分享", color = TextMain, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
+                            runCatching { shareFile(ctx, f) }.onFailure { notice = "分享失败：${it.message}" }
+                            menuFor = null
+                        }.padding(vertical = 12.dp))
+                    }
                     JDivider(Modifier.padding(start = 2.dp))
                     Text("删除", color = Danger, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
                         deleting = f; menuFor = null
@@ -689,6 +764,80 @@ private fun FilesBrowseScreen(
         )
     }
 
+    /* ---------- 新建菜单：新建文件夹 / 从系统导入 ---------- */
+    if (createMenu) {
+        JAlertDialog(
+            onDismissRequest = { createMenu = false },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text("新建 / 导入", fontSize = 15.sp) },
+            text = {
+                Column {
+                    Text("新建文件夹", color = TextMain, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
+                        creating = true; newName = ""; createMenu = false
+                    }.padding(vertical = 12.dp))
+                    JDivider(Modifier.padding(start = 2.dp))
+                    Text("从系统导入文件", color = TextMain, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable {
+                        createMenu = false
+                        runCatching { importLauncher.launch(arrayOf("*/*")) }
+                            .onFailure { notice = "无法打开文件选择器" }
+                    }.padding(vertical = 12.dp))
+                    JDivider(Modifier.padding(start = 2.dp))
+                    Text("取消", color = TextSub, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { createMenu = false }.padding(vertical = 12.dp))
+                }
+            },
+        )
+    }
+
+    /* ---------- zip 查看 / 解压 ---------- */
+    zipFor?.let { f ->
+        val isZip = FileOps.isZip(f)
+        val entries = remember(f) { if (isZip) FileOps.listZip(f) else null }
+        JAlertDialog(
+            onDismissRequest = { zipFor = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Box(Modifier.heightIn(max = 360.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        when {
+                            isZip && entries == null ->
+                                Text("不是有效的 zip 文件", color = Danger, fontSize = 13.sp)
+                            isZip -> entries!!.forEach { e ->
+                                Text(
+                                    if (e.isDir) e.name else "${e.name}  (${fmtFileSize(e.size)})",
+                                    color = TextSub,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                            else -> Text("gzip 单文件，解压后得到去掉 .gz 的文件", color = TextSub, fontSize = 13.sp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    val target = if (isZip) File(f.parentFile, f.nameWithoutExtension) else f.parentFile
+                    val res = runCatching {
+                        if (isZip) FileOps.extractZip(f, target!!)
+                        else if (FileOps.gunzip(f) != null) 1 else -1
+                    }.getOrDefault(-1)
+                    notice = when {
+                        res < 0 -> "解压失败"
+                        isZip -> "已解压 $res 个文件到 ${target!!.name}/"
+                        else -> "已解压到 ${f.name.removeSuffix(".gz")}"
+                    }
+                    if (res >= 0) tick++
+                    zipFor = null
+                }) { Text("解压", color = AccentDeep, fontSize = 13.sp) }
+            },
+            dismissButton = { JDialogTextButton(onClick = { zipFor = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
+    }
+
     /* ---------- 新建文件夹 ---------- */
     if (creating) {
         JAlertDialog(
@@ -732,6 +881,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
     var hits by remember { mutableStateOf<List<Hit>?>(null) }
     var hitsLoading by remember { mutableStateOf(false) }
     var detailTick by remember { mutableStateOf(0) }
+    var pendingClean by remember { mutableStateOf<Suggestion?>(null) }
 
     // 首次进页面：先画缓存（5 分钟内有效），过期或点刷新才重扫
     LaunchedEffect(tick) {
@@ -781,6 +931,36 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
     val catC = detailCat
     val bucketC = detailBucket
     val inDetail = catC != null || bucketC != null
+
+    pendingClean?.let { sg ->
+        JAlertDialog(
+            onDismissRequest = { pendingClean = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text("清理${sg.title}", fontSize = 15.sp) },
+            text = {
+                val units = FileOps.topMost(sg.units)
+                Text(
+                    sg.desc + "。\n将删除 ${sg.count} 个文件（${fmtFileSize(sg.bytes)}）：\n" +
+                        units.take(8).joinToString("\n") { "· " + it.removePrefix("rootfs/") } +
+                        if (units.size > 8) "\n· …" else "",
+                    color = TextSub,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    var freed = 0L
+                    FileOps.topMost(sg.units).forEach { rel ->
+                        freed += FileOps.deleteRecursive(File(ctx.filesDir, rel))
+                    }
+                    pendingClean = null
+                    tick++
+                }) { Text("删除", color = Danger, fontSize = 13.sp) }
+            },
+            dismissButton = { JDialogTextButton(onClick = { pendingClean = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
+    }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         JHeader(
@@ -833,7 +1013,17 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
 
         when {
             inDetail -> {
-                LazyColumn(
+                val list0 = hits
+                if (catC == FileCategory.IMAGE && list0 != null && list0.isNotEmpty()) {
+                    ImagesGrid(
+                        list = list0,
+                        rootDir = ctx.filesDir,
+                        modifier = Modifier.weight(1f),
+                        onOpen = { h ->
+                            onBrowse((File(ctx.filesDir, h.rel).parentFile ?: ctx.filesDir).absolutePath)
+                        },
+                    )
+                } else LazyColumn(
                     Modifier.weight(1f).fillMaxWidth(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -902,6 +1092,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
                 modifier = Modifier.weight(1f),
                 onOpenCategory = { detailCat = it },
                 onOpenBucket = { detailBucket = it },
+                onClean = { pendingClean = it },
                 onJump = { rel ->
                     val target = if (rel == "(根目录文件)") ctx.filesDir.absolutePath
                     else File(ctx.filesDir, rel).absolutePath
@@ -918,6 +1109,7 @@ private fun CategoryHome(
     modifier: Modifier = Modifier,
     onOpenCategory: (FileCategory) -> Unit,
     onOpenBucket: (DevBucket) -> Unit,
+    onClean: (Suggestion) -> Unit,
     onJump: (String) -> Unit,
 ) {
     LazyColumn(
@@ -926,6 +1118,34 @@ private fun CategoryHome(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "storage") { StorageCard(idx, onOpenBucket) }
+
+        val sugs = FileIndex.suggestions(idx)
+        if (sugs.isNotEmpty()) {
+            item(key = "clean-title") { CategorySectionTitle("清理建议") }
+            items(sugs, key = { "c-" + it.title }) { sg ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(FieldShape)
+                        .background(Card)
+                        .clickable { onClean(sg) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(sg.title, color = TextMain, fontSize = 14.5.sp)
+                        Text(
+                            sg.desc,
+                            color = TextDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Text(fmtFileSize(sg.bytes), color = TextSub, fontSize = 13.sp)
+                    Text(" ›", color = TextDim, fontSize = 13.sp)
+                }
+            }
+        }
 
         item(key = "types-title") { CategorySectionTitle("文件类型") }
         val cats = listOf(
@@ -1175,4 +1395,110 @@ internal fun openFileGeneric(ctx: Context, f: File) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     )
+}
+
+
+/* ---------------- 二期：缩略图 / 分享 / 导入改名 ---------------- */
+
+private val thumbCache = android.util.LruCache<String, Bitmap>(64)
+
+private fun loadThumb(f: File, req: Int = 320): Bitmap? {
+    thumbCache.get(f.path)?.let { return it }
+    return runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > req || bounds.outHeight / sample > req) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        BitmapFactory.decodeFile(f.path, opts)?.also { thumbCache.put(f.path, it) }
+    }.getOrNull()
+}
+
+@Composable
+private fun ThumbImage(f: File, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    val bmp by produceState<Bitmap?>(initialValue = thumbCache.get(f.path), f.path) {
+        if (value == null) value = withContext(Dispatchers.IO) { loadThumb(f) }
+    }
+    Box(
+        modifier
+            .background(CardAlt)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = bmp
+        if (b != null) {
+            FImage(
+                bitmap = b.asImageBitmap(),
+                contentDescription = f.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Icon(Icons.Outlined.Image, contentDescription = null, tint = TextDim, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ImagesGrid(
+    list: List<Hit>,
+    rootDir: File,
+    modifier: Modifier = Modifier,
+    onOpen: (Hit) -> Unit,
+) {
+    LazyColumn(
+        modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(list.chunked(3), key = { row -> "img-" + row.joinToString { it.rel } }) { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { h ->
+                    Column(Modifier.weight(1f)) {
+                        ThumbImage(
+                            f = File(rootDir, h.rel),
+                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(FieldShape),
+                            onClick = { onOpen(h) },
+                        )
+                        Text(
+                            h.name,
+                            color = TextSub,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp, start = 2.dp),
+                        )
+                    }
+                }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** 分享文件（ACTION_SEND + FileProvider）。 */
+internal fun shareFile(ctx: Context, f: File) {
+    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+    val mime = android.webkit.MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(f.extension.lowercase()) ?: "*/*"
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    ctx.startActivity(Intent.createChooser(send, "分享 ${f.name}"))
+}
+
+/** 从系统文件选择器拿到的 uri 查显示名。 */
+internal fun queryDisplayName(ctx: Context, uri: android.net.Uri): String? {
+    return runCatching {
+        ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx) else null
+                } else null
+            }
+    }.getOrNull()
 }

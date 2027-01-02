@@ -67,6 +67,15 @@ data class IndexResult(
 /** 详情页的一行。 */
 data class Hit(val rel: String, val name: String, val size: Long, val mtime: Long)
 
+/** 清理建议：只放「删了会重生成/重下载」的桶，不含附件等用户数据。 */
+data class Suggestion(
+    val title: String,
+    val desc: String,
+    val bytes: Long,
+    val count: Int,
+    val units: List<String>,
+)
+
 /**
  * 机枢私有目录（ctx.filesDir）的文件索引。
  *
@@ -122,6 +131,26 @@ object FileIndex {
         RAW_RULES.sortedByDescending { it.first.length }
 
     fun cacheFile(root: File): File = File(root, CACHE_NAME)
+
+    /** 清理建议：构建产物（编译输出）与构建依赖缓存（下载物）—— 删了都会重生成/重下载。 */
+    fun suggestions(r: IndexResult): List<Suggestion> {
+        val out = ArrayList<Suggestion>()
+        val bo = r.bucket(DevBucket.BUILD_OUT)
+        if (bo.bytes > 0) {
+            out += Suggestion(
+                "构建产物", "编译输出，删了构建会重新生成",
+                bo.bytes, bo.count, bo.units.map { it.rel },
+            )
+        }
+        val bd = r.bucket(DevBucket.BUILD_DEPS)
+        if (bd.bytes > 0) {
+            out += Suggestion(
+                "构建依赖缓存", "删了下次构建会重新下载",
+                bd.bytes, bd.count, bd.units.map { it.rel },
+            )
+        }
+        return out.sortedByDescending { it.bytes }
+    }
 
     /** 缓存是否过期（时间戳倒挂也算过期）。 */
     fun isExpired(at: Long, now: Long = System.currentTimeMillis()): Boolean =
