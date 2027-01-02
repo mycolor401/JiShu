@@ -200,10 +200,20 @@ class HttpRequestTool : Tool {
      * 只读的 GET 不改变任何远端状态，可以和同批只读工具一轮并发（模型常一次抓多个网址）。
      * 写方法仍按 spec 的 MEDIUM 串行，避免「先创建再查询」这类调用被打乱顺序。
      */
-    override fun riskFor(args: JSONObject): Risk {
-        val m = args.optString("method", "GET").trim().uppercase()
-        // 非 GET 是外发面（把数据发给外部）：折中档不能静默放行（复审补遗 9）
-        return if (m == "GET") Risk.LOW else Risk.HIGH
+    override fun riskFor(args: JSONObject): Risk =
+        riskForMethod(args.optString("method", "GET"))
+
+    companion object {
+        /**
+         * 方法→风险（操作者口径）：GET 放行、POST 回 MEDIUM（折中档免弹）；
+         * PUT/PATCH/DELETE 仍 HIGH（改/删远端状态，最重那档）。
+         * 抽成纯函数：单测可直接断言，不碰 org.json（Android stub 在 JVM 单测里 not mocked）。
+         */
+        internal fun riskForMethod(method: String): Risk = when (method.trim().uppercase()) {
+            "GET" -> Risk.LOW
+            "POST" -> Risk.MEDIUM
+            else -> Risk.HIGH
+        }
     }
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {

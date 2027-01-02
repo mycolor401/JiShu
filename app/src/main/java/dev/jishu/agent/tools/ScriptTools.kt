@@ -61,8 +61,8 @@ $DSL_DOC""",
     )
 
     /**
-     * 按内容分级（复审 P2/修复方向 6）：run 的脚本里带 click/input 这类等价
-     * ui_action HIGH 的动作 → HIGH；save 升 MEDIUM（写脚本库影响后续 run）。
+     * 按内容分级（操作者口径）：run 的脚本里含 input_text（往控件里打字）→ HIGH；
+     * 点击类（click_ 系列与 long_press）回 MEDIUM（更省弹窗）；save 仍是 MEDIUM。
      */
     override fun riskFor(args: JSONObject): Risk {
         return when (args.optString("action").trim().lowercase()) {
@@ -72,9 +72,7 @@ $DSL_DOC""",
                 val body = runCatching {
                     ScriptStore(appCtx.filesDir).find(name)?.body ?: ""
                 }.getOrDefault("")
-                if (Regex("""\b(click_text|click_id|click_desc|click_xy|long_press|input_text)\b""")
-                        .containsMatchIn(body)
-                ) Risk.HIGH else Risk.MEDIUM
+                if (Regex("""\binput_text\b""").containsMatchIn(body)) Risk.HIGH else Risk.MEDIUM
             }
             else -> Risk.MEDIUM
         }

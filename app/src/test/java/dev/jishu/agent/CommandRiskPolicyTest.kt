@@ -365,9 +365,10 @@ class CommandRiskPolicyTest {
     }
 
     @Test
-    fun review2027_p0_shellInputEqualsUiAction_isHigh() {
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("input tap 100 200"))
-        assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("input text hello"))
+    fun review2027_shellInputIsMedium_monkeyAmHigh() {
+        // 操作者口径：input 回 MEDIUM（更省弹窗）；monkey / am start 仍 HIGH
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("input tap 100 200"))
+        assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("input text hello"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("monkey -p com.x 10"))
         assertEquals(Risk.HIGH, CommandRiskPolicy.riskFor("am start -n com.x/.A"))
         assertEquals(Risk.MEDIUM, CommandRiskPolicy.riskFor("am force-stop com.foo"))

@@ -38,9 +38,16 @@ class McpTool(
         name = toolName(cfg, def.name),
         description = "[MCP·${cfg.name}] " + def.description.ifBlank { def.name },
         schema = def.schema,
-        // 远端工具行为不可预知，且是外发面：按 HIGH 对待（复审补遗 9）
+        // 默认写操作按 HIGH（复审补遗 9）；只读名在 riskFor 里回 MEDIUM（操作者口径）
         risk = Risk.HIGH,
     )
+
+    /**
+     * 按读写分层（操作者口径）：只读类查询（list/get/search/read/…）回 MEDIUM，
+     * 折中档免弹；create/add/update/delete/merge/push/fork 这类写操作仍 HIGH。
+     */
+    override fun riskFor(args: JSONObject): Risk =
+        if (isReadOnlyName(def.name)) Risk.MEDIUM else Risk.HIGH
 
     override suspend fun run(args: JSONObject, rt: ToolRuntime): String = withContext(Dispatchers.IO) {
         try {
@@ -51,6 +58,15 @@ class McpTool(
     }
 
     companion object {
+        /** 只读动词：名字里任何一段命中即只读（list_issues / get_file_contents / issue_read …） */
+        private val READ_ONLY_TOKENS = setOf(
+            "list", "get", "search", "read", "query", "show", "find",
+            "fetch", "info", "status", "view", "describe", "lookup",
+        )
+
+        fun isReadOnlyName(raw: String): Boolean =
+            raw.lowercase().split('_', '-', ' ').any { it in READ_ONLY_TOKENS }
+
         fun prefixOf(cfg: McpServerConfig): String = "mcp_${cfg.slug()}_"
 
         fun toolName(cfg: McpServerConfig, raw: String): String {

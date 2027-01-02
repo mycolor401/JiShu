@@ -912,8 +912,9 @@ object CommandRiskPolicy {
                         isCriticalPath(it.removePrefix("of="))
                 }
             }
-            // shell 的 input/monkey/am start 等价 ui_action 的点击/输入（复审补遗 10）
-            "input", "monkey" -> true
+            // shell 的 monkey/am start 判高；input 回 MEDIUM（操作者口径：更省弹窗，
+            // 代价是与 ui_action 的 click/input 不同判，已知并接受）
+            "monkey" -> true
             "am" -> restLower.firstOrNull() in setOf("start", "start-activity", "broadcast", "instrument")
             "cp", "mv", "tee", "install", "ln", "touch", "mkdir", "rmdir",
             "truncate", "rsync", "tar", "unzip" -> {

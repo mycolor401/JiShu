@@ -53,7 +53,7 @@ class Review2027VariantProbe {
             "killall surfaceflinger" to Risk.HIGH,
             "pkill -f system_server" to Risk.HIGH,
             "am broadcast -a com.x" to Risk.HIGH,
-            "/system/bin/input tap 1 2" to Risk.HIGH,
+            "/system/bin/input tap 1 2" to Risk.MEDIUM,
             // —— 应当仍是 MEDIUM（不误报） ——
             "ls -la" to Risk.MEDIUM,
             "echo \$HOME" to Risk.MEDIUM,
