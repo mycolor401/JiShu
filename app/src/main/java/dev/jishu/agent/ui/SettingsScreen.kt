@@ -215,8 +215,8 @@ private fun settingsRows(app: AppState, host: SettingsHostState): List<SettingsR
         ),
         SettingsRowMeta(
             "tool-file", Icons.Outlined.FolderOpen, "文件管理",
-            "工作区 + 容器 Rootfs 双根浏览", JTint.Runtime,
-            badge = "双根",
+            "分类看占用 · 图片/文档/安装包 · 目录树浏览", JTint.Runtime,
+            badge = "分类",
         ),
         SettingsRowMeta(
             "tool-fs", Icons.Outlined.Restore, "改动回滚",
@@ -283,7 +283,7 @@ private val settingsSearchIndex = listOf(
     "tool-all" to "全部工具清单 工具清单 风险等级 工具与能力",
     "tool-character" to "角色 角色卡 人设 世界书 剧情 工具与能力",
     "tool-skill" to "技能 记忆 skill 长期记忆 工具与能力",
-    "tool-file" to "文件管理 文件 工作区 rootfs 浏览 工具与能力",
+    "tool-file" to "文件管理 文件 分类 存储占用 图片 视频 音频 压缩包 安装包 文档 清理 工作区 rootfs 浏览 工具与能力",
     "tool-fs" to "改动回滚 回滚 检查点 恢复 撤销 工具与能力",
     "env" to "linux 工具环境 构建 环境 jdk gradle sdk proot rootfs apt 换源 安装",
     "perm" to "权限 无障碍 悬浮胶囊 悬浮 胶囊 自动回到对话页 日历 定位 通知权限 存储 所有文件 电池优化 后台运行",

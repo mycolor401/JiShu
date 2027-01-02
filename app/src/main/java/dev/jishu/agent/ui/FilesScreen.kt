@@ -79,7 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * 文件浏览器（参考 aimini 的文件页）：双根目录树 + 搜索 + 文件操作。
+ * 文件页：分类首页（存储占用 / 文件类型 / 开发占地 / 清理建议）+ 目录树子页。
  *
  * 两个根：
  *  - 工作区：当前绑定项目在容器内的目录（prefs.projectDir，如 /root/JiShu）
@@ -415,16 +415,32 @@ private fun FilesBrowseScreen(
                             modifier = Modifier.size(15.dp),
                         )
                         Box(Modifier.weight(1f).padding(start = 7.dp)) {
-                            if (filter.isEmpty()) {
-                                Text("在当前目录过滤", color = TextDim, fontSize = 12.5.sp)
-                            }
                             BasicTextField(
                                 value = filter,
                                 onValueChange = { filter = it },
                                 singleLine = true,
-                                textStyle = TextStyle(fontSize = 12.5.sp, color = TextMain),
+                                textStyle = TextStyle(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    color = TextMain,
+                                ),
                                 cursorBrush = SolidColor(Accent),
                                 modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    // 占位文案画进同一个 decorationBox：以前在 Box 里另画一个 Text，
+                                    // 两者行高/基线不一样，光标会飘到文字左上方（截图那个错位）
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (filter.isEmpty()) {
+                                            Text(
+                                                "在当前目录过滤",
+                                                color = TextDim,
+                                                fontSize = 12.5.sp,
+                                                lineHeight = 17.sp,
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
                             )
                         }
                         if (filter.isNotEmpty()) {
@@ -911,6 +927,8 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
     var renameText by remember { mutableStateOf("") }
     var propsFor by remember { mutableStateOf<Hit?>(null) }
     var deletingOne by remember { mutableStateOf<Hit?>(null) }
+    // 本次会话已删掉/改名的相对路径：不等重扫，先从清单里滤掉（删完立即消失）
+    var removed by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // 首次进页面：有缓存先画（哪怕过期也先秒开），再按 TTL 决定要不要后台重扫
     LaunchedEffect(tick) {
@@ -926,15 +944,17 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         }
         index = res
         withContext(Dispatchers.IO) { FileIndex.saveCache(ctx.filesDir, res) }
+        removed = emptySet()
         scanning = false
     }
 
     // 详情列表：直接筛索引里的清单（内存操作，秒开，不再二次走盘）
-    LaunchedEffect(index, detailCat, detailBucket, unitSel, detailTick) {
+    LaunchedEffect(index, detailCat, detailBucket, unitSel, detailTick, removed) {
         val i = index
         val cat = detailCat
         val bucket = detailBucket
         val u = unitSel
+        val rm = removed
         if (i == null || (cat == null && bucket == null)) {
             hits = null
             return@LaunchedEffect
@@ -942,7 +962,8 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         hitsLoading = true
         val list = withContext(Dispatchers.Default) {
             val base = if (cat != null) i.entriesOf(cat) else i.entriesOf(bucket!!)
-            if (u != null) base.filter { it.rel.startsWith("$u/") } else base
+            val byUnit = if (u != null) base.filter { it.rel.startsWith("$u/") } else base
+            if (rm.isEmpty()) byUnit else byUnit.filter { it.rel !in rm }
         }
         hits = if (list.size > FileIndex.HIT_LIMIT) list.take(FileIndex.HIT_LIMIT) else list
         hitsLoading = false
@@ -1229,9 +1250,13 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
             },
             confirmButton = {
                 JDialogTextButton(onClick = {
-                    FileOps.topMost(sg.units).forEach { rel ->
-                        FileOps.deleteRecursive(File(ctx.filesDir, rel))
-                    }
+                    val units = FileOps.topMost(sg.units)
+                    val gone = (index?.entries ?: emptyList())
+                        .filter { e -> units.any { e.rel == it || e.rel.startsWith("$it/") } }
+                        .map { it.rel }
+                        .toSet()
+                    units.forEach { rel -> FileOps.deleteRecursive(File(ctx.filesDir, rel)) }
+                    removed = removed + gone
                     pendingClean = null
                     tick++
                 }) { Text("删除", color = Danger, fontSize = 13.sp) }
@@ -1276,10 +1301,15 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
                 JDialogTextButton(onClick = {
                     var okN = 0
                     var badN = 0
+                    var goneNow = removed
                     victims.forEach { h ->
                         val r = runCatching { File(ctx.filesDir, h.rel).delete() }.getOrDefault(false)
-                        if (r) okN++ else badN++
+                        if (r) {
+                            okN++
+                            goneNow = goneNow + h.rel
+                        } else badN++
                     }
+                    removed = goneNow
                     notice = if (badN == 0) "已删除 $okN 项" else "已删除 $okN 项，$badN 项失败"
                     batchDeleting = false
                     selecting = false
@@ -1464,6 +1494,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
                         runCatching { f.renameTo(File(f.parentFile, nn)) }.getOrDefault(false)
                     notice = if (ok) "已重命名为 $nn" else "重命名失败（名称占用或非法）"
                     if (ok) {
+                        removed = removed + h.rel
                         detailTick++
                         tick++
                     }
@@ -1525,6 +1556,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
                     notice = if (ok) "已删除 ${h.name}" else "删除失败"
                     deletingOne = null
                     if (ok) {
+                        removed = removed + h.rel
                         detailTick++
                         tick++
                     }
