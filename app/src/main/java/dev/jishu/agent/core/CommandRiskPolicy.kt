@@ -57,6 +57,11 @@ object CommandRiskPolicy {
     /** 能当命令读 stdin 的 shell 解释器 */
     private val SHELL_INTERPS = setOf("sh", "bash", "zsh", "mksh", "ash", "dash", "ksh")
 
+    /** 同样从 stdin 读代码的解释器（python3 - <<EOF、cat x | python3） */
+    private val STDIN_INTERPS = SHELL_INTERPS + setOf(
+        "python", "python3", "perl", "node", "ruby", "php",
+    )
+
     /**
      * 解释器从管道/重定向/heredoc 读命令（复审 P0-1）。
      *
@@ -66,19 +71,39 @@ object CommandRiskPolicy {
      */
     private fun stdinFedInterpreter(command: String): Boolean {
         for ((sep, seg) in segmentsWithSep(command)) {
-            val tokens = shellTokens(seg)
-            if (tokens.isEmpty()) continue
-            var k = 0
-            while (k < tokens.size && tokens[k].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) k++
-            if (k >= tokens.size) continue
-            val head = tokens[k].substringAfterLast('/').lowercase()
-            if (head !in SHELL_INTERPS) continue
-            val rest = tokens.drop(k + 1)
+            if (segmentFeedsInterpreter(shellTokens(seg), sep)) return true
+        }
+        return false
+    }
+
+    /**
+     * 变体复审补：包装头（sudo/busybox/timeout/env/exec…）也要剥开看内层；
+     * 粘连重定向（sh<<EOF、sh<file）从命令头里拆出来；python/perl/node 等
+     * 同样从 stdin 读代码。
+     */
+    private fun segmentFeedsInterpreter(
+        tokens: List<String>,
+        sep: Char,
+        depth: Int = 0,
+    ): Boolean {
+        if (tokens.isEmpty() || depth > 4) return false
+        var k = 0
+        while (k < tokens.size && tokens[k].matches(Regex("""[A-Za-z_][A-Za-z0-9_]*=.*"""))) k++
+        if (k >= tokens.size) return false
+        val headTok = tokens[k]
+        // 粘连重定向：sh<<EOF / sh<file（< 前没有空格）
+        val headName = headTok.takeWhile { it != '<' && it != '>' }
+        val attached = headTok.substring(headName.length)
+        val head = headName.substringAfterLast('/').lowercase()
+        if (head in STDIN_INTERPS) {
+            val rest = ArrayList<String>()
+            if (attached.isNotEmpty()) rest.add(attached)
+            rest.addAll(tokens.drop(k + 1))
             val hasC = rest.any { t ->
                 t == "-c" || (t.startsWith("-") && !t.startsWith("--") && t.length > 2 &&
                     t.drop(1).all { it.isLetter() } && 'c' in t)
             }
-            if (hasC) continue
+            if (hasC) return false
             var stdinRedirect = false
             var scriptArg = false
             var j = 0
@@ -93,10 +118,13 @@ object CommandRiskPolicy {
                     else -> { scriptArg = true; j++ }
                 }
             }
-            if (scriptArg) continue
-            if (stdinRedirect || sep == '|') return true
+            if (scriptArg) return false
+            return stdinRedirect || sep == '|'
         }
-        return false
+        // 包装头剥开再看：sudo sh / busybox sh / timeout 5 sh / env -i sh / exec sh
+        val u = unwrapHead(tokens.drop(k)) ?: return false
+        if (u.queryOnly || u.innerShell != null || u.inner.isEmpty()) return false
+        return segmentFeedsInterpreter(u.inner, sep, depth + 1)
     }
 
     /** 段的 cd 目标（解成绝对路径）；不是 cd 段或解不出返回 null */
