@@ -20,6 +20,8 @@ import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -35,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -44,6 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import dev.jishu.agent.core.DevBucket
+import dev.jishu.agent.core.FileCategory
+import dev.jishu.agent.core.Hit
+import dev.jishu.agent.core.IndexResult
+import dev.jishu.agent.core.FileIndex
 import dev.jishu.agent.core.ProotEnv
 import java.io.File
 import java.text.SimpleDateFormat
@@ -52,7 +61,9 @@ import java.util.Locale
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * 文件浏览器（参考 aimini 的文件页）：双根目录树 + 搜索 + 文件操作。
@@ -65,9 +76,32 @@ import kotlinx.coroutines.delay
  * 能力：进入/上级/面包屑跳转、当前层名称过滤、APK 安装、文本预览、
  * 系统打开、长按重命名/删除、新建文件夹。大目录（>2000 项）截断防卡。
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FilesScreen(app: AppState, onBack: () -> Unit) {
+    // 0=分类（默认入口） 1=浏览目录树
+    var tab by remember { mutableStateOf(0) }
+    var jump by remember { mutableStateOf<String?>(null) }
+    if (tab == 0) {
+        FilesCategoryScreen(app, onBack) { path ->
+            jump = path
+            tab = 1
+        }
+    } else {
+        FilesBrowseScreen(app, onBack, onCategory = {
+            jump = null
+            tab = 0
+        }, initialPath = jump)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FilesBrowseScreen(
+    app: AppState,
+    onBack: () -> Unit,
+    onCategory: (() -> Unit)? = null,
+    initialPath: String? = null,
+) {
     val ctx = LocalContext.current
     val prefs = app.prefs
 
@@ -85,14 +119,22 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     // 以前只有 rootfs 内部两个根，用户在文件页看不到自己发过的图片和日志。
     val appFilesRoot = remember { ctx.filesDir }
     val appFilesLabel = appFilesRoot.absolutePath
-    var rootIdx by remember { mutableStateOf(0) }
+    // initialPath != null：从分类页跳进来，落到 App 根下的该路径（目录或文件的父目录）
+    var rootIdx by remember { mutableStateOf(if (initialPath != null) 2 else 0) }
     val root = when (rootIdx) {
         0 -> workspaceRoot
         1 -> containerRoot
         else -> appFilesRoot
     }
 
-    var cur by remember { mutableStateOf(root) }
+    var cur by remember {
+        mutableStateOf(
+            initialPath?.let { p ->
+                val f0 = File(p)
+                if (f0.isDirectory) f0 else f0.parentFile ?: appFilesRoot
+            } ?: root
+        )
+    }
     var filter by remember { mutableStateOf("") }
     // 搜索框默认收起：顶栏刷新旁边的搜索小图标点一下才展开，省掉常驻的一整行
     var searchOpen by remember { mutableStateOf(false) }
@@ -136,8 +178,13 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var batchDeleting by remember { mutableStateOf(false) }
 
-    // 切根时回到该根根部
+    // 切根时回到该根根部；首次组合不重置（initialPath 跳转要保留落点）
+    var rootInit by remember { mutableStateOf(false) }
     LaunchedEffect(rootIdx) {
+        if (!rootInit) {
+            rootInit = true
+            return@LaunchedEffect
+        }
         cur = when (rootIdx) {
             0 -> workspaceRoot
             1 -> containerRoot
@@ -166,10 +213,12 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
 
     // 排序：0=名称 1=时间新→旧 2=大小大→小
     var sortMode by remember { mutableStateOf(0) }
+    // 隐藏文件：默认隐藏 . 开头的（rootfs 里 .gradle/.pub-cache 这类太多，干扰阅读）
+    var showHidden by remember { mutableStateOf(false) }
 
     // 当前目录条目：文件夹恒在最前，再按所选方式排；过滤命中名称；超 2000 项截断
     // 只 listFiles 一次，结果同时给列表和截断提示用
-    val (entries, truncated) = remember(cur, filter, tick, sortMode) {
+    val (entries, truncated) = remember(cur, filter, tick, sortMode, showHidden) {
         val all = runCatching { cur.listFiles() }.getOrNull()?.toList() ?: emptyList()
         val f = filter.trim()
         val dirFirst = compareByDescending<File> { it.isDirectory }
@@ -179,6 +228,7 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
             else -> dirFirst.thenBy { it.name.lowercase() }
         }
         val hit = all.asSequence()
+            .filter { showHidden || !it.name.startsWith(".") }
             .filter { f.isBlank() || it.name.contains(f, ignoreCase = true) }
             .sortedWith(cmp)
             .toList()
@@ -198,7 +248,8 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
     }
 
     val displayPath = when (rootIdx) {
-        0 -> prefs.projectDir + cur.path.removePrefix(workspaceRoot.path)
+        // 项目目录不存在时 workspaceRoot 退到 /root，副标题要跟着显示实际路径
+        0 -> workspaceLabel + cur.path.removePrefix(workspaceRoot.path)
         1 -> cur.path.removePrefix(containerRoot.path).ifBlank { "/" }
         // App 根：直接给绝对路径，用户在系统层面确认的就是这个位置
         else -> cur.path
@@ -244,12 +295,26 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     JIconButton(Icons.Outlined.Refresh, "刷新") { tick++ }
                     Spacer(Modifier.width(8.dp))
+                    JIconButton(
+                        if (showHidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                        if (showHidden) "隐藏 . 开头的文件" else "显示隐藏文件",
+                        tint = if (showHidden) AccentDeep else TextSub,
+                    ) { showHidden = !showHidden }
+                    Spacer(Modifier.width(8.dp))
                     JIconButton(Icons.Outlined.CreateNewFolder, "新建文件夹", tint = AccentDeep) {
                         creating = true; newName = ""
                     }
                 }
             },
         )
+
+        // 分类 / 浏览 切换
+        JCard(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp), gap = 0.dp) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JPill("分类", false, { onCategory?.invoke() }, Modifier.weight(1f))
+                JPill("浏览", true, { }, Modifier.weight(1f))
+            }
+        }
 
         /* ---------- 筛选区 ----------
          * 原来这里是一张塞了 5 行的 JCard：三个根切换 chip、面包屑、一个大号 OutlinedTextField
@@ -642,6 +707,404 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
                 }) { Text("创建", color = AccentDeep, fontSize = 13.sp) }
             },
             dismissButton = { JDialogTextButton(onClick = { creating = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
+    }
+}
+
+
+/* ---------------- 分类页（文件类型 + 开发占地 + 存储占用） ---------------- */
+
+@Composable
+private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (String?) -> Unit) {
+    val ctx = LocalContext.current
+    val prefs = app.prefs
+    val wsRel = remember {
+        val p = prefs.projectDir.trimEnd('/')
+        if (File(ProotEnv.ROOTFS + p).isDirectory) "rootfs$p" else "rootfs/root"
+    }
+
+    var index by remember { mutableStateOf<IndexResult?>(null) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf(0) }
+    var tick by remember { mutableStateOf(0) }
+    var detailCat by remember { mutableStateOf<FileCategory?>(null) }
+    var detailBucket by remember { mutableStateOf<DevBucket?>(null) }
+    var hits by remember { mutableStateOf<List<Hit>?>(null) }
+    var hitsLoading by remember { mutableStateOf(false) }
+    var detailTick by remember { mutableStateOf(0) }
+
+    // 首次进页面：先画缓存（5 分钟内有效），过期或点刷新才重扫
+    LaunchedEffect(tick) {
+        if (tick == 0) {
+            val c = withContext(Dispatchers.IO) { FileIndex.loadCache(ctx.filesDir) }
+            if (c != null && !FileIndex.isExpired(c.scannedAt)) {
+                index = c
+                return@LaunchedEffect
+            }
+        }
+        scanning = true
+        scanned = 0
+        val res = withContext(Dispatchers.IO) {
+            FileIndex.scan(ctx.filesDir, wsRel) { n -> scanned = n }
+        }
+        index = res
+        withContext(Dispatchers.IO) { FileIndex.saveCache(ctx.filesDir, res) }
+        scanning = false
+    }
+
+    // 详情列表（点进分类/桶时才读）
+    LaunchedEffect(detailCat, detailBucket, detailTick) {
+        val cat = detailCat
+        val bucket = detailBucket
+        if (cat == null && bucket == null) {
+            hits = null
+            return@LaunchedEffect
+        }
+        hitsLoading = true
+        val list = withContext(Dispatchers.IO) {
+            if (cat != null) FileIndex.listCategory(ctx.filesDir, wsRel, cat)
+            else FileIndex.listBucket(ctx.filesDir, wsRel, bucket!!)
+        }
+        hits = list
+        hitsLoading = false
+    }
+
+    BackHandler(enabled = true) {
+        when {
+            detailCat != null -> detailCat = null
+            detailBucket != null -> detailBucket = null
+            else -> onBack()
+        }
+    }
+
+    val idx = index
+    val catC = detailCat
+    val bucketC = detailBucket
+    val inDetail = catC != null || bucketC != null
+
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        JHeader(
+            title = when {
+                catC != null -> catC.label
+                bucketC != null -> bucketC.label
+                else -> "文件"
+            },
+            subtitle = when {
+                catC != null -> idx?.let {
+                    "这一棵树里 ${it.type(catC).count} 个 · ${fmtFileSize(it.type(catC).bytes)}"
+                } ?: "统计中…"
+                bucketC != null -> idx?.let {
+                    "${it.bucket(bucketC).count} 个 · ${fmtFileSize(it.bucket(bucketC).bytes)} · ${bucketC.hint}"
+                } ?: "统计中…"
+                scanning -> "正在扫描：已扫 $scanned 项…"
+                else -> idx?.let {
+                    "共 ${it.fileCount} 个文件 · ${fmtFileSize(it.totalBytes)}"
+                } ?: "正在统计文件…"
+            },
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = {
+                JIconButton(Icons.Filled.ArrowBack, if (inDetail) "返回分类" else "返回") {
+                    when {
+                        catC != null -> detailCat = null
+                        bucketC != null -> detailBucket = null
+                        else -> onBack()
+                    }
+                }
+            },
+            actions = {
+                JIconButton(
+                    Icons.Outlined.Refresh,
+                    if (inDetail) "刷新列表" else "重新扫描",
+                ) { if (inDetail) detailTick++ else tick++ }
+            },
+        )
+
+        if (!inDetail) {
+            JCard(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp), gap = 0.dp) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JPill("分类", true, { }, Modifier.weight(1f))
+                    JPill("浏览", false, { onBrowse(null) }, Modifier.weight(1f))
+                }
+            }
+        }
+
+        when {
+            inDetail -> {
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val list = hits
+                    if (list == null) {
+                        item(key = "loading") {
+                            JCard { JHint(if (hitsLoading) "正在读取…" else "统计中…") }
+                        }
+                    } else if (list.isEmpty()) {
+                        item(key = "empty") {
+                            JCard { JHint("这里没有文件") }
+                        }
+                    } else {
+                        items(list, key = { it.rel }) { h ->
+                            val f = File(ctx.filesDir, h.rel)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(FieldShape)
+                                    .background(Card)
+                                    .clickable {
+                                        onBrowse((f.parentFile ?: ctx.filesDir).absolutePath)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    fileIcon(f),
+                                    contentDescription = null,
+                                    tint = TextSub,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Text(
+                                        h.name,
+                                        color = TextMain,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val dir = h.rel.substringBeforeLast('/', "")
+                                    Text(
+                                        "${fmtFileSize(h.size)} · ${fmtFileTime(h.mtime)}" +
+                                            if (dir.isNotEmpty()) " · $dir" else "",
+                                        color = TextDim,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (list.size >= FileIndex.HIT_LIMIT) {
+                            item(key = "trunc") { JCard { JHint("只显示前 ${FileIndex.HIT_LIMIT} 项，点条目进浏览页看全部") } }
+                        }
+                    }
+                }
+            }
+            idx == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("正在统计文件…", color = TextSub, fontSize = 14.sp)
+            }
+            else -> CategoryHome(
+                idx = idx,
+                modifier = Modifier.weight(1f),
+                onOpenCategory = { detailCat = it },
+                onOpenBucket = { detailBucket = it },
+                onJump = { rel ->
+                    val target = if (rel == "(根目录文件)") ctx.filesDir.absolutePath
+                    else File(ctx.filesDir, rel).absolutePath
+                    onBrowse(target)
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryHome(
+    idx: IndexResult,
+    modifier: Modifier = Modifier,
+    onOpenCategory: (FileCategory) -> Unit,
+    onOpenBucket: (DevBucket) -> Unit,
+    onJump: (String) -> Unit,
+) {
+    LazyColumn(
+        modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "storage") { StorageCard(idx, onOpenBucket) }
+
+        item(key = "types-title") { CategorySectionTitle("文件类型") }
+        val cats = listOf(
+            FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO,
+            FileCategory.ARCHIVE, FileCategory.PACKAGE, FileCategory.DOC,
+        )
+        items(cats.chunked(3), key = { row -> "t-" + row.joinToString { it.name } }) { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { c ->
+                    val t = idx.type(c)
+                    StatCard(
+                        title = c.label,
+                        big = t.count.toString(),
+                        unit = "项",
+                        sub = fmtFileSize(t.bytes),
+                        modifier = Modifier.weight(1f),
+                    ) { onOpenCategory(c) }
+                }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        item(key = "buckets-title") { CategorySectionTitle("开发占地") }
+        items(DevBucket.values().toList().chunked(3), key = { row -> "b-" + row.joinToString { it.name } }) { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { b ->
+                    val st = idx.bucket(b)
+                    StatCard(
+                        title = b.label,
+                        big = fmtFileSize(st.bytes),
+                        unit = "",
+                        sub = "${st.count} 个文件",
+                        modifier = Modifier.weight(1f),
+                    ) { onOpenBucket(b) }
+                }
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+
+        item(key = "top-title") { CategorySectionTitle("最占空间") }
+        val top = idx.topUnits(10)
+        if (top.isEmpty()) {
+            item(key = "top-empty") { JCard { JHint("还没有可统计的文件") } }
+        } else {
+            items(top, key = { "u-" + it.rel }) { u ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(FieldShape)
+                        .background(Card)
+                        .clickable { onJump(u.rel) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            u.rel.removePrefix("rootfs/"),
+                            color = TextMain,
+                            fontSize = 14.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "${u.count} 个文件",
+                            color = TextDim,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                    Text(fmtFileSize(u.bytes), color = TextSub, fontSize = 13.sp)
+                    Text(" ›", color = TextDim, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategorySectionTitle(text: String) {
+    Text(
+        text,
+        color = TextMain,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 2.dp, top = 4.dp),
+    )
+}
+
+@Composable
+private fun StatCard(
+    title: String,
+    big: String,
+    unit: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier
+            .clip(FieldShape)
+            .background(Card)
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+    ) {
+        Text(title, color = TextSub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.Bottom) {
+            Text(big, color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            if (unit.isNotEmpty()) {
+                Text(" $unit", color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(bottom = 2.dp))
+            }
+        }
+        Text(sub, color = TextDim, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 2.dp))
+    }
+}
+
+@Composable
+private fun bucketColor(b: DevBucket): Color = when (b) {
+    DevBucket.BUILD_TOOLS -> AccentDeep
+    DevBucket.BUILD_DEPS -> Accent
+    DevBucket.SOURCE -> AccentSoft
+    DevBucket.BUILD_OUT -> Warn
+    DevBucket.RUNTIME -> Danger
+    DevBucket.SYSTEM -> ControlStrong
+}
+
+@Composable
+private fun StorageCard(idx: IndexResult, onOpenBucket: (DevBucket) -> Unit) {
+    JCard(gap = 10.dp) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("存储占用", color = TextSub, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            Text(fmtFileSize(idx.totalBytes), color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        }
+        // 六段色条：按桶占比，点下面任意一行进桶详情
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(10.dp)
+                .clip(scaledShape(5.dp))
+                .background(ControlSoft),
+        ) {
+            idx.buckets.filter { it.bytes > 0 }.forEach { b ->
+                Box(
+                    Modifier
+                        .weight(b.bytes.toFloat().coerceAtLeast(1f))
+                        .fillMaxHeight()
+                        .background(bucketColor(b.bucket)),
+                )
+            }
+        }
+        idx.buckets.forEach { b ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(scaledShape(6.dp))
+                    .clickable { onOpenBucket(b.bucket) }
+                    .padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(9.dp)
+                        .clip(scaledShape(5.dp))
+                        .background(bucketColor(b.bucket)),
+                )
+                Text(
+                    b.bucket.label,
+                    color = TextMain,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.padding(start = 8.dp).weight(1f),
+                )
+                Text(fmtFileSize(b.bytes), color = TextSub, fontSize = 13.sp)
+                Text(" ›", color = TextDim, fontSize = 13.sp)
+            }
+        }
+        Text(
+            "共 ${idx.fileCount} 个文件 · ${idx.dirCount} 个目录" +
+                if (idx.workspaceRel != null) " · 工作区 ${idx.workspaceRel.removePrefix("rootfs")}" else "",
+            color = TextDim,
+            fontSize = 12.sp,
         )
     }
 }
