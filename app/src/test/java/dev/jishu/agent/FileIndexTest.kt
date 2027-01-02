@@ -129,6 +129,26 @@ class FileIndexTest {
     }
 
     @Test
+    fun protectedReason_blocksToolsSourceSystemAndSecrets() {
+        // 构建工具 / 项目源代码 / 系统基座：受保护，不可删
+        assertNotNull(FileIndex.protectedReason("rootfs/opt/android-sdk/x.sh", null))
+        assertNotNull(FileIndex.protectedReason("rootfs/root/flutter/bin/dart", null))
+        assertNotNull(FileIndex.protectedReason("rootfs/root/jishu_review/app/Main.kt", null))
+        assertNotNull(FileIndex.protectedReason("rootfs/usr/bin/sh", null))
+        assertNotNull(FileIndex.protectedReason("rootfs/root/JiShu/lib/a.dart", "rootfs/root/JiShu"))
+        // 运行数据里的凭证 / 记忆 / 提示词资产
+        assertNotNull(FileIndex.protectedReason("memory.json", null))
+        assertNotNull(FileIndex.protectedReason("github.token", null))
+        assertNotNull(FileIndex.protectedReason("credentials/x.json", null))
+        assertNotNull(FileIndex.protectedReason("prompts/a.md", null))
+        // 可删：构建依赖缓存 / 构建产物 / 附件 / 普通文档
+        assertNull(FileIndex.protectedReason("rootfs/root/.gradle/caches/a.jar", null))
+        assertNull(FileIndex.protectedReason("rootfs/root/jishu_review/app/build/out.apk", "rootfs/root/jishu_review"))
+        assertNull(FileIndex.protectedReason("attachments/photo.png", null))
+        assertNull(FileIndex.protectedReason("attachments/notes.md", null))
+    }
+
+    @Test
     fun listCategoryAndBucket_filterSortLimit() {
         val root = tmp()
         put(root, "attachments/old.png", 10, 1_000L)

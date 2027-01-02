@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -89,19 +90,13 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 fun FilesScreen(app: AppState, onBack: () -> Unit) {
-    // 0=分类（默认入口） 1=浏览目录树
-    var tab by remember { mutableStateOf(0) }
-    var jump by remember { mutableStateOf<String?>(null) }
-    if (tab == 0) {
-        FilesCategoryScreen(app, onBack) { path ->
-            jump = path
-            tab = 1
-        }
+    // 分类页是唯一主页；目录树浏览只是子页（从「浏览目录树」/「最占空间」/「清理」进）
+    var browsePath by remember { mutableStateOf<String?>(null) }
+    val path = browsePath
+    if (path != null) {
+        FilesBrowseScreen(app, onBack = { browsePath = null }, initialPath = path)
     } else {
-        FilesBrowseScreen(app, onBack, onCategory = {
-            jump = null
-            tab = 0
-        }, initialPath = jump)
+        FilesCategoryScreen(app, onBack = onBack) { p -> browsePath = p }
     }
 }
 
@@ -110,11 +105,16 @@ fun FilesScreen(app: AppState, onBack: () -> Unit) {
 private fun FilesBrowseScreen(
     app: AppState,
     onBack: () -> Unit,
-    onCategory: (() -> Unit)? = null,
     initialPath: String? = null,
 ) {
     val ctx = LocalContext.current
     val prefs = app.prefs
+    val wsRelB = remember {
+        val p = prefs.projectDir.trimEnd('/')
+        if (File(ProotEnv.ROOTFS + p).isDirectory) "rootfs$p" else "rootfs/root"
+    }
+    fun relOf(f: File): String =
+        f.absolutePath.removePrefix(ctx.filesDir.absolutePath).trimStart('/')
 
     // 三根：0=工作区（项目目录） 1=容器（rootfs 整树） 2=App 私有 files 目录
     // 项目未绑定/目录不在时，工作区退到容器 /root（RndApp、work 等实际内容所在）
@@ -338,14 +338,6 @@ private fun FilesBrowseScreen(
                 }
             },
         )
-
-        // 分类 / 浏览 切换
-        JCard(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp), gap = 0.dp) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                JPill("分类", false, { onCategory?.invoke() }, Modifier.weight(1f))
-                JPill("浏览", true, { }, Modifier.weight(1f))
-            }
-        }
 
         /* ---------- 筛选区 ----------
          * 原来这里是一张塞了 5 行的 JCard：三个根切换 chip、面包屑、一个大号 OutlinedTextField
@@ -714,9 +706,14 @@ private fun FilesBrowseScreen(
             text = { Text("「${f.name}」将被永久删除${if (isDir) "（含里面的全部内容）" else ""}，不可恢复。", color = TextSub, fontSize = 13.sp) },
             confirmButton = {
                 JDialogTextButton(onClick = {
-                    val ok = runCatching { if (isDir) f.deleteRecursively() else f.delete() }.getOrDefault(false)
-                    notice = if (ok) "已删除" else "删除失败"
-                    if (ok) tick++
+                    val reason = FileIndex.protectedReason(relOf(f), wsRelB)
+                    if (reason != null) {
+                        notice = "「${f.name}」受保护（${reason}），不能删除"
+                    } else {
+                        val ok = runCatching { if (isDir) f.deleteRecursively() else f.delete() }.getOrDefault(false)
+                        notice = if (ok) "已删除" else "删除失败"
+                        if (ok) tick++
+                    }
                     deleting = null
                 }) { Text("删除", color = Danger, fontSize = 13.sp) }
             },
@@ -747,13 +744,17 @@ private fun FilesBrowseScreen(
                     var okCount = 0
                     var badCount = 0
                     victims.forEach { v ->
+                        if (FileIndex.protectedReason(relOf(v), wsRelB) != null) {
+                            badCount++
+                            return@forEach
+                        }
                         val r = runCatching {
                             if (v.isDirectory) v.deleteRecursively() else v.delete()
                         }.getOrDefault(false)
                         if (r) okCount++ else badCount++
                     }
                     notice = if (badCount == 0) "已删除 $okCount 项"
-                    else "删除完成：成功 $okCount 项，失败 $badCount 项（可能被容器占用）"
+                    else "删除完成：成功 $okCount 项，$badCount 项未删（受保护或失败）"
                     batchDeleting = false
                     selecting = false
                     selected = emptySet()
@@ -863,8 +864,9 @@ private fun FilesBrowseScreen(
 
 /* ---------------- 分类页（文件类型 + 开发占地 + 存储占用） ---------------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (String?) -> Unit) {
+private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (String) -> Unit) {
     val ctx = LocalContext.current
     val prefs = app.prefs
     val wsRel = remember {
@@ -882,6 +884,14 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
     var hitsLoading by remember { mutableStateOf(false) }
     var detailTick by remember { mutableStateOf(0) }
     var pendingClean by remember { mutableStateOf<Suggestion?>(null) }
+    var notice by remember { mutableStateOf("") }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var batchDeleting by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<File?>(null) }
+    var previewEditing by remember { mutableStateOf(false) }
+    var previewEditText by remember { mutableStateOf("") }
+    var zipFor by remember { mutableStateOf<File?>(null) }
 
     // 首次进页面：先画缓存（5 分钟内有效），过期或点刷新才重扫
     LaunchedEffect(tick) {
@@ -919,8 +929,19 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
         hitsLoading = false
     }
 
+    // 换页面时清掉多选与提示
+    LaunchedEffect(detailCat, detailBucket) {
+        notice = ""
+        selecting = false
+        selected = emptySet()
+    }
+
     BackHandler(enabled = true) {
         when {
+            selecting -> {
+                selecting = false
+                selected = emptySet()
+            }
             detailCat != null -> detailCat = null
             detailBucket != null -> detailBucket = null
             else -> onBack()
@@ -932,6 +953,236 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
     val bucketC = detailBucket
     val inDetail = catC != null || bucketC != null
 
+    fun tapHit(h: Hit) {
+        if (selecting) {
+            val reason = FileIndex.protectedReason(h.rel, wsRel)
+            if (reason != null) {
+                notice = "「${h.name}」受保护（$reason），不能删除"
+            } else {
+                selected = if (selected.contains(h.rel)) selected - h.rel else selected + h.rel
+            }
+            return
+        }
+        val f = File(ctx.filesDir, h.rel)
+        when {
+            f.name.endsWith(".apk", true) -> runCatching { installApkFile(ctx, f) }
+                .onFailure { notice = "无法调起安装：${it.message}" }
+            FileOps.isZip(f) || FileOps.isGzip(f) -> zipFor = f
+            isTextLike(f) -> {
+                preview = f
+                previewEditing = false
+            }
+            else -> runCatching { openFileGeneric(ctx, f) }
+                .onFailure { notice = "没有能打开这个文件的应用" }
+        }
+    }
+
+    fun longPressHit(h: Hit) {
+        val reason = FileIndex.protectedReason(h.rel, wsRel)
+        if (reason != null) {
+            notice = "「${h.name}」受保护（$reason），不能删除"
+            return
+        }
+        selecting = true
+        selected = if (selected.contains(h.rel)) selected - h.rel else selected + h.rel
+    }
+
+    Column(Modifier.fillMaxSize().background(Bg)) {
+        JHeader(
+            title = if (selecting) "已选 ${selected.size} 项" else when {
+                catC != null -> catC.label
+                bucketC != null -> bucketC.label
+                else -> "文件"
+            },
+            subtitle = if (selecting) "长按切换勾选（受保护文件不可选）" else when {
+                catC != null -> idx?.let {
+                    "这一棵树里 ${it.type(catC).count} 个 · ${fmtFileSize(it.type(catC).bytes)}"
+                } ?: "统计中…"
+                bucketC != null -> idx?.let {
+                    "${it.bucket(bucketC).count} 个 · ${fmtFileSize(it.bucket(bucketC).bytes)} · ${bucketC.hint}"
+                } ?: "统计中…"
+                scanning -> "正在扫描：已扫 $scanned 项…"
+                else -> idx?.let {
+                    "共 ${it.fileCount} 个文件 · ${fmtFileSize(it.totalBytes)}"
+                } ?: "正在统计文件…"
+            },
+            titleSize = 24.sp,
+            titleWeight = FontWeight.Normal,
+            titleEllipsize = true,
+            titleColor = TextMain,
+            leading = {
+                JIconButton(
+                    Icons.Filled.ArrowBack,
+                    if (selecting) "退出多选" else if (inDetail) "返回分类" else "返回",
+                ) {
+                    when {
+                        selecting -> {
+                            selecting = false
+                            selected = emptySet()
+                        }
+                        catC != null -> detailCat = null
+                        bucketC != null -> detailBucket = null
+                        else -> onBack()
+                    }
+                }
+            },
+            actions = {
+                if (selecting) {
+                    JButton("全选", small = true, kind = JBtn.Secondary) {
+                        selected = (hits ?: emptyList())
+                            .filter { FileIndex.protectedReason(it.rel, wsRel) == null }
+                            .map { it.rel }
+                            .toSet()
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    JButton("分享", small = true, kind = JBtn.Secondary) {
+                        val fs = (hits ?: emptyList())
+                            .filter { selected.contains(it.rel) }
+                            .map { File(ctx.filesDir, it.rel) }
+                        runCatching { shareFiles(ctx, fs) }.onFailure { notice = "分享失败：${it.message}" }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    JButton("删除", small = true, kind = JBtn.Danger) { batchDeleting = true }
+                    Spacer(Modifier.width(8.dp))
+                    JButton("取消", small = true, kind = JBtn.Ghost) {
+                        selecting = false
+                        selected = emptySet()
+                    }
+                } else {
+                    JIconButton(
+                        Icons.Outlined.Refresh,
+                        if (inDetail) "刷新列表" else "重新扫描",
+                    ) { if (inDetail) detailTick++ else tick++ }
+                }
+            },
+        )
+
+        when {
+            inDetail -> {
+                val list0 = hits
+                if (catC == FileCategory.IMAGE && list0 != null && list0.isNotEmpty()) {
+                    ImagesGrid(
+                        list = list0,
+                        rootDir = ctx.filesDir,
+                        modifier = Modifier.weight(1f),
+                        onOpen = { h -> tapHit(h) },
+                    )
+                } else LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val list = hits
+                    if (notice.isNotBlank()) {
+                        item(key = "notice") { JCard(bg = DangerSoft) { JHint(notice) } }
+                    }
+                    if (list == null) {
+                        item(key = "loading") {
+                            JCard { JHint(if (hitsLoading) "正在读取…" else "统计中…") }
+                        }
+                    } else if (list.isEmpty()) {
+                        item(key = "empty") {
+                            JCard { JHint("这里没有文件") }
+                        }
+                    } else {
+                        items(list, key = { it.rel }) { h ->
+                            val f = File(ctx.filesDir, h.rel)
+                            val prot = FileIndex.protectedReason(h.rel, wsRel)
+                            val picked = selected.contains(h.rel)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(FieldShape)
+                                    .background(if (picked) AccentSoft else Card)
+                                    .combinedClickable(
+                                        onClick = { tapHit(h) },
+                                        onLongClick = { longPressHit(h) },
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (selecting) {
+                                    Icon(
+                                        if (picked) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                        contentDescription = if (picked) "已选中" else "未选中",
+                                        tint = if (picked) AccentDeep else TextDim,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
+                                Icon(
+                                    fileIcon(f),
+                                    contentDescription = null,
+                                    tint = TextSub,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                    Text(
+                                        h.name,
+                                        color = TextMain,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val dir = h.rel.substringBeforeLast('/', "")
+                                    Text(
+                                        "${fmtFileSize(h.size)} · ${fmtFileTime(h.mtime)}" +
+                                            if (dir.isNotEmpty()) " · $dir" else "",
+                                        color = TextDim,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                    if (prot != null) {
+                                        Row(
+                                            Modifier.padding(top = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Lock,
+                                                contentDescription = "受保护",
+                                                tint = TextDim,
+                                                modifier = Modifier.size(12.dp),
+                                            )
+                                            Text(
+                                                " 受保护 · $prot",
+                                                color = TextDim,
+                                                fontSize = 11.5.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (list.size >= FileIndex.HIT_LIMIT) {
+                            item(key = "trunc") {
+                                JCard { JHint("只显示前 ${FileIndex.HIT_LIMIT} 项（受保护文件不在可删范围）") }
+                            }
+                        }
+                    }
+                }
+            }
+            idx == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("正在统计文件…", color = TextSub, fontSize = 14.sp)
+            }
+            else -> CategoryHome(
+                idx = idx,
+                modifier = Modifier.weight(1f),
+                onOpenCategory = { detailCat = it },
+                onOpenBucket = { detailBucket = it },
+                onClean = { pendingClean = it },
+                onJump = { rel ->
+                    val target = if (rel == "(根目录文件)") ctx.filesDir.absolutePath
+                    else File(ctx.filesDir, rel).absolutePath
+                    onOpenDir(target)
+                },
+                onBrowseRoot = { onOpenDir(ctx.filesDir.absolutePath) },
+            )
+        }
+    }
+
+    /* ---------- 清理确认（只清构建产物 / 依赖缓存） ---------- */
     pendingClean?.let { sg ->
         JAlertDialog(
             onDismissRequest = { pendingClean = null },
@@ -962,144 +1213,151 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onBrowse: (St
         )
     }
 
-    Column(Modifier.fillMaxSize().background(Bg)) {
-        JHeader(
-            title = when {
-                catC != null -> catC.label
-                bucketC != null -> bucketC.label
-                else -> "文件"
+    /* ---------- 多选删除确认 ---------- */
+    if (batchDeleting) {
+        val victims = (hits ?: emptyList()).filter { selected.contains(it.rel) }
+        JAlertDialog(
+            onDismissRequest = { batchDeleting = false },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text("删除 ${victims.size} 项", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "以下内容将被永久删除，不可恢复：\n" +
+                        victims.take(20).joinToString("\n") { "· " + it.name },
+                    color = TextSub,
+                    fontSize = 13.sp,
+                )
             },
-            subtitle = when {
-                catC != null -> idx?.let {
-                    "这一棵树里 ${it.type(catC).count} 个 · ${fmtFileSize(it.type(catC).bytes)}"
-                } ?: "统计中…"
-                bucketC != null -> idx?.let {
-                    "${it.bucket(bucketC).count} 个 · ${fmtFileSize(it.bucket(bucketC).bytes)} · ${bucketC.hint}"
-                } ?: "统计中…"
-                scanning -> "正在扫描：已扫 $scanned 项…"
-                else -> idx?.let {
-                    "共 ${it.fileCount} 个文件 · ${fmtFileSize(it.totalBytes)}"
-                } ?: "正在统计文件…"
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    var okN = 0
+                    var badN = 0
+                    victims.forEach { h ->
+                        if (FileIndex.protectedReason(h.rel, wsRel) != null) {
+                            badN++
+                            return@forEach
+                        }
+                        val r = runCatching { File(ctx.filesDir, h.rel).delete() }.getOrDefault(false)
+                        if (r) okN++ else badN++
+                    }
+                    notice = if (badN == 0) "已删除 $okN 项" else "已删除 $okN 项，$badN 项未删（受保护或失败）"
+                    batchDeleting = false
+                    selecting = false
+                    selected = emptySet()
+                    detailTick++
+                    tick++
+                }) { Text("删除", color = Danger, fontSize = 13.sp) }
             },
-            titleSize = 24.sp,
-            titleWeight = FontWeight.Normal,
-            titleEllipsize = true,
-            titleColor = TextMain,
-            leading = {
-                JIconButton(Icons.Filled.ArrowBack, if (inDetail) "返回分类" else "返回") {
-                    when {
-                        catC != null -> detailCat = null
-                        bucketC != null -> detailBucket = null
-                        else -> onBack()
+            dismissButton = { JDialogTextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
+    }
+
+    /* ---------- 文本预览 / 编辑 ---------- */
+    preview?.let { f ->
+        val text = remember(f) {
+            runCatching { f.readTextLimited() }
+                .getOrElse { "读取失败：${it.message}" }
+        }
+        JAlertDialog(
+            onDismissRequest = { preview = null; previewEditing = false },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Box(Modifier.heightIn(max = 420.dp)) {
+                    if (previewEditing) {
+                        BasicTextField(
+                            value = previewEditText,
+                            onValueChange = { previewEditText = it },
+                            textStyle = TextStyle(
+                                fontSize = 12.5.sp,
+                                color = TextMain,
+                                lineHeight = 18.sp,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                            cursorBrush = SolidColor(Accent),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp)
+                                .verticalScroll(rememberScrollState()),
+                        )
+                    } else {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            Text(text, color = TextSub, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace)
+                        }
                     }
                 }
             },
-            actions = {
-                JIconButton(
-                    Icons.Outlined.Refresh,
-                    if (inDetail) "刷新列表" else "重新扫描",
-                ) { if (inDetail) detailTick++ else tick++ }
+            confirmButton = {
+                if (previewEditing) {
+                    JDialogTextButton(onClick = {
+                        val ok = runCatching { f.writeText(previewEditText) }.isSuccess
+                        notice = if (ok) "已保存 ${f.name}" else "保存失败"
+                        if (ok) detailTick++
+                        preview = null
+                        previewEditing = false
+                    }) { Text("保存", color = AccentDeep, fontSize = 13.sp) }
+                } else {
+                    JDialogTextButton(onClick = {
+                        previewEditText = text
+                        previewEditing = true
+                    }) { Text("编辑", color = AccentDeep, fontSize = 13.sp) }
+                }
+            },
+            dismissButton = {
+                JDialogTextButton(onClick = { preview = null; previewEditing = false }) {
+                    Text(if (previewEditing) "取消" else "关闭", color = TextSub, fontSize = 13.sp)
+                }
             },
         )
+    }
 
-        if (!inDetail) {
-            JCard(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp), gap = 0.dp) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    JPill("分类", true, { }, Modifier.weight(1f))
-                    JPill("浏览", false, { onBrowse(null) }, Modifier.weight(1f))
-                }
-            }
-        }
-
-        when {
-            inDetail -> {
-                val list0 = hits
-                if (catC == FileCategory.IMAGE && list0 != null && list0.isNotEmpty()) {
-                    ImagesGrid(
-                        list = list0,
-                        rootDir = ctx.filesDir,
-                        modifier = Modifier.weight(1f),
-                        onOpen = { h ->
-                            onBrowse((File(ctx.filesDir, h.rel).parentFile ?: ctx.filesDir).absolutePath)
-                        },
-                    )
-                } else LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val list = hits
-                    if (list == null) {
-                        item(key = "loading") {
-                            JCard { JHint(if (hitsLoading) "正在读取…" else "统计中…") }
-                        }
-                    } else if (list.isEmpty()) {
-                        item(key = "empty") {
-                            JCard { JHint("这里没有文件") }
-                        }
-                    } else {
-                        items(list, key = { it.rel }) { h ->
-                            val f = File(ctx.filesDir, h.rel)
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(FieldShape)
-                                    .background(Card)
-                                    .clickable {
-                                        onBrowse((f.parentFile ?: ctx.filesDir).absolutePath)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    fileIcon(f),
-                                    contentDescription = null,
-                                    tint = TextSub,
-                                    modifier = Modifier.size(22.dp),
+    /* ---------- zip 查看 / 解压 ---------- */
+    zipFor?.let { f ->
+        val isZip = FileOps.isZip(f)
+        val entries = remember(f) { if (isZip) FileOps.listZip(f) else null }
+        JAlertDialog(
+            onDismissRequest = { zipFor = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Box(Modifier.heightIn(max = 360.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        when {
+                            isZip && entries == null ->
+                                Text("不是有效的 zip 文件", color = Danger, fontSize = 13.sp)
+                            isZip -> entries!!.forEach { e ->
+                                Text(
+                                    if (e.isDir) e.name else "${e.name}  (${fmtFileSize(e.size)})",
+                                    color = TextSub,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    fontFamily = FontFamily.Monospace,
                                 )
-                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                    Text(
-                                        h.name,
-                                        color = TextMain,
-                                        fontSize = 15.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val dir = h.rel.substringBeforeLast('/', "")
-                                    Text(
-                                        "${fmtFileSize(h.size)} · ${fmtFileTime(h.mtime)}" +
-                                            if (dir.isNotEmpty()) " · $dir" else "",
-                                        color = TextDim,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                }
                             }
-                        }
-                        if (list.size >= FileIndex.HIT_LIMIT) {
-                            item(key = "trunc") { JCard { JHint("只显示前 ${FileIndex.HIT_LIMIT} 项，点条目进浏览页看全部") } }
+                            else -> Text("gzip 单文件，解压后得到去掉 .gz 的文件", color = TextSub, fontSize = 13.sp)
                         }
                     }
                 }
-            }
-            idx == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("正在统计文件…", color = TextSub, fontSize = 14.sp)
-            }
-            else -> CategoryHome(
-                idx = idx,
-                modifier = Modifier.weight(1f),
-                onOpenCategory = { detailCat = it },
-                onOpenBucket = { detailBucket = it },
-                onClean = { pendingClean = it },
-                onJump = { rel ->
-                    val target = if (rel == "(根目录文件)") ctx.filesDir.absolutePath
-                    else File(ctx.filesDir, rel).absolutePath
-                    onBrowse(target)
-                },
-            )
-        }
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    val target = if (isZip) File(f.parentFile, f.nameWithoutExtension) else f.parentFile
+                    val res = runCatching {
+                        if (isZip) FileOps.extractZip(f, target!!)
+                        else if (FileOps.gunzip(f) != null) 1 else -1
+                    }.getOrDefault(-1)
+                    notice = when {
+                        res < 0 -> "解压失败"
+                        isZip -> "已解压 $res 个文件到 ${target!!.name}/"
+                        else -> "已解压到 ${f.name.removeSuffix(".gz")}"
+                    }
+                    if (res >= 0) detailTick++
+                    zipFor = null
+                }) { Text("解压", color = AccentDeep, fontSize = 13.sp) }
+            },
+            dismissButton = { JDialogTextButton(onClick = { zipFor = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
     }
 }
 
@@ -1111,6 +1369,7 @@ private fun CategoryHome(
     onOpenBucket: (DevBucket) -> Unit,
     onClean: (Suggestion) -> Unit,
     onJump: (String) -> Unit,
+    onBrowseRoot: () -> Unit,
 ) {
     LazyColumn(
         modifier.fillMaxWidth(),
@@ -1118,6 +1377,27 @@ private fun CategoryHome(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "storage") { StorageCard(idx, onOpenBucket) }
+
+        item(key = "browse-root") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(FieldShape)
+                    .background(Card)
+                    .clickable { onBrowseRoot() }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Folder, contentDescription = null, tint = AccentDeep, modifier = Modifier.size(18.dp))
+                Text(
+                    "浏览目录树",
+                    color = TextMain,
+                    fontSize = 14.5.sp,
+                    modifier = Modifier.padding(start = 10.dp).weight(1f),
+                )
+                Text("›", color = TextDim, fontSize = 14.sp)
+            }
+        }
 
         val sugs = FileIndex.suggestions(idx)
         if (sugs.isNotEmpty()) {
@@ -1488,6 +1768,28 @@ internal fun shareFile(ctx: Context, f: File) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     ctx.startActivity(Intent.createChooser(send, "分享 ${f.name}"))
+}
+
+/** 多选分享（精选 1 个走 ACTION_SEND，多个走 ACTION_SEND_MULTIPLE）。 */
+internal fun shareFiles(ctx: Context, files: List<File>) {
+    if (files.isEmpty()) return
+    if (files.size == 1) {
+        shareFile(ctx, files[0])
+        return
+    }
+    val uris = ArrayList<android.net.Uri>()
+    files.forEach { f ->
+        runCatching {
+            uris.add(FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
+        }
+    }
+    if (uris.isEmpty()) return
+    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+        type = "*/*"
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    ctx.startActivity(Intent.createChooser(send, "分享 ${files.size} 个文件"))
 }
 
 /** 从系统文件选择器拿到的 uri 查显示名。 */

@@ -132,6 +132,28 @@ object FileIndex {
 
     fun cacheFile(root: File): File = File(root, CACHE_NAME)
 
+    /**
+     * 受保护原因（null = 可删）。构建工具链、项目源代码、rootfs 系统基座，
+     * 以及运行时的凭证/记忆/提示词资产：文件页只给看与打开，不给删。
+     */
+    fun protectedReason(rel: String, workspaceRel: String? = null): String? {
+        val (bucket, _) = resolve(rel, workspaceRel)
+        return when (bucket) {
+            DevBucket.BUILD_TOOLS -> "构建工具链，删了要重装"
+            DevBucket.SOURCE -> "项目源代码"
+            DevBucket.SYSTEM -> "rootfs 系统文件"
+            else -> when {
+                rel == "memory.json" -> "机枢长期记忆"
+                rel == "github.token" -> "GitHub 令牌"
+                rel.startsWith("credentials/") -> "登录凭证"
+                rel.startsWith("prompts/") -> "提示词资产"
+                rel.startsWith("experts/") -> "专家配置"
+                rel.startsWith("characters/") -> "角色数据"
+                else -> null
+            }
+        }
+    }
+
     /** 清理建议：构建产物（编译输出）与构建依赖缓存（下载物）—— 删了都会重生成/重下载。 */
     fun suggestions(r: IndexResult): List<Suggestion> {
         val out = ArrayList<Suggestion>()
