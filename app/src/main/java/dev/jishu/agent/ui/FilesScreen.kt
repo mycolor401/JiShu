@@ -906,6 +906,11 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
     var previewEditing by remember { mutableStateOf(false) }
     var previewEditText by remember { mutableStateOf("") }
     var zipFor by remember { mutableStateOf<File?>(null) }
+    var menuFor by remember { mutableStateOf<Hit?>(null) }
+    var renaming by remember { mutableStateOf<Hit?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var propsFor by remember { mutableStateOf<Hit?>(null) }
+    var deletingOne by remember { mutableStateOf<Hit?>(null) }
 
     // 首次进页面：有缓存先画（哪怕过期也先秒开），再按 TTL 决定要不要后台重扫
     LaunchedEffect(tick) {
@@ -1167,6 +1172,14 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
                                             }
                                         }
                                     }
+                                    if (!selecting) {
+                                        JIconButton(
+                                            Icons.Filled.MoreVert,
+                                            "更多操作",
+                                            tint = TextDim,
+                                            bg = ControlFaint,
+                                        ) { menuFor = h }
+                                    }
                                 }
                             }
                             if (list.size >= FileIndex.HIT_LIMIT) {
@@ -1385,7 +1398,164 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
             dismissButton = { JDialogTextButton(onClick = { zipFor = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
+
+    /* ---------- 单条 ⋮ 菜单：打开 / 分享 / 重命名 / 复制路径 / 属性 / 多选 / 删除 ---------- */
+    menuFor?.let { h ->
+        val f = File(ctx.filesDir, h.rel)
+        val prot = FileIndex.protectedReason(h.rel, wsRel)
+        JAlertDialog(
+            onDismissRequest = { menuFor = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text(h.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    JMenuRow("打开") { menuFor = null; tapHit(h) }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("分享") {
+                        menuFor = null
+                        runCatching { shareFile(ctx, f) }.onFailure { notice = "分享失败：${it.message}" }
+                    }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("重命名") { renaming = h; renameText = h.name; menuFor = null }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("复制路径") {
+                        menuFor = null
+                        val path = containerPath(ctx.filesDir, h.rel)
+                        runCatching {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("path", path))
+                            notice = "已复制：$path"
+                        }.onFailure { notice = "复制失败：${it.message}" }
+                    }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("属性") { propsFor = h; menuFor = null }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("多选") {
+                        menuFor = null
+                        selecting = true
+                        selected = selected + h.rel
+                    }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("删除", color = Danger, tail = if (prot != null) "需二次确认" else null) {
+                        menuFor = null
+                        deletingOne = h
+                    }
+                    JDivider(Modifier.padding(start = 2.dp))
+                    JMenuRow("取消") { menuFor = null }
+                }
+            },
+        )
+    }
+
+    /* ---------- 重命名 ---------- */
+    renaming?.let { h ->
+        JAlertDialog(
+            onDismissRequest = { renaming = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text("重命名", fontSize = 15.sp) },
+            text = { JField("新名称", renameText, { renameText = it }, placeholder = "文件或文件夹名") },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    val nn = renameText.trim()
+                    val f = File(ctx.filesDir, h.rel)
+                    val ok = nn.isNotEmpty() && nn != h.name &&
+                        runCatching { f.renameTo(File(f.parentFile, nn)) }.getOrDefault(false)
+                    notice = if (ok) "已重命名为 $nn" else "重命名失败（名称占用或非法）"
+                    if (ok) {
+                        detailTick++
+                        tick++
+                    }
+                    renaming = null
+                }) { Text("确定", color = AccentDeep, fontSize = 13.sp) }
+            },
+            dismissButton = { JDialogTextButton(onClick = { renaming = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
+    }
+
+    /* ---------- 属性 ---------- */
+    propsFor?.let { h ->
+        val prot = FileIndex.protectedReason(h.rel, wsRel)
+        JAlertDialog(
+            onDismissRequest = { propsFor = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text("属性", fontSize = 15.sp) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    JHint(h.name)
+                    Text(
+                        "路径：${containerPath(ctx.filesDir, h.rel)}\n" +
+                            "类型：${FileCategory.of(h.name).label}（${h.name.substringAfterLast('.', "无扩展名")}）\n" +
+                            "大小：${fmtFileSize(h.size)}（${h.size} 字节）\n" +
+                            "修改：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(h.mtime))}\n" +
+                            "位置：${FileIndex.whereLabel(h.rel, wsRel)}" +
+                            if (prot != null) "\n受保护：$prot" else "",
+                        color = TextSub,
+                        fontSize = 12.5.sp,
+                        lineHeight = 19.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            },
+            confirmButton = { JDialogTextButton(onClick = { propsFor = null }) { Text("关闭", color = AccentDeep, fontSize = 13.sp) } },
+        )
+    }
+
+    /* ---------- 单条删除确认（受保护项二次警告） ---------- */
+    deletingOne?.let { h ->
+        val prot = FileIndex.protectedReason(h.rel, wsRel)
+        JAlertDialog(
+            onDismissRequest = { deletingOne = null },
+            containerColor = Card,
+            shape = BubbleShape,
+            title = { Text(if (prot != null) "⚠ 删除受保护文件" else "删除文件", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "「${h.name}」将被永久删除，不可恢复。" +
+                        if (prot != null) "\n\n⚠ 受保护：$prot。\n删除可能影响构建 / 记忆 / 凭证，确定仍要删除？" else "",
+                    color = if (prot != null) Danger else TextSub,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                JDialogTextButton(onClick = {
+                    val ok = runCatching { File(ctx.filesDir, h.rel).delete() }.getOrDefault(false)
+                    notice = if (ok) "已删除 ${h.name}" else "删除失败"
+                    deletingOne = null
+                    if (ok) {
+                        detailTick++
+                        tick++
+                    }
+                }) { Text(if (prot != null) "仍然删除" else "删除", color = Danger, fontSize = 13.sp) }
+            },
+            dismissButton = { JDialogTextButton(onClick = { deletingOne = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
+        )
+    }
 }
+
+/** 菜单行：整行可点，右侧可带灰色小尾巴。 */
+@Composable
+private fun JMenuRow(
+    text: String,
+    color: Color = TextMain,
+    tail: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onClick() }.padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, color = color, fontSize = 16.sp, modifier = Modifier.weight(1f))
+        if (tail != null) Text(tail, color = TextDim, fontSize = 12.sp)
+    }
+}
+
+/** filesDir 内的相对路径 → 用户看得懂的路径（rootfs 下去掉前缀，变容器内 / 路径）。 */
+private fun containerPath(filesDir: File, rel: String): String =
+    if (rel.startsWith("rootfs/")) "/" + rel.removePrefix("rootfs/")
+    else File(filesDir, rel).absolutePath
 
 /** 桶的二级列表：先按单元目录（项目 / 缓存目录）分组，再点进去看文件。 */
 @Composable
