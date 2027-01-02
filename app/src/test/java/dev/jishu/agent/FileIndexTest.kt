@@ -149,6 +149,37 @@ class FileIndexTest {
     }
 
     @Test
+    fun whereLabel_saysWhereTheFileIs() {
+        assertEquals("附件", FileIndex.whereLabel("attachments/a.png", null))
+        assertEquals("容器 ~/jishu_review", FileIndex.whereLabel("rootfs/root/jishu_review/x.kt", null))
+        assertEquals("项目 JiShu/app/src", FileIndex.whereLabel("rootfs/root/JiShu/app/src/Main.kt", "rootfs/root/JiShu"))
+        assertEquals("项目 JiShu", FileIndex.whereLabel("rootfs/root/JiShu/a.txt", "rootfs/root/JiShu"))
+        assertEquals("容器 /usr/bin", FileIndex.whereLabel("rootfs/usr/bin/sh", null))
+        assertEquals("容器 /", FileIndex.whereLabel("rootfs/x", null))
+        assertEquals("files 根目录", FileIndex.whereLabel("memory.json", null))
+    }
+
+    @Test
+    fun entriesOf_usesInMemoryList() {
+        val root = tmp()
+        put(root, "attachments/b.png", 20, 9_000L)
+        put(root, "attachments/a.png", 10, 1_000L)
+        put(root, "rootfs/root/jishu_review/app/A.kt", 50)
+        put(root, "rootfs/root/.gradle/caches/c.jar", 100)
+        val r = FileIndex.scan(root, "rootfs/root/jishu_review")
+        assertEquals(4, r.entries.size)
+        // 图片新的在前
+        assertEquals(listOf("b.png", "a.png"), r.entriesOf(FileCategory.IMAGE).map { it.name })
+        // 桶清单直接从 entries 出，和走盘的 listBucket 一致
+        assertEquals(
+            FileIndex.listBucket(root, "rootfs/root/jishu_review", DevBucket.RUNTIME).map { it.rel }.toSet(),
+            r.entriesOf(DevBucket.RUNTIME).map { it.rel }.toSet(),
+        )
+        assertEquals(1, r.entriesOf(DevBucket.BUILD_DEPS).size)
+        assertEquals("A.kt", r.entriesOf(DevBucket.SOURCE).first().name)
+    }
+
+    @Test
     fun listCategoryAndBucket_filterSortLimit() {
         val root = tmp()
         put(root, "attachments/old.png", 10, 1_000L)
@@ -179,6 +210,7 @@ class FileIndexTest {
         assertEquals(r.workspaceRel, c.workspaceRel)
         assertEquals(r.types, c.types)
         assertEquals(r.buckets, c.buckets)
+        assertEquals(r.entries, c.entries) // 清单也落盘：详情页免走盘
         assertTrue(c.scannedAt > 0L)
 
         // 未过期

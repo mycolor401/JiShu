@@ -65,6 +65,7 @@ import dev.jishu.agent.core.FileIndex
 import dev.jishu.agent.core.FileOps
 import dev.jishu.agent.core.ProotEnv
 import dev.jishu.agent.core.Suggestion
+import dev.jishu.agent.core.UnitStat
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -695,71 +696,83 @@ private fun FilesBrowseScreen(
         )
     }
 
-    /* ---------- 删除确认 ---------- */
+    /* ---------- 删除确认（受保护文件只给二次警告，不硬拦） ---------- */
     deleting?.let { f ->
         val isDir = f.isDirectory
+        val prot = FileIndex.protectedReason(relOf(f), wsRelB)
         JAlertDialog(
             onDismissRequest = { deleting = null },
             containerColor = Card,
             shape = BubbleShape,
-            title = { Text("删除${if (isDir) "文件夹" else "文件"}", fontSize = 15.sp) },
-            text = { Text("「${f.name}」将被永久删除${if (isDir) "（含里面的全部内容）" else ""}，不可恢复。", color = TextSub, fontSize = 13.sp) },
+            title = { Text(if (prot != null) "⚠ 删除受保护文件" else "删除${if (isDir) "文件夹" else "文件"}", fontSize = 15.sp) },
+            text = {
+                Text(
+                    "「${f.name}」将被永久删除${if (isDir) "（含里面的全部内容）" else ""}，不可恢复。" +
+                        if (prot != null) "\n\n⚠ 受保护：$prot。\n删除可能影响构建 / 记忆 / 凭证，确定仍要删除？" else "",
+                    color = if (prot != null) Danger else TextSub,
+                    fontSize = 13.sp,
+                )
+            },
             confirmButton = {
                 JDialogTextButton(onClick = {
-                    val reason = FileIndex.protectedReason(relOf(f), wsRelB)
-                    if (reason != null) {
-                        notice = "「${f.name}」受保护（${reason}），不能删除"
-                    } else {
-                        val ok = runCatching { if (isDir) f.deleteRecursively() else f.delete() }.getOrDefault(false)
-                        notice = if (ok) "已删除" else "删除失败"
-                        if (ok) tick++
-                    }
+                    val ok = runCatching { if (isDir) f.deleteRecursively() else f.delete() }.getOrDefault(false)
+                    notice = if (ok) "已删除" else "删除失败"
+                    if (ok) tick++
                     deleting = null
-                }) { Text("删除", color = Danger, fontSize = 13.sp) }
+                }) { Text(if (prot != null) "仍然删除" else "删除", color = Danger, fontSize = 13.sp) }
             },
             dismissButton = { JDialogTextButton(onClick = { deleting = null }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
     }
 
-    /* ---------- 批量删除确认 ---------- */
+    /* ---------- 批量删除确认（含受保护项时给二次警告） ---------- */
     if (batchDeleting) {
         val victims = entries.filter { selected.contains(it.path) }
+        val guarded = victims.mapNotNull { v ->
+            val r = FileIndex.protectedReason(relOf(v), wsRelB) ?: return@mapNotNull null
+            v to r
+        }
         JAlertDialog(
             onDismissRequest = { batchDeleting = false },
             containerColor = Card,
             shape = BubbleShape,
-            title = { Text("删除 ${victims.size} 项", fontSize = 15.sp) },
+            title = { Text(if (guarded.isEmpty()) "删除 ${victims.size} 项" else "⚠ 含 ${guarded.size} 项受保护文件", fontSize = 15.sp) },
             text = {
-                Text(
-                    (
+                Column {
+                    Text(
                         "以下内容将被永久删除，不可恢复：\n" +
-                            victims.joinToString("\n") { "· " + it.name }
-                        ),
-                    color = TextSub,
-                    fontSize = 13.sp,
-                )
+                            victims.joinToString("\n") { "· " + it.name },
+                        color = TextSub,
+                        fontSize = 13.sp,
+                    )
+                    if (guarded.isNotEmpty()) {
+                        Text(
+                            "\n⚠ 受保护文件（删除可能影响构建 / 记忆 / 凭证）：\n" +
+                                guarded.take(8).joinToString("\n") { (v, r) -> "· ${v.name}（$r）" } +
+                                "\n确定仍要删除？",
+                            color = Danger,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 JDialogTextButton(onClick = {
                     var okCount = 0
                     var badCount = 0
                     victims.forEach { v ->
-                        if (FileIndex.protectedReason(relOf(v), wsRelB) != null) {
-                            badCount++
-                            return@forEach
-                        }
                         val r = runCatching {
                             if (v.isDirectory) v.deleteRecursively() else v.delete()
                         }.getOrDefault(false)
                         if (r) okCount++ else badCount++
                     }
                     notice = if (badCount == 0) "已删除 $okCount 项"
-                    else "删除完成：成功 $okCount 项，$badCount 项未删（受保护或失败）"
+                    else "删除完成：成功 $okCount 项，$badCount 项失败"
                     batchDeleting = false
                     selecting = false
                     selected = emptySet()
                     tick++
-                }) { Text("删除", color = Danger, fontSize = 13.sp) }
+                }) { Text(if (guarded.isEmpty()) "删除" else "仍然删除", color = Danger, fontSize = 13.sp) }
             },
             dismissButton = { JDialogTextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
@@ -880,6 +893,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
     var tick by remember { mutableStateOf(0) }
     var detailCat by remember { mutableStateOf<FileCategory?>(null) }
     var detailBucket by remember { mutableStateOf<DevBucket?>(null) }
+    var unitSel by remember { mutableStateOf<String?>(null) }
     var hits by remember { mutableStateOf<List<Hit>?>(null) }
     var hitsLoading by remember { mutableStateOf(false) }
     var detailTick by remember { mutableStateOf(0) }
@@ -893,14 +907,12 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
     var previewEditText by remember { mutableStateOf("") }
     var zipFor by remember { mutableStateOf<File?>(null) }
 
-    // 首次进页面：先画缓存（5 分钟内有效），过期或点刷新才重扫
+    // 首次进页面：有缓存先画（哪怕过期也先秒开），再按 TTL 决定要不要后台重扫
     LaunchedEffect(tick) {
         if (tick == 0) {
             val c = withContext(Dispatchers.IO) { FileIndex.loadCache(ctx.filesDir) }
-            if (c != null && !FileIndex.isExpired(c.scannedAt)) {
-                index = c
-                return@LaunchedEffect
-            }
+            if (c != null) index = c
+            if (c != null && !FileIndex.isExpired(c.scannedAt)) return@LaunchedEffect
         }
         scanning = true
         scanned = 0
@@ -912,20 +924,22 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         scanning = false
     }
 
-    // 详情列表（点进分类/桶时才读）
-    LaunchedEffect(detailCat, detailBucket, detailTick) {
+    // 详情列表：直接筛索引里的清单（内存操作，秒开，不再二次走盘）
+    LaunchedEffect(index, detailCat, detailBucket, unitSel, detailTick) {
+        val i = index
         val cat = detailCat
         val bucket = detailBucket
-        if (cat == null && bucket == null) {
+        val u = unitSel
+        if (i == null || (cat == null && bucket == null)) {
             hits = null
             return@LaunchedEffect
         }
         hitsLoading = true
-        val list = withContext(Dispatchers.IO) {
-            if (cat != null) FileIndex.listCategory(ctx.filesDir, wsRel, cat)
-            else FileIndex.listBucket(ctx.filesDir, wsRel, bucket!!)
+        val list = withContext(Dispatchers.Default) {
+            val base = if (cat != null) i.entriesOf(cat) else i.entriesOf(bucket!!)
+            if (u != null) base.filter { it.rel.startsWith("$u/") } else base
         }
-        hits = list
+        hits = if (list.size > FileIndex.HIT_LIMIT) list.take(FileIndex.HIT_LIMIT) else list
         hitsLoading = false
     }
 
@@ -934,6 +948,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         notice = ""
         selecting = false
         selected = emptySet()
+        unitSel = null
     }
 
     BackHandler(enabled = true) {
@@ -942,6 +957,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
                 selecting = false
                 selected = emptySet()
             }
+            unitSel != null -> unitSel = null
             detailCat != null -> detailCat = null
             detailBucket != null -> detailBucket = null
             else -> onBack()
@@ -952,15 +968,12 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
     val catC = detailCat
     val bucketC = detailBucket
     val inDetail = catC != null || bucketC != null
+    val unitName = unitSel?.let { unitLabel(it, wsRel) }
+    val hitsSum = hits?.sumOf { it.size } ?: 0L
 
     fun tapHit(h: Hit) {
         if (selecting) {
-            val reason = FileIndex.protectedReason(h.rel, wsRel)
-            if (reason != null) {
-                notice = "「${h.name}」受保护（$reason），不能删除"
-            } else {
-                selected = if (selected.contains(h.rel)) selected - h.rel else selected + h.rel
-            }
+            selected = if (selected.contains(h.rel)) selected - h.rel else selected + h.rel
             return
         }
         val f = File(ctx.filesDir, h.rel)
@@ -978,11 +991,6 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
     }
 
     fun longPressHit(h: Hit) {
-        val reason = FileIndex.protectedReason(h.rel, wsRel)
-        if (reason != null) {
-            notice = "「${h.name}」受保护（$reason），不能删除"
-            return
-        }
         selecting = true
         selected = if (selected.contains(h.rel)) selected - h.rel else selected + h.rel
     }
@@ -991,14 +999,16 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         JHeader(
             title = if (selecting) "已选 ${selected.size} 项" else when {
                 catC != null -> catC.label
-                bucketC != null -> bucketC.label
+                bucketC != null -> unitName ?: bucketC.label
                 else -> "文件"
             },
-            subtitle = if (selecting) "长按切换勾选（受保护文件不可选）" else when {
+            subtitle = if (selecting) "长按切换勾选" else when {
                 catC != null -> idx?.let {
                     "这一棵树里 ${it.type(catC).count} 个 · ${fmtFileSize(it.type(catC).bytes)}"
                 } ?: "统计中…"
-                bucketC != null -> idx?.let {
+                bucketC != null -> if (unitName != null) {
+                    "${hits?.size ?: 0} 个 · ${fmtFileSize(hitsSum)}"
+                } else idx?.let {
                     "${it.bucket(bucketC).count} 个 · ${fmtFileSize(it.bucket(bucketC).bytes)} · ${bucketC.hint}"
                 } ?: "统计中…"
                 scanning -> "正在扫描：已扫 $scanned 项…"
@@ -1013,13 +1023,14 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
             leading = {
                 JIconButton(
                     Icons.Filled.ArrowBack,
-                    if (selecting) "退出多选" else if (inDetail) "返回分类" else "返回",
+                    if (selecting) "退出多选" else if (inDetail) "返回" else "返回",
                 ) {
                     when {
                         selecting -> {
                             selecting = false
                             selected = emptySet()
                         }
+                        unitSel != null -> unitSel = null
                         catC != null -> detailCat = null
                         bucketC != null -> detailBucket = null
                         else -> onBack()
@@ -1029,10 +1040,7 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
             actions = {
                 if (selecting) {
                     JButton("全选", small = true, kind = JBtn.Secondary) {
-                        selected = (hits ?: emptyList())
-                            .filter { FileIndex.protectedReason(it.rel, wsRel) == null }
-                            .map { it.rel }
-                            .toSet()
+                        selected = (hits ?: emptyList()).map { it.rel }.toSet()
                     }
                     Spacer(Modifier.width(8.dp))
                     JButton("分享", small = true, kind = JBtn.Secondary) {
@@ -1059,105 +1067,112 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
 
         when {
             inDetail -> {
+                val units = if (bucketC != null) idx?.bucket(bucketC)?.units ?: emptyList() else emptyList()
                 val list0 = hits
-                if (catC == FileCategory.IMAGE && list0 != null && list0.isNotEmpty()) {
-                    ImagesGrid(
+                when {
+                    bucketC != null && unitSel == null && units.isNotEmpty() -> BucketUnits(
+                        list = units,
+                        wsRel = wsRel,
+                        modifier = Modifier.weight(1f),
+                        onPick = { unitSel = it },
+                    )
+                    catC == FileCategory.IMAGE && list0 != null && list0.isNotEmpty() -> ImagesGrid(
                         list = list0,
                         rootDir = ctx.filesDir,
                         modifier = Modifier.weight(1f),
                         onOpen = { h -> tapHit(h) },
                     )
-                } else LazyColumn(
-                    Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val list = hits
-                    if (notice.isNotBlank()) {
-                        item(key = "notice") { JCard(bg = DangerSoft) { JHint(notice) } }
-                    }
-                    if (list == null) {
-                        item(key = "loading") {
-                            JCard { JHint(if (hitsLoading) "正在读取…" else "统计中…") }
+                    else -> LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val list = hits
+                        if (notice.isNotBlank()) {
+                            item(key = "notice") { JCard(bg = DangerSoft) { JHint(notice) } }
                         }
-                    } else if (list.isEmpty()) {
-                        item(key = "empty") {
-                            JCard { JHint("这里没有文件") }
-                        }
-                    } else {
-                        items(list, key = { it.rel }) { h ->
-                            val f = File(ctx.filesDir, h.rel)
-                            val prot = FileIndex.protectedReason(h.rel, wsRel)
-                            val picked = selected.contains(h.rel)
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(FieldShape)
-                                    .background(if (picked) AccentSoft else Card)
-                                    .combinedClickable(
-                                        onClick = { tapHit(h) },
-                                        onLongClick = { longPressHit(h) },
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (selecting) {
+                        if (list == null) {
+                            item(key = "loading") {
+                                JCard { JHint(if (hitsLoading) "正在读取…" else "统计中…") }
+                            }
+                        } else if (list.isEmpty()) {
+                            item(key = "empty") {
+                                JCard { JHint("这里没有文件") }
+                            }
+                        } else {
+                            items(list, key = { it.rel }) { h ->
+                                val f = File(ctx.filesDir, h.rel)
+                                val prot = FileIndex.protectedReason(h.rel, wsRel)
+                                val picked = selected.contains(h.rel)
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(FieldShape)
+                                        .background(if (picked) AccentSoft else Card)
+                                        .combinedClickable(
+                                            onClick = { tapHit(h) },
+                                            onLongClick = { longPressHit(h) },
+                                        )
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (selecting) {
+                                        Icon(
+                                            if (picked) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
+                                            contentDescription = if (picked) "已选中" else "未选中",
+                                            tint = if (picked) AccentDeep else TextDim,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                    }
                                     Icon(
-                                        if (picked) Icons.Filled.CheckCircle else Icons.Outlined.Circle,
-                                        contentDescription = if (picked) "已选中" else "未选中",
-                                        tint = if (picked) AccentDeep else TextDim,
-                                        modifier = Modifier.size(18.dp),
+                                        fileIcon(f),
+                                        contentDescription = null,
+                                        tint = TextSub,
+                                        modifier = Modifier.size(22.dp),
                                     )
-                                    Spacer(Modifier.width(10.dp))
-                                }
-                                Icon(
-                                    fileIcon(f),
-                                    contentDescription = null,
-                                    tint = TextSub,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                                    Text(
-                                        h.name,
-                                        color = TextMain,
-                                        fontSize = 15.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val dir = h.rel.substringBeforeLast('/', "")
-                                    Text(
-                                        "${fmtFileSize(h.size)} · ${fmtFileTime(h.mtime)}" +
-                                            if (dir.isNotEmpty()) " · $dir" else "",
-                                        color = TextDim,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 2.dp),
-                                    )
-                                    if (prot != null) {
-                                        Row(
-                                            Modifier.padding(top = 3.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Lock,
-                                                contentDescription = "受保护",
-                                                tint = TextDim,
-                                                modifier = Modifier.size(12.dp),
-                                            )
-                                            Text(
-                                                " 受保护 · $prot",
-                                                color = TextDim,
-                                                fontSize = 11.5.sp,
-                                            )
+                                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                        Text(
+                                            h.name,
+                                            color = TextMain,
+                                            fontSize = 15.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "${FileCategory.of(h.name).label} · ${fmtFileSize(h.size)} · " +
+                                                FileIndex.whereLabel(h.rel, wsRel),
+                                            color = TextDim,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                        if (prot != null) {
+                                            Row(
+                                                Modifier.padding(top = 3.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.Lock,
+                                                    contentDescription = "受保护",
+                                                    tint = TextDim,
+                                                    modifier = Modifier.size(12.dp),
+                                                )
+                                                Text(
+                                                    " 受保护 · $prot（删前会再次警告）",
+                                                    color = TextDim,
+                                                    fontSize = 11.5.sp,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        if (list.size >= FileIndex.HIT_LIMIT) {
-                            item(key = "trunc") {
-                                JCard { JHint("只显示前 ${FileIndex.HIT_LIMIT} 项（受保护文件不在可删范围）") }
+                            if (list.size >= FileIndex.HIT_LIMIT) {
+                                item(key = "trunc") {
+                                    JCard { JHint("只显示前 ${FileIndex.HIT_LIMIT} 项，可点上面目录缩小范围") }
+                                }
                             }
                         }
                     }
@@ -1201,9 +1216,8 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
             },
             confirmButton = {
                 JDialogTextButton(onClick = {
-                    var freed = 0L
                     FileOps.topMost(sg.units).forEach { rel ->
-                        freed += FileOps.deleteRecursive(File(ctx.filesDir, rel))
+                        FileOps.deleteRecursive(File(ctx.filesDir, rel))
                     }
                     pendingClean = null
                     tick++
@@ -1213,41 +1227,53 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         )
     }
 
-    /* ---------- 多选删除确认 ---------- */
+    /* ---------- 多选删除确认（受保护项二次警告） ---------- */
     if (batchDeleting) {
         val victims = (hits ?: emptyList()).filter { selected.contains(it.rel) }
+        val guarded = victims.mapNotNull { h ->
+            val r = FileIndex.protectedReason(h.rel, wsRel) ?: return@mapNotNull null
+            h to r
+        }
         JAlertDialog(
             onDismissRequest = { batchDeleting = false },
             containerColor = Card,
             shape = BubbleShape,
-            title = { Text("删除 ${victims.size} 项", fontSize = 15.sp) },
+            title = { Text(if (guarded.isEmpty()) "删除 ${victims.size} 项" else "⚠ 含 ${guarded.size} 项受保护文件", fontSize = 15.sp) },
             text = {
-                Text(
-                    "以下内容将被永久删除，不可恢复：\n" +
-                        victims.take(20).joinToString("\n") { "· " + it.name },
-                    color = TextSub,
-                    fontSize = 13.sp,
-                )
+                Column {
+                    Text(
+                        "以下内容将被永久删除，不可恢复：\n" +
+                            victims.take(20).joinToString("\n") { "· " + it.name } +
+                            if (victims.size > 20) "\n· …共 ${victims.size} 项" else "",
+                        color = TextSub,
+                        fontSize = 13.sp,
+                    )
+                    if (guarded.isNotEmpty()) {
+                        Text(
+                            "\n⚠ 受保护文件（删除可能影响构建 / 记忆 / 凭证）：\n" +
+                                guarded.take(8).joinToString("\n") { (h, r) -> "· ${h.name}（$r）" } +
+                                "\n确定仍要删除？",
+                            color = Danger,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 JDialogTextButton(onClick = {
                     var okN = 0
                     var badN = 0
                     victims.forEach { h ->
-                        if (FileIndex.protectedReason(h.rel, wsRel) != null) {
-                            badN++
-                            return@forEach
-                        }
                         val r = runCatching { File(ctx.filesDir, h.rel).delete() }.getOrDefault(false)
                         if (r) okN++ else badN++
                     }
-                    notice = if (badN == 0) "已删除 $okN 项" else "已删除 $okN 项，$badN 项未删（受保护或失败）"
+                    notice = if (badN == 0) "已删除 $okN 项" else "已删除 $okN 项，$badN 项失败"
                     batchDeleting = false
                     selecting = false
                     selected = emptySet()
                     detailTick++
                     tick++
-                }) { Text("删除", color = Danger, fontSize = 13.sp) }
+                }) { Text(if (guarded.isEmpty()) "删除" else "仍然删除", color = Danger, fontSize = 13.sp) }
             },
             dismissButton = { JDialogTextButton(onClick = { batchDeleting = false }) { Text("取消", color = TextSub, fontSize = 13.sp) } },
         )
@@ -1360,6 +1386,61 @@ private fun FilesCategoryScreen(app: AppState, onBack: () -> Unit, onOpenDir: (S
         )
     }
 }
+
+/** 桶的二级列表：先按单元目录（项目 / 缓存目录）分组，再点进去看文件。 */
+@Composable
+private fun BucketUnits(
+    list: List<UnitStat>,
+    wsRel: String?,
+    modifier: Modifier = Modifier,
+    onPick: (String) -> Unit,
+) {
+    LazyColumn(
+        modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(list, key = { "u-" + it.rel }) { u ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(FieldShape)
+                    .background(Card)
+                    .clickable { onPick(u.rel) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Outlined.Folder,
+                    contentDescription = null,
+                    tint = AccentDeep,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(
+                        unitLabel(u.rel, wsRel),
+                        color = TextMain,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${u.count} 个文件",
+                        color = TextDim,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+                Text(fmtFileSize(u.bytes), color = TextSub, fontSize = 13.sp)
+                Text(" ›", color = TextDim, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+/** 单元目录的人话标签（项目名 / 容器路径）。 */
+private fun unitLabel(rel: String, wsRel: String?): String =
+    if (rel == "(根目录文件)") rel else FileIndex.whereLabel("$rel/_", wsRel)
 
 @Composable
 private fun CategoryHome(

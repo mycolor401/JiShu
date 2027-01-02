@@ -56,12 +56,20 @@ data class IndexResult(
     val workspaceRel: String?,
     val types: List<TypeStat>,
     val buckets: List<BucketStat>,
+    /** 全树文件清单（打开详情页直接用，不再二次走盘） */
+    val entries: List<Hit> = emptyList(),
 ) {
     fun type(c: FileCategory): TypeStat = types.firstOrNull { it.category == c } ?: TypeStat(c, 0, 0)
     fun bucket(b: DevBucket): BucketStat = buckets.firstOrNull { it.bucket == b } ?: BucketStat(b, 0, 0, emptyList())
     /** 最占空间的单元目录（跨桶合并，字节数降序）。 */
     fun topUnits(n: Int = 10): List<UnitStat> =
         buckets.flatMap { it.units }.sortedByDescending { it.bytes }.take(n)
+    /** 某类型的全部文件（内存里筛，新的在前）。 */
+    fun entriesOf(c: FileCategory): List<Hit> =
+        entries.filter { FileCategory.of(it.name) == c }.sortedByDescending { it.mtime }
+    /** 某桶的全部文件（内存里筛，新的在前）。 */
+    fun entriesOf(b: DevBucket): List<Hit> =
+        entries.filter { FileIndex.resolve(it.rel, workspaceRel).first == b }.sortedByDescending { it.mtime }
 }
 
 /** 详情页的一行。 */
@@ -89,7 +97,7 @@ data class Suggestion(
  */
 object FileIndex {
     const val CACHE_NAME = ".file_index.tsv"
-    const val CACHE_TTL_MS = 5 * 60 * 1000L
+    const val CACHE_TTL_MS = 15 * 60 * 1000L
     const val HIT_LIMIT = 2000
 
     private val SKIP_DIRS = setOf("rootfs/proc", "rootfs/sys", "rootfs/dev")
@@ -131,6 +139,28 @@ object FileIndex {
         RAW_RULES.sortedByDescending { it.first.length }
 
     fun cacheFile(root: File): File = File(root, CACHE_NAME)
+
+    /**
+     * 位置人话标签：项目名 / 附件 / 容器路径。回答「这个文件是啥、在哪」。
+     */
+    fun whereLabel(rel: String, workspaceRel: String? = null): String {
+        val ws = workspaceRel?.trim('/')?.ifEmpty { null }
+        val dir = rel.substringBeforeLast('/', "")
+        if (ws != null && (dir == ws || dir.startsWith("$ws/"))) {
+            val sub = dir.removePrefix(ws).trim('/')
+            val name = ws.substringAfterLast('/')
+            return if (sub.isEmpty()) "项目 $name" else "项目 $name/$sub"
+        }
+        return when {
+            dir == "attachments" || dir.startsWith("attachments/") -> "附件"
+            dir == "rootfs/root" || dir.startsWith("rootfs/root/") ->
+                "容器 ~" + dir.removePrefix("rootfs/root")
+            dir == "rootfs" -> "容器 /"
+            dir.startsWith("rootfs/") -> "容器 /" + dir.removePrefix("rootfs/")
+            dir.isEmpty() -> "files 根目录"
+            else -> dir
+        }
+    }
 
     /**
      * 受保护原因（null = 可删）。构建工具链、项目源代码、rootfs 系统基座，
@@ -189,12 +219,14 @@ object FileIndex {
         val bCount = HashMap<DevBucket, Int>()
         val bBytes = HashMap<DevBucket, Long>()
         val units = HashMap<DevBucket, HashMap<String, LongArray>>()
+        val entries = ArrayList<Hit>()
         var total = 0L
         var files = 0
         val dirs = walkFiles(root) { rel, f ->
             val size = f.length()
             files++
             total += size
+            entries.add(Hit(rel, f.name, size, f.lastModified()))
             if (files % 500 == 0) onProgress(files)
             val cat = FileCategory.of(f.name)
             catCount[cat] = (catCount[cat] ?: 0) + 1
@@ -220,6 +252,7 @@ object FileIndex {
                     .sortedByDescending { it.bytes }
                 BucketStat(b, bCount[b] ?: 0, bBytes[b] ?: 0L, us)
             },
+            entries = entries,
         )
     }
 
@@ -314,7 +347,7 @@ object FileIndex {
     /** 缓存落盘（纯文本 TSV，避免依赖 org.json —— JVM 单测里 android stub 是 not mocked）。 */
     fun saveCache(root: File, r: IndexResult): Boolean = runCatching {
         val sb = StringBuilder()
-        sb.append("v1\t").append(r.scannedAt).append('\t').append(r.totalBytes)
+        sb.append("v2\t").append(r.scannedAt).append('\t').append(r.totalBytes)
             .append('\t').append(r.fileCount).append('\t').append(r.dirCount)
             .append('\t').append(r.workspaceRel ?: "-").append('\n')
         for (t in r.types) {
@@ -329,6 +362,11 @@ object FileIndex {
                     .append(u.rel).append('\t').append(u.bytes).append('\t').append(u.count).append('\n')
             }
         }
+        // E 行：全树文件清单（详情页直接从这里筛，不再走盘）
+        for (e in r.entries) {
+            sb.append("E\t").append(e.rel).append('\t')
+                .append(e.size).append('\t').append(e.mtime).append('\n')
+        }
         cacheFile(root).writeText(sb.toString(), Charsets.UTF_8)
         true
     }.getOrDefault(false)
@@ -338,8 +376,9 @@ object FileIndex {
         val lines = cacheFile(root).readLines(Charsets.UTF_8)
         if (lines.isEmpty()) return null
         val head = lines[0].split('\t')
-        if (head.size < 6 || head[0] != "v1") return null
+        if (head.size < 6 || head[0] != "v2") return null
         val types = HashMap<FileCategory, TypeStat>()
+        val entries = ArrayList<Hit>()
         val bCount = HashMap<DevBucket, Int>()
         val bBytes = HashMap<DevBucket, Long>()
         val units = HashMap<DevBucket, ArrayList<UnitStat>>()
@@ -362,6 +401,17 @@ object FileIndex {
                     if (b != null) units.getOrPut(b) { ArrayList() }
                         .add(UnitStat(p[2], p[3].toLongOrNull() ?: 0L, p[4].toIntOrNull() ?: 0))
                 }
+                "E" -> if (p.size >= 4) {
+                    val rel = p[1]
+                    entries.add(
+                        Hit(
+                            rel,
+                            rel.substringAfterLast('/'),
+                            p[2].toLongOrNull() ?: 0L,
+                            p[3].toLongOrNull() ?: 0L,
+                        )
+                    )
+                }
             }
         }
         IndexResult(
@@ -374,6 +424,7 @@ object FileIndex {
             buckets = DevBucket.values().map { b ->
                 BucketStat(b, bCount[b] ?: 0, bBytes[b] ?: 0L, units[b] ?: ArrayList())
             },
+            entries = entries,
         )
     }.getOrNull()
 }
